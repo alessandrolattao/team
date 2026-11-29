@@ -34,9 +34,10 @@
 # before on that thread is not delivered; in a tech lead, only one by the user, or one by the one it writes to
 # that had reached it already (delivered in a wake or listed by mentions.sh).
 # Prints the comment's link; to another repository's tech lead, then what tell.sh prints. To a developer (dev,
-# "dev #<n>") of an issue with no live developer session (alive and not done), then a line that starts with NOT
-# READ YET: no session reads the comment, and whether the dispatcher starts one (the issue's `workable` in
-# queue.sh), or why not and that start-dev.sh <n> starts one.
+# "dev #<n>") of an issue with no live developer session here (alive and not done), then one more line: NOT READ
+# HERE when another machine took the issue (claim.sh who), whose dispatcher delivers it to its developer there;
+# otherwise NOT READ YET: no session reads the comment, and whether the dispatcher starts one (the issue's
+# `workable` in queue.sh), or why not and that start-dev.sh <n> starts one.
 set -eu
 
 usage() {
@@ -193,6 +194,12 @@ case "$address" in "dev #"*)
 	for id in $(sessions_of dev "$n"); do
 		alive "$id" && [ "$(jq -r .state "$sessions_dir/$id/status")" != done ] && exit 0
 	done
+	# The sessions folder is this machine's: an issue another machine took (claim.sh) has its developer there.
+	taken=$(sh "$here/claim.sh" who "$n" 2>/dev/null || true)
+	if [ -n "$taken" ] && [ "$taken" != "$(sh "$here/claim.sh" host)" ]; then
+		echo "NOT READ HERE: no developer session of #$n on this machine; #$n is taken by $taken, whose dispatcher delivers it to its developer there."
+		exit 0
+	fi
 	nobody="NOT READ YET: no developer session of #$n is running, so nobody reads this comment now"
 	if ! queue=$(sh "$here/queue.sh" 2>/dev/null); then
 		echo "$nobody; whether the dispatcher starts one could not be read (queue.sh failed)."

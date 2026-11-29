@@ -397,6 +397,14 @@ touch "$G/closed-93"
 out=$(echo "x" | sh "$SC/comment.sh" 93 dev --fyi)
 ok "or closed" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "closed: not workable"
 rm -f "$G/closed-93"
+# The sessions folder is this machine's: an issue another machine took has its developer there.
+printf '**dispatcher · other-1234** takes #94\n' >"$G/comments/94.9001"
+out=$(echo "x" | sh "$SC/comment.sh" 94 dev --fyi)
+ok "an issue another machine took: the line says its dispatcher delivers it there" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ HERE: no developer session of #94 on this machine; #94 is taken by other-1234, whose dispatcher delivers it to its developer there."
+printf '**dispatcher · %s** takes #91\n' "$(sh "$SC/claim.sh" host)" >"$G/comments/91.9002"
+out=$(echo "x" | sh "$SC/comment.sh" 91 dev --fyi)
+ok "one this machine took, with no developer left: nobody reads it" "$(printf '%s\n' "$out" | sed -n 2p | cut -c1-58)" "NOT READ YET: no developer session of #91 is running, so n"
+rm -f "$G/comments/94.9001" "$G/comments/91.9002"
 # Live means alive and not done: a done developer, or one whose heartbeat stopped, reads nothing.
 D90=22222222-0000-0000-0000-000000000090
 mkdir -p "$S/$D90"
