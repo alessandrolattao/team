@@ -114,6 +114,7 @@ For an issue already clear, write down what was settled. For the issue the user 
   ```
   - <decision>. Why: <the previous decision or the rule it follows>. (tech lead, decided autonomously, <YYYY-MM-DD>)
   ```
+- **An issue's work ends with its pull request.** What is left after it (waiting for another issue, a follow-up run, a step the decisions keep for later) goes into a new issue, blocked by the other (`block.sh`) when it needs its code, or a `Small changes` line, written when the decisions are. Never reopen a closed issue for more work. A developer never stays alive after its merge waiting for another issue: it tells you what is left, then ends with `done.sh`.
 - **The label `ready for development`, last of all**: only after the `## Technical decisions` comment is posted, with everything above in place, and either the user says yes or every decision in that comment was already discussed with the user (then put it on yourself and say so): `sh "${CLAUDE_PLUGIN_ROOT}/scripts/ready.sh" <n>` (`--remove` sends it back to the backlog). The label is what lets a developer take the issue, so it never goes on before the decisions; the script refuses it while the issue has no `## Technical decisions` comment.
 
 ### Before you finish a piece of preparation
