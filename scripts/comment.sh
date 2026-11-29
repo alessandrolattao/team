@@ -33,7 +33,10 @@
 # The session's `commented` records it (session-dir.sh commented_on): a wake for a comment written to it
 # before on that thread is not delivered; in a tech lead, only one by the user, or one by the one it writes to
 # that had reached it already (delivered in a wake or listed by mentions.sh).
-# Prints the comment's link; to another repository's tech lead, then what tell.sh prints.
+# Prints the comment's link; to another repository's tech lead, then what tell.sh prints. To a developer (dev,
+# "dev #<n>") of an issue with no live developer session (alive and not done), then a line that starts with NOT
+# READ YET: no session reads the comment, and whether the dispatcher starts one (the issue's `workable` in
+# queue.sh), or why not and that start-dev.sh <n> starts one.
 set -eu
 
 usage() {
@@ -182,3 +185,38 @@ fi
 }
 # Another repository's dispatcher does not read this one: its tech lead hears of the answer in its inbox.
 [ -z "$other" ] || printf 'Wrote to you on %s#%s%s: %s\n' "$repo_full" "$target" "$marker" "$link" | sh "$here/tell.sh" "$other" info
+
+# A comment to a developer when the issue has none live (alive and not done) wakes nobody: the writer hears it
+# now, with whether the dispatcher starts one, which reads the issue's comments when it starts.
+case "$address" in "dev #"*)
+	n=${address#dev #}
+	for id in $(sessions_of dev "$n"); do
+		alive "$id" && [ "$(jq -r .state "$sessions_dir/$id/status")" != done ] && exit 0
+	done
+	nobody="NOT READ YET: no developer session of #$n is running, so nobody reads this comment now"
+	if ! queue=$(sh "$here/queue.sh" 2>/dev/null); then
+		echo "$nobody; whether the dispatcher starts one could not be read (queue.sh failed)."
+		exit 0
+	fi
+	row=$(printf '%s\n' "$queue" | jq -c --argjson n "$n" 'select(.number == $n)' 2>/dev/null | head -1)
+	if [ -n "$row" ] && [ "$(printf '%s' "$row" | jq -r .workable)" = true ]; then
+		echo "$nobody. The dispatcher starts one, which reads it: #$n is workable."
+		exit 0
+	fi
+	# Why not: what queue.sh says of the issue, or why the queue does not list it (it lists only the open issues
+	# assigned to the user).
+	if [ -n "$row" ]; then
+		why=$(printf '%s' "$row" | jq -r '[
+			(if .backlog then "not ready for development" else empty end),
+			(if (.blockedBy | length) > 0 then "blocked by " + (.blockedBy | map(if type == "number" then "#\(.)" else . end) | join(", ")) else empty end),
+			(if .question then "label question" else empty end),
+			(if (.status // "") | IN("started", "completed") then .statusName // .status else empty end)
+		] | join(", ")')
+	elif [ "$(gh issue view "$n" --json state --jq .state 2>/dev/null)" = CLOSED ]; then
+		why=closed
+	else
+		why="not assigned to $login"
+	fi
+	echo "$nobody, and the dispatcher does not start one ($why: not workable); start-dev.sh $n starts one."
+	;;
+esac

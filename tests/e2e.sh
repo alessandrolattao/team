@@ -375,6 +375,45 @@ for to in "--fyi" "tech-lead" "dev #" "dev #4x" "spike flaky ci"; do
 done
 out=$(echo "Fatto" | sh "$SC/comment.sh" 42 dev qa 2>&1); code=$?
 ok "a second recipient: a usage error" "$code $(printf '%s' "$out" | grep -c 'one too many')" "2 1"
+# To a developer: with a live one only the link; with none, a line says nobody reads it and what the dispatcher
+# does, from queue.sh.
+out=$(echo "Riprendi da qui" | sh "$SC/comment.sh" 42 dev --fyi)
+ok "to a live developer, only the link" "$(printf '%s\n' "$out" | wc -l | tr -d ' ') $(printf '%s\n' "$out" | grep -c 'NOT READ YET')" "1 0"
+printf '%s\n' '{"number":90,"title":"Ready one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]},"status":{"name":"Todo","category":{"key":"unstarted"}}}' \
+	'{"number":91,"title":"Reviewed one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]},"status":{"name":"In review","category":{"key":"started"}}}' \
+	'{"number":92,"title":"Parked one","labels":{"nodes":[{"name":"question"}]},"blockedBy":{"nodes":[{"number":12,"state":"OPEN","repository":{"nameWithOwner":"test/repo"}}]},"issueFieldValues":{"nodes":[]}}' >"$G/queue"
+out=$(echo "Riprendi da qui" | sh "$SC/comment.sh" 90 dev); code=$?
+last=$(ls -t "$G/comments" | head -1)
+ok "to no developer, the comment is posted all the same" "$code $(head -1 "$G/comments/$last")" "0 **team → dev #90**"
+ok "then the link and a line: nobody reads it, and the dispatcher starts one on a workable issue" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ YET: no developer session of #90 is running, so nobody reads this comment now. The dispatcher starts one, which reads it: #90 is workable."
+out=$(echo "Manca un passo" | sh "$SC/comment.sh" 50 "dev #91" --fyi)
+ok "an issue in review: not workable, and start-dev.sh starts one" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ YET: no developer session of #91 is running, so nobody reads this comment now, and the dispatcher does not start one (In review: not workable); start-dev.sh 91 starts one."
+ok "dev #<n> is that issue's developer, whatever the thread" "$(head -1 "$G/comments/$(ls -t "$G/comments" | head -1)")" "**team → dev #91** · fyi"
+out=$(echo "x" | sh "$SC/comment.sh" 92 dev --fyi)
+ok "each reason the issue is not workable" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "not ready for development, blocked by #12, label question: not workable"
+out=$(echo "x" | sh "$SC/comment.sh" 93 dev --fyi)
+ok "an issue the queue does not list: not assigned to the user" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "not assigned to tester: not workable"
+touch "$G/closed-93"
+out=$(echo "x" | sh "$SC/comment.sh" 93 dev --fyi)
+ok "or closed" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "closed: not workable"
+rm -f "$G/closed-93"
+# Live means alive and not done: a done developer, or one whose heartbeat stopped, reads nothing.
+D90=22222222-0000-0000-0000-000000000090
+mkdir -p "$S/$D90"
+echo '{"role":"dev","repo":"test/repo","issue":90,"state":"done"}' >"$S/$D90/status"
+date +%s >"$S/$D90/alive"
+out=$(echo "x" | sh "$SC/comment.sh" 90 dev --fyi)
+ok "a done developer is no live one" "$(printf '%s\n' "$out" | grep -c 'NOT READ YET: no developer session of #90')" "1"
+echo '{"role":"dev","repo":"test/repo","issue":90,"state":"stuck"}' >"$S/$D90/status"
+echo $(($(date +%s) - 600)) >"$S/$D90/alive"
+out=$(echo "x" | sh "$SC/comment.sh" 90 dev --fyi)
+ok "nor a dead one" "$(printf '%s\n' "$out" | grep -c 'NOT READ YET: no developer session of #90')" "1"
+date +%s >"$S/$D90/alive"
+out=$(echo "x" | sh "$SC/comment.sh" 90 dev --fyi)
+ok "a live one, on its issue, reads it: no line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+out=$(echo "x" | sh "$SC/comment.sh" 91 review --fyi)
+ok "to anyone else than a developer, no line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+rm -rf "${S:?}/$D90" "$G/queue"
 
 echo "== dispatch.sh: router"
 {
