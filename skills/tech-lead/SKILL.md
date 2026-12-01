@@ -107,7 +107,7 @@ Every push to the default branch starts a CI build and a deploy: they cost time 
 - Written with the repository's conventions (title, body, acceptance criteria that can be tried, language): what must become true, not how.
 - Assigned: to the user when a developer agent should build it; to whoever the repository's `.md` files name when it is someone else's area (then no agent takes it).
 - **Priority and Effort**, when the repository has those fields: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/set-fields.sh" <n> <Urgent|High|Medium|Low> <High|Medium|Low>`. They only order the queue.
-- **Relationships**: an issue is blocked by another only when it cannot be built without the other's code: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/block.sh" <n> <blocking>` (`--remove` to undo). Shared files (`CLAUDE.md`, skills, configuration) never block: `push.sh` rebases the later issue on the default branch when it is pushed.
+- **Relationships**: an issue is blocked by another only when it cannot be built without the other's code, or when it carries the release of its batch: `sh "${CLAUDE_PLUGIN_ROOT}/scripts/block.sh" <n> <blocking>` (`--remove` to undo). Shared files (`CLAUDE.md`, skills, configuration) never block: `push.sh` rebases the later issue on the default branch when it is pushed.
 
 That is all an issue needs to exist. An issue already clear gets its technical decisions and the label right away, as the next section says; one with a choice still open stays in the backlog until the user asks for its analysis.
 
