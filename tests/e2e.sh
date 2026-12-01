@@ -2369,7 +2369,7 @@ ok "and the hooks module's remote is gone" "$([ -f "$R/remote" ] && echo kept ||
 rm -f "$G/ci-sha" "$G/workflows" "$G/runs"
 git -C "$ROOT" remote set-url origin "$T/test/repo.git"
 
-echo "== .githooks/pre-push: the checks before every push, in the main checkout and in every worktree"
+echo "== .githooks/pre-push: the checks before every push that carries commits, in the main checkout and in every worktree"
 # A clone with this repository's hook, enabled as CLAUDE.md says, and a worktree of it. Its checks are stubs:
 # its own tests/e2e.sh and, first on PATH, a claude. Each check that runs is a line of checks.log, its name
 # then the folder it runs in and the GIT_DIR it sees; a check fails while fails-<name> is there.
@@ -2419,11 +2419,28 @@ pre-push: $(printf '%s' "$c" | sed -e 's/^e2e$/sh tests\/e2e.sh/' -e 's/^plugin-
 pre-push: a check failed: nothing is pushed"
 	ok "and every check ran all the same" "$(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "e2e plugin-test. plugin-validate. "
 done
+# A push that only deletes remote refs carries no commit: no check runs, even one that would fail.
 out=$(hpush "$HK" -q origin HEAD:gone); code=$?
 : >"$H/checks.log"
 touch "$H/fails-e2e"
 out=$(hpush "$HK" -q origin --delete gone); code=$?
-ok "a push that only deletes a branch runs the checks: one fails, the branch stays" "$code $(hremote gone) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "1 $(git -C "$HK" rev-parse HEAD) e2e plugin-test. plugin-validate. "
+ok "a push that only deletes a branch runs no checks: it goes, with a check that would fail" "$code $(hremote gone) [$(hran)]" "0 none []"
+rm -f "$H/fails-e2e"
+out=$(hpush "$HK" -q origin HEAD:gone HEAD:gone2); code=$?
+: >"$H/checks.log"
+touch "$H/fails-e2e"
+out=$(hpush "$HK" -q origin --delete gone gone2); code=$?
+ok "nor one that deletes two" "$code $(hremote gone) $(hremote gone2) [$(hran)]" "0 none none []"
+rm -f "$H/fails-e2e"
+out=$(hpush "$HK" -q origin HEAD:gone); code=$?
+: >"$H/checks.log"
+touch "$H/fails-e2e"
+out=$(hpush "$HK" -q origin HEAD:main :gone); code=$?
+ok "a push that deletes a branch and sends a commit runs them all: one fails, nothing goes" "$code $(hremote main) $(hremote gone) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "1 $pushed $(git -C "$HK" rev-parse HEAD) e2e plugin-test. plugin-validate. "
+date +%s%N >>"$HK/work.txt"
+out=$(hpush "$HK" -q origin --delete gone); code=$?
+git -C "$HK" checkout -q HEAD -- work.txt
+ok "one that only deletes, with a tracked file changed and not committed: no check either, it goes" "$code $(hremote gone) [$(hran)]" "0 none []"
 rm -f "$H/fails-e2e"
 # The checks read the checkout: the push has to carry what it holds, or it stops before any check.
 held=$(git -C "$HK" rev-parse HEAD)
@@ -2440,6 +2457,9 @@ date +%s%N >"$HK/new.txt"
 out=$(hpush "$HK" -q origin HEAD:untracked); code=$?
 rm -f "$HK/new.txt"
 ok "a file git does not track does not stop it" "$code $(hremote untracked) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "0 $held e2e plugin-test. plugin-validate. "
+# git runs the hook for a push with nothing to send too, with no ref on stdin: it is not one that only deletes.
+out=$(hpush "$HK" origin HEAD:untracked); code=$?
+ok "a push with nothing to send runs the checks all the same" "$code $(printf '%s\n' "$out" | tail -1) | $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "0 Everything up-to-date | e2e plugin-test. plugin-validate. "
 out=$(hpush "$HK" -q origin HEAD~1:main); code=$?
 ok "a commit that is not HEAD: the push stops before any check, naming it" "$code $(hremote main) [$(hran)] | $(printf '%s\n' "$out" | head -1)" "1 $pushed [] | pre-push: refs/heads/main gets $(git -C "$HK" rev-parse HEAD~1), not HEAD ($held): the checks read HEAD; check out what you push, then push again"
 git -C "$HK" -c user.email=t@t -c user.name=t tag -a -m old v-old HEAD~1
@@ -2452,7 +2472,7 @@ out=$(git -C "$HK" checkout -q --detach HEAD~1 && hpush "$HK" -q origin HEAD:ref
 git -C "$HK" checkout -q main
 : >"$H/checks.log"
 out=$(hpush "$HK" -q origin --delete old); code=$?
-ok "a branch deleted while HEAD is elsewhere: the checks run, and it goes" "$code $(hremote old) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "0 none e2e plugin-test. plugin-validate. "
+ok "a branch deleted while HEAD is elsewhere: no check runs, and it goes" "$code $(hremote old) [$(hran)]" "0 none []"
 touch "$H/fails-e2e"
 git -C "$HK" worktree add -q "$H/wt" -b 7-work
 hcommit "$H/wt"

@@ -1,11 +1,19 @@
 #!/bin/sh
-# The checks of CLAUDE.md, "Before pushing", before every push. git starts this hook in the root of the
-# checkout that pushes (the main checkout or a worktree); a check that fails stops the push, whatever the push
-# carries, deletions included. The checks read the checkout, so the push first has to carry what it holds:
-# no uncommitted change to a tracked file, and HEAD as the commit of every ref it sends. Enabled once per
-# clone, for the main checkout and every worktree:
+# The checks of CLAUDE.md, "Before pushing", before a push. git starts this hook in the root of the checkout
+# that pushes (the main checkout or a worktree); a check that fails stops the push. A push that only deletes
+# remote refs carries no commit for the checks to read: it runs none. The checks read the checkout, so any
+# other push first has to carry what it holds: no uncommitted change to a tracked file, and HEAD as the commit
+# of every ref it sends. Enabled once per clone, for the main checkout and every worktree:
 #   git config core.hooksPath .githooks
 set -u
+# git lists on stdin each ref the push sends: <local ref> <local object> <remote ref> <remote object>, the
+# local ref "(delete)" for a ref it deletes. A push with nothing to send ("Everything up-to-date") lists none,
+# and runs the checks.
+refs=$(cat)
+# Only deletions, such as push.sh's deletion of the issue's branch once it is pushed: nothing runs.
+if [ -n "$refs" ] && ! printf '%s\n' "$refs" | grep -qv '^(delete) '; then
+	exit 0
+fi
 changed=$(git status --porcelain --untracked-files=no)
 if [ -n "$changed" ]; then
 	printf '%s\n' "$changed" >&2
@@ -13,14 +21,14 @@ if [ -n "$changed" ]; then
 	exit 1
 fi
 head=$(git rev-parse HEAD)
-# git lists on stdin each ref the push sends: <local ref> <local object> <remote ref> <remote object>, the
-# local ref "(delete)" for a ref it deletes.
 while read -r lref lobj rref robj; do
-	[ "$lref" != "(delete)" ] || continue
+	case "$lref" in "" | "(delete)") continue ;; esac
 	[ "$(git rev-parse -q --verify "$lobj^{commit}")" != "$head" ] || continue
 	echo "pre-push: $rref gets $lobj, not HEAD ($head): the checks read HEAD; check out what you push, then push again" >&2
 	exit 1
-done
+done <<EOF_REFS
+$refs
+EOF_REFS
 # git's own variables locate this repository, and the checks run git in repositories of their own: they go,
 # as githooks(5) says.
 unset $(git rev-parse --local-env-vars)

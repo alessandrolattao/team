@@ -6,7 +6,7 @@ This plugin does process and coordination, not security: protection is Claude Co
 
 ## Before pushing
 
-The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout's root before every push, whatever it carries, and any failure stops the push. Once per clone, `git config core.hooksPath .githooks` enables it for the main checkout and every worktree.
+The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout's root before every push that carries commits, and any failure stops the push; a push that only deletes remote refs runs none. Once per clone, `git config core.hooksPath .githooks` enables it for the main checkout and every worktree.
 
 - `sh tests/e2e.sh`: the scripts, the dispatcher, `/team:update` and the hooks end to end, with `gh`, `claude` and `clessidra` stubbed, a local git repository and every state folder in a temporary folder it removes when it ends;
 - `claude plugin test .`: the hooks module's tests, `hooks/*.test.tsx`;
