@@ -1,0 +1,46 @@
+#!/bin/sh
+# The checks of CLAUDE.md, "Before pushing", before every push. git starts this hook in the root of the
+# checkout that pushes (the main checkout or a worktree); a check that fails stops the push, whatever the push
+# carries, deletions included. The checks read the checkout, so the push first has to carry what it holds:
+# no uncommitted change to a tracked file, and HEAD as the commit of every ref it sends. Enabled once per
+# clone, for the main checkout and every worktree:
+#   git config core.hooksPath .githooks
+set -u
+changed=$(git status --porcelain --untracked-files=no)
+if [ -n "$changed" ]; then
+	printf '%s\n' "$changed" >&2
+	echo "pre-push: uncommitted changes to tracked files, above: the checks would not read what is pushed; commit or undo them, then push again" >&2
+	exit 1
+fi
+head=$(git rev-parse HEAD)
+# git lists on stdin each ref the push sends: <local ref> <local object> <remote ref> <remote object>, the
+# local ref "(delete)" for a ref it deletes.
+while read -r lref lobj rref robj; do
+	[ "$lref" != "(delete)" ] || continue
+	[ "$(git rev-parse -q --verify "$lobj^{commit}")" != "$head" ] || continue
+	echo "pre-push: $rref gets $lobj, not HEAD ($head): the checks read HEAD; check out what you push, then push again" >&2
+	exit 1
+done
+# git's own variables locate this repository, and the checks run git in repositories of their own: they go,
+# as githooks(5) says.
+unset $(git rev-parse --local-env-vars)
+out=$(mktemp) || exit 1
+trap 'rm -f "$out"' EXIT
+failed=0
+# check <name> <command> [<argument>...]: runs it with nothing on stdin; when it fails, what it printed and
+# its name, and the push stops once every check has run.
+check() {
+	name=$1
+	shift
+	if "$@" </dev/null >"$out" 2>&1; then
+		echo "pre-push: $name: passed" >&2
+	else
+		cat "$out" >&2
+		echo "pre-push: $name: FAILED" >&2
+		failed=1
+	fi
+}
+check "sh tests/e2e.sh" sh tests/e2e.sh
+check "claude plugin test ." claude plugin test .
+check "claude plugin validate ." claude plugin validate .
+[ "$failed" = 0 ] || { echo "pre-push: a check failed: nothing is pushed" >&2; exit 1; }

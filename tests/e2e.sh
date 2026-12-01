@@ -2217,6 +2217,107 @@ ok "and the hooks module's remote is gone" "$([ -f "$R/remote" ] && echo kept ||
 rm -f "$G/ci-sha" "$G/workflows" "$G/runs"
 git -C "$ROOT" remote set-url origin "$T/test/repo.git"
 
+echo "== .githooks/pre-push: the checks before every push, in the main checkout and in every worktree"
+# A clone with this repository's hook, enabled as CLAUDE.md says, and a worktree of it. Its checks are stubs:
+# its own tests/e2e.sh and, first on PATH, a claude. Each check that runs is a line of checks.log, its name
+# then the folder it runs in and the GIT_DIR it sees; a check fails while fails-<name> is there.
+H="$T/hooked"
+mkdir -p "$H/bin"
+git init -q --bare -b main "$H/repo.git"
+git clone -q "$H/repo.git" "$H/clone" 2>/dev/null
+HK="$H/clone"
+mkdir -p "$HK/.githooks" "$HK/tests"
+cp "$W/.githooks/pre-push" "$HK/.githooks/pre-push"
+cat >"$H/check" <<'EOF'
+#!/bin/sh
+# check <name>: one check of the hooked clone.
+echo "$1 $(pwd -P) GIT_DIR=${GIT_DIR:-}" >>"$TT/hooked/checks.log"
+[ ! -f "$TT/hooked/fails-$1" ] || { echo "$1: what failed"; exit 1; }
+EOF
+printf '#!/bin/sh\nexec sh "$TT/hooked/check" e2e\n' >"$HK/tests/e2e.sh"
+printf '#!/bin/sh\nexec sh "$TT/hooked/check" "$1-$2$3"\n' >"$H/bin/claude"
+chmod +x "$H/bin/claude"
+git -C "$HK" config core.hooksPath .githooks
+git -C "$HK" add -A
+git -C "$HK" -c user.email=t@t -c user.name=t commit -q -m init
+# hpush <folder> <git push argument>...: a push from <folder>, the checks' stubs first on PATH.
+hpush() { (cd "$1" && shift && PATH="$H/bin:$PATH" git push "$@" 2>&1); }
+# hcommit <folder>: a new commit there.
+hcommit() { date +%s%N >>"$1/work.txt"; git -C "$1" add work.txt; git -C "$1" -c user.email=t@t -c user.name=t commit -q -m work; }
+# hremote <ref>: where <ref> is on the hooked clone's remote, or none.
+hremote() { git -C "$HK" ls-remote origin "refs/heads/$1" | cut -f1 | grep . || echo none; }
+# hran: the checks that ran since the last call, one line, and the folder each ran in, said as the clone, the
+# worktree or another; any GIT_DIR they saw.
+hran() {
+	sed -e "s#$(cd "$HK" && pwd -P)#clone#" -e "s#$(cd "$H" && pwd -P)/wt#worktree#" "$H/checks.log" | tr '\n' ',' | sed 's/,$//'
+	: >"$H/checks.log"
+}
+: >"$H/checks.log"
+out=$(hpush "$HK" -q origin main); code=$?
+pushed=$(git -C "$HK" rev-parse HEAD)
+ok "every check passes: the push goes through" "$code $(hremote main)" "0 $pushed"
+ok "after every check, each once, in the root of the checkout that pushes, with no GIT_DIR of git's" "$(hran)" "e2e clone GIT_DIR=,plugin-test. clone GIT_DIR=,plugin-validate. clone GIT_DIR="
+for c in e2e plugin-test. plugin-validate.; do
+	hcommit "$HK"
+	touch "$H/fails-$c"
+	out=$(hpush "$HK" -q origin main); code=$?
+	rm -f "$H/fails-$c"
+	ok "$c fails: the push stops, saying which check failed and what it printed" "$code $(hremote main) | $(printf '%s\n' "$out" | grep -E '^(pre-push|'"$c"'):' | grep -v ': passed$')" "1 $pushed | $c: what failed
+pre-push: $(printf '%s' "$c" | sed -e 's/^e2e$/sh tests\/e2e.sh/' -e 's/^plugin-\(.*\)\.$/claude plugin \1 ./'): FAILED
+pre-push: a check failed: nothing is pushed"
+	ok "and every check ran all the same" "$(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "e2e plugin-test. plugin-validate. "
+done
+out=$(hpush "$HK" -q origin HEAD:gone); code=$?
+: >"$H/checks.log"
+touch "$H/fails-e2e"
+out=$(hpush "$HK" -q origin --delete gone); code=$?
+ok "a push that only deletes a branch runs the checks: one fails, the branch stays" "$code $(hremote gone) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "1 $(git -C "$HK" rev-parse HEAD) e2e plugin-test. plugin-validate. "
+rm -f "$H/fails-e2e"
+# The checks read the checkout: the push has to carry what it holds, or it stops before any check.
+held=$(git -C "$HK" rev-parse HEAD)
+date +%s%N >>"$HK/work.txt"
+out=$(hpush "$HK" -q origin main); code=$?
+ok "a tracked file changed and not committed: the push stops before any check, naming it" "$code $(hremote main) [$(hran)] | $out" "1 $pushed [] |  M work.txt
+pre-push: uncommitted changes to tracked files, above: the checks would not read what is pushed; commit or undo them, then push again
+error: failed to push some refs to '$H/repo.git'"
+git -C "$HK" add work.txt
+out=$(hpush "$HK" -q origin main); code=$?
+ok "and so does one staged" "$code $(hremote main) [$(hran)] $(printf '%s\n' "$out" | head -1)" "1 $pushed [] M  work.txt"
+git -C "$HK" checkout -q HEAD -- work.txt
+date +%s%N >"$HK/new.txt"
+out=$(hpush "$HK" -q origin HEAD:untracked); code=$?
+rm -f "$HK/new.txt"
+ok "a file git does not track does not stop it" "$code $(hremote untracked) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "0 $held e2e plugin-test. plugin-validate. "
+out=$(hpush "$HK" -q origin HEAD~1:main); code=$?
+ok "a commit that is not HEAD: the push stops before any check, naming it" "$code $(hremote main) [$(hran)] | $(printf '%s\n' "$out" | head -1)" "1 $pushed [] | pre-push: refs/heads/main gets $(git -C "$HK" rev-parse HEAD~1), not HEAD ($held): the checks read HEAD; check out what you push, then push again"
+git -C "$HK" -c user.email=t@t -c user.name=t tag -a -m old v-old HEAD~1
+out=$(hpush "$HK" -q origin v-old); code=$?
+ok "nor a tag on another commit" "$code $(git -C "$HK" ls-remote origin refs/tags/v-old | grep -c .) [$(hran)]" "1 0 []"
+git -C "$HK" -c user.email=t@t -c user.name=t tag -a -m new v-new
+out=$(hpush "$HK" -q origin v-new); code=$?
+ok "a tag on HEAD, annotated, goes through after the checks" "$code $(git -C "$HK" ls-remote origin 'refs/tags/v-new^{}' | cut -f1) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "0 $held e2e plugin-test. plugin-validate. "
+out=$(git -C "$HK" checkout -q --detach HEAD~1 && hpush "$HK" -q origin HEAD:refs/heads/old); code=$?
+git -C "$HK" checkout -q main
+: >"$H/checks.log"
+out=$(hpush "$HK" -q origin --delete old); code=$?
+ok "a branch deleted while HEAD is elsewhere: the checks run, and it goes" "$code $(hremote old) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "0 none e2e plugin-test. plugin-validate. "
+touch "$H/fails-e2e"
+git -C "$HK" worktree add -q "$H/wt" -b 7-work
+hcommit "$H/wt"
+out=$(hpush "$H/wt" -q origin 7-work); code=$?
+ok "in a worktree too: a check fails, nothing is pushed" "$code $(hremote 7-work)" "1 none"
+ok "the checks ran in the worktree's root, with no GIT_DIR of git's (it sets one for a worktree)" "$(hran)" "e2e worktree GIT_DIR=,plugin-test. worktree GIT_DIR=,plugin-validate. worktree GIT_DIR="
+rm -f "$H/fails-e2e"
+out=$(hpush "$H/wt" -q origin 7-work); code=$?
+ok "and with every check passing, it goes through" "$code $(hremote 7-work)" "0 $(git -C "$H/wt" rev-parse HEAD)"
+: >"$H/checks.log"
+touch "$H/fails-e2e"
+out=$(hpush "$HK/tests" -q origin main); code=$?
+ok "from a folder inside the checkout, the checks run in its root" "$code $(hran)" "1 e2e clone GIT_DIR=,plugin-test. clone GIT_DIR=,plugin-validate. clone GIT_DIR="
+out=$(cd / && PATH="$H/bin:$PATH" git -C "$HK/tests" push -q origin main 2>&1); code=$?
+ok "and with git -C <folder> from anywhere" "$code $(hran)" "1 e2e clone GIT_DIR=,plugin-test. clone GIT_DIR=,plugin-validate. clone GIT_DIR="
+rm -f "$H/fails-e2e"
+
 echo "== no write through GitHub's GraphQL API where REST has an endpoint"
 ok "no gh issue comment, issue create, issue edit or label create" "$(cat "$G/unhandled" 2>/dev/null | grep -c -E '^(issue (comment|create|edit)|label create) ')" "0"
 

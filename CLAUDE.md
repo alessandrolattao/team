@@ -4,14 +4,15 @@ Instructions for the developers of this repository.
 
 This plugin does process and coordination, not security: protection is Claude Code's job (its permission modes, auto mode), so the plugin adds no hook or check meant to protect.
 
-## Before opening a pull request
+## Before pushing
 
-Run these from the checkout's root, and report their results in the pull request:
+The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout's root before every push, whatever it carries, and any failure stops the push. Once per clone, `git config core.hooksPath .githooks` enables it for the main checkout and every worktree.
 
 - `sh tests/e2e.sh`: the scripts, the dispatcher, `/team:update` and the hooks end to end, with `gh`, `claude` and `clessidra` stubbed, a local git repository and every state folder in a temporary folder it removes when it ends;
 - `claude plugin test .`: the hooks module's tests, `hooks/*.test.tsx`;
-- `claude plugin validate .`;
-- the hooks module's type-check, as the plugin-authoring skill says: `tsc -p .` once the engine has laid its types in `.claude-plugin/types/`; otherwise with the `tsconfig.json` the skill's `claude-code.d.ts` gives in its header, kept outside the checkout, its `include` naming that file, `hooks` and `types`.
+- `claude plugin validate .`.
+
+When the hooks module changes, run its type-check yourself before pushing, as the plugin-authoring skill says: `tsc -p .` once the engine has laid its types in `.claude-plugin/types/`; otherwise with the `tsconfig.json` the skill's `claude-code.d.ts` gives in its header, kept outside the checkout, its `include` naming that file, `hooks` and `types`.
 
 `tests/e2e.sh` prints its failures and ends with `passed=<n> failed=<n>`, exiting non-zero when any fails. There is no CI workflow: the checks run on the developer's machine.
 
@@ -22,7 +23,7 @@ Run these from the checkout's root, and report their results in the pull request
 
 ## Versioning
 
-Except the pull request a release rides on (see Releases), a pull request never changes `version` in `.claude-plugin/plugin.json`, nor `.claude-plugin/marketplace.json`, and its title carries no version. When the default branch moved, merge it into the branch (this repository merges: no rebase, no force push).
+Except the push a release rides on (see Releases), a push never changes `version` in `.claude-plugin/plugin.json`, nor `.claude-plugin/marketplace.json`, and its commit messages carry no version. Commits are rebased on `main` and pushed to it: no pull request, and `main` is never merged into a branch.
 
 ## Releases
 
@@ -37,4 +38,4 @@ For the tech lead and the developers of this repository.
 
 ## The repository is public
 
-No project, company or person name, and no path of a user's machine, in code, tests, docs, issues or pull requests.
+No project, company or person name, and no path of a user's machine, in code, tests, docs, issues or commit messages.
