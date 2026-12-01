@@ -30,9 +30,9 @@ Except the push a release rides on (see Releases), a push never changes `version
 For the tech lead and the developers of this repository.
 
 - The user decides when to release, with the tech lead. The tech lead proposes the number (patch for fixes only, minor when something new is in) with the list of what was pushed since the last `v*` tag.
-- A release has no issue of its own: on the user's yes, it rides on the push of the last issue of the batch. The tech lead writes it, the version and that list as its notes, in that issue's `## Technical decisions`.
+- A release has no issue of its own: on the user's yes, it rides on the push of one issue of the batch, which the tech lead names and blocks (`block.sh`) by the other issues of the batch, so it is pushed last. The tech lead writes it, the version and that list as its notes, in that issue's `## Technical decisions`.
 - That issue's developer commits the version: `version` in `.claude-plugin/plugin.json` set to `<version>`, and the marketplace's plugin entry in `.claude-plugin/marketplace.json` set to `"source": { "source": "github", "repo": "alessandrolattao/team", "ref": "v<version>" }`.
-- Before `push.sh` (once the code review passed, when the issue carries `review`), the developer tags the head it pushes `v<version>` and pushes the tag, so the tag exists before the marketplace on the default branch names it. Then `push.sh`, then the GitHub release (`gh release create v<version>`) with the list of what was pushed since the last `v*` tag as its notes.
+- The release's push is `push.sh <issue> --tag v<version>`: it tags `v<version>` the head it pushes and pushes the default branch and the tag in one atomic push, so the marketplace on the default branch never names a tag that does not exist. Then the GitHub release (`gh release create v<version>`) with the list of what was pushed since the last `v*` tag as its notes.
 - Until the first release the marketplace keeps `"source": "./"`; the first release switches it to the tag.
 - The board's update check reads `version` on the default branch, which changes only with a release.
 

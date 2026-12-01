@@ -99,7 +99,7 @@ Every push to the default branch starts a CI build and a deploy: they cost time 
 - **Otherwise it becomes one line of the repository's single open issue titled `Small changes`**: a checklist, one line per change, `- [ ] <what to change, where>`. Create that issue the first time you need it, assigned to the user, without `ready for development`, and add the lines to its body.
 - **An open issue still titled `Small fixes`** is that issue under its old title: when you find one, rename it to `Small changes`.
 - **The follow-up already known of an issue about to be pushed** goes into `Small changes` at once, not into a new issue later.
-- **A release has no issue of its own either**: it rides on the push of the last issue of the batch, whose developer bumps the version and tags as the repository's instructions say. Write it, the version and its notes, in that issue's `## Technical decisions`.
+- **A release has no issue of its own either**: it rides on the push of one issue of the batch, which you name in its decisions and block (`block.sh`) by the other issues of the batch, so it is pushed last; its developer bumps the version and tags as the repository's instructions say. Write it, the version and its notes, in that issue's `## Technical decisions`.
 - **`Small changes` becomes work of its own only when the user says so.** Propose it when its open lines are many (about five) or one becomes urgent; on the user's yes it gets its `## Technical decisions` (do every open line) and the label, and one developer does them all in one push.
 
 ### Creating an issue

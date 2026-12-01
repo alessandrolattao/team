@@ -19,10 +19,30 @@
 # The session's status keeps the commit pushed and when (pushed, pushed_at): done.sh tells the tech lead, the
 # developer's pane shows it, main-ci.sh starts its 5 minutes from it.
 # Then run main-ci.sh <sha> --wait in the background: it follows the runs of the pushed commit.
-#   push.sh <issue>
+#   push.sh <issue> [--tag <name>]
+#   --tag <name>   after its rebase, tags the head it pushes <name> (a release's v<version>, when the repository's
+#                  instructions ask for one) and pushes the default branch and the tag in one atomic push: both
+#                  land or neither does, so the default branch never names a tag that does not exist. The tag is
+#                  annotated, its message its name, and signed where the account's git signs tags (tag.gpgSign):
+#                  no editor opens. A push that does not land takes the tag away; when the default branch moved,
+#                  the head rebased on it is tagged again. A tag that exists already stops it, as git tag says.
 set -eu
 
 issue=${1:?issue number}
+shift
+tag=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--tag)
+		tag=${2:?name of the tag}
+		shift 2
+		;;
+	*)
+		echo "unknown option '$1'" >&2
+		exit 2
+		;;
+	esac
+done
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
@@ -114,7 +134,14 @@ while :; do
 	rebase
 	pushed=$(git rev-parse HEAD)
 	[ "$pushed" != "$(git rev-parse "$remote/$base")" ] || refuse "nothing to push: $base already has every commit of $branch"
-	git push -q "$remote" "HEAD:$base" && break
+	if [ -z "$tag" ]; then
+		git push -q "$remote" "HEAD:$base" && break
+	else
+		_said=$(git tag -m "$tag" "$tag" HEAD 2>&1) || refuse "could not tag $(short "$pushed") $tag: $_said"
+		git push -q --atomic "$remote" "HEAD:$base" "refs/tags/$tag" && break
+		# Neither landed: the tag goes with the push it was made for.
+		git tag -d "$tag" >/dev/null
+	fi
 	# Refused: when the default branch moved, rebased on it and pushed again; for anything else git said why.
 	git fetch -q "$remote" "$base" || refuse "the push to $base was refused, and $base could not be fetched: try again"
 	if git merge-base --is-ancestor "$remote/$base" HEAD; then
@@ -128,6 +155,7 @@ if [ -n "$me" ]; then
 	state_set "$me" working "pushed $(short "$pushed") to $base, waits for its run"
 fi
 echo "pushed $(short "$pushed") to $base"
+[ -z "$tag" ] || echo "tagged $(short "$pushed") $tag on $remote"
 # The issue's branch, done with: its code review and QA read it on the remote.
 if [ -n "$(git ls-remote "$remote" "refs/heads/$branch" 2>/dev/null)" ]; then
 	if git push -q "$remote" --delete "$branch"; then

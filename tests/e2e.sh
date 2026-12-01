@@ -987,6 +987,63 @@ out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
 ok "an issue with neither review nor qa, its branch not on the remote: pushed, no branch to delete" "$code $(on_main) $(printf '%s' "$out" | grep -c -e deleted -e 'could not delete')" "0 pushed 0"
 pushed=$(git rev-parse HEAD)
 
+echo "== push.sh --tag: the head pushed is tagged, and main and the tag go in one atomic push"
+# tag_on <name>: the commit the tag <name> names on origin, then here; none where there is no such tag.
+tag_on() { echo "$(git ls-remote origin "refs/tags/$1^{}" | cut -f1 | grep . || echo none) $(git rev-parse -q --verify "refs/tags/$1^{commit}" || echo none)"; }
+# A rule of the remote, the update hook of its repository: while remote-refuses is there it refuses main, and
+# lets any other ref through, a tag included.
+cat >"$T/test/repo.git/hooks/update" <<'EOF'
+#!/bin/sh
+[ "$1" = refs/heads/main ] && [ -f "$G/remote-refuses" ] && { echo "remote: main is closed" >&2; exit 1; }
+exit 0
+EOF
+chmod +x "$T/test/repo.git/hooks/update"
+echo one >tagged.txt
+git add tagged.txt
+git -c user.email=t@t -c user.name=t commit -q -m tagged
+: >"$G/hook-runs"
+# The account's git signs every tag, with an SSH key: git tag would want a message, from an editor.
+ssh-keygen -q -t ed25519 -N '' -C t -f "$T/tag-key"
+git config tag.gpgSign true
+git config gpg.format ssh
+git config user.signingKey "$T/tag-key.pub"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV GIT_EDITOR=false sh "$SC/push.sh" 42 --tag v1.0.0 2>&1); code=$?
+git config --unset tag.gpgSign
+git config --unset gpg.format
+git config --unset user.signingKey
+pushed=$(git rev-parse HEAD)
+ok "main had not moved: main and the tag pushed, the tag on the commit pushed" "$code $(on_main) $(tag_on v1.0.0)" "0 pushed $pushed $pushed"
+ok "through the repository's pre-push hook, once, saying the tag" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(printf '%s' "$out" | grep -c "^tagged ${pushed%"${pushed#???????}"} v1.0.0 on origin$")" "1 1"
+ok "an annotated tag, its message its name, signed as the account's git signs tags, with no editor" "$(git cat-file -t v1.0.0) $(git tag -l --format='%(contents:subject)' v1.0.0) $(git cat-file -p v1.0.0 | grep -c '^-----BEGIN SSH SIGNATURE-----$') $(git ls-remote origin refs/tags/v1.0.0 | cut -f1)" "tag v1.0.0 1 $(git rev-parse v1.0.0)"
+# The tag exists already: never moved.
+echo two >>tagged.txt
+git -c user.email=t@t -c user.name=t commit -q -am tagged
+head=$(git rev-parse HEAD)
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 --tag v1.0.0 2>&1); code=$?
+ok "a tag that exists already: refused, as git tag says, the tag where it was" "$code $(printf '%s' "$out" | grep -c "^NOT PUSHED: could not tag ${head%"${head#???????}"} v1.0.0: fatal: tag 'v1.0.0' already exists$") $(on_main) $(tag_on v1.0.0)" "1 1 not-pushed $pushed $pushed"
+# The remote refuses main and would take the tag: the atomic push lands neither.
+touch "$G/remote-refuses"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 --tag v1.0.1 2>&1); code=$?
+ok "a push the remote refuses: stopped, with git's words" "$code $(past_checks "$out") $(printf '%s' "$out" | grep -c 'remote: main is closed')" "1 1 1"
+ok "no tag on the remote, and none left here" "$(on_main) $(tag_on v1.0.1)" "not-pushed none none"
+rm -f "$G/remote-refuses"
+touch "$G/hook-refuses"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 --tag v1.0.1 2>&1); code=$?
+ok "a push the pre-push hook refuses: no tag on the remote, and none left here" "$code $(past_checks "$out") $(on_main) $(tag_on v1.0.1)" "1 1 not-pushed none none"
+rm -f "$G/hook-refuses"
+# main moved since the branch was cut, and moves again while the push runs: the tag follows the head rebased.
+before_tag=$(git rev-parse HEAD)
+moved=$(landed other.txt "moved")
+touch "$G/race"
+: >"$G/hook-runs"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 --tag v1.0.1 2>&1); code=$?
+pushed=$(git rev-parse HEAD)
+raced=$(git -C "$T/landed" rev-parse HEAD)
+ok "main moved twice: rebased twice, pushed with the tag" "$code $(on_main) $(printf '%s' "$out" | grep -c '^main moved: 42-feature rebased on it again, and pushed again$') $(printf '%s' "$out" | grep -c "^tagged ${pushed%"${pushed#???????}"} v1.0.1 on origin$")" "0 pushed 1 1"
+ok "the tag on the rebased commit pushed, on top of both commits that reached main" "$(tag_on v1.0.1) $(git rev-parse HEAD~1) $(git rev-parse HEAD~2) $([ "$pushed" != "$before_tag" ] && echo rebased)" "$pushed $pushed $raced $moved rebased"
+ok "two pushes through the pre-push hook, the second of the head tagged" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
+rm -f "$T/test/repo.git/hooks/update"
+
 echo "== asks.sh and session-blocked.sh"
 payload() { jq -n --arg s "$1" --arg c "$2" --arg m "${3:-}" '{session_id:$s,cwd:$c,transcript_path:"",last_assistant_message:$m,tool_name:"Bash",tool_input:{command:"npm publish"}}'; }
 payload "$DEV" "$ROOT/.claude/worktrees/42-feature" "Ho finito i test. Se mi dai l'ok lo lancio io." | sh "$W/hooks/asks.sh"
