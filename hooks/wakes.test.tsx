@@ -1199,7 +1199,7 @@ test('no wake with no plan usage to read', async ($, on) => {
 })
 
 // Done is final: what the module sets after done.sh leaves a done session done, so the dispatcher removes it.
-const DONE = { role: 'dev', issue: 42, state: 'done', detail: 'merged #50', since: NOW / 1000 - 30 }
+const DONE = { role: 'dev', issue: 42, state: 'done', detail: 'pushed 1a2b3c4 to main, its run green', since: NOW / 1000 - 30 }
 
 test('a done session is never woken: the lines that wait for it are dropped, and it stays done', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
@@ -1231,7 +1231,7 @@ test('a done session is never woken: the lines that wait for it are dropped, and
   expect(files.get('wake-read')).toBe('3\n')
   expect(logs).toEqual([])
   const status = JSON.parse(files.get('status') ?? '{}') as typeof DONE
-  expect(`${status.state} · ${status.detail} · ${status.since}`).toBe(`done · merged #50 · ${DONE.since}`)
+  expect(`${status.state} · ${status.detail} · ${status.since}`).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
 })
 
 // Twenty-five minutes of the module's 2-second ticks: seconds of real time, more on a busy machine, past the kit's
@@ -1252,10 +1252,10 @@ test('a done session stays done when a turn of its fails, the user writes to it 
 
   await $.session.start(START)
   await failingTurn($, 'server_error')
-  expect(state()).toBe(`done · merged #50 · ${DONE.since}`)
+  expect(state()).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
   type Submit = Parameters<typeof $.prompt.submit>[0]
   await $.prompt.submit({ text: 'ancora una cosa', origin: { kind: 'composer' } } as Submit)
-  expect(state()).toBe(`done · merged #50 · ${DONE.since}`)
+  expect(state()).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
   await clock.advance(25 * 60 * 1000)
-  expect(state()).toBe(`done · merged #50 · ${DONE.since}`)
+  expect(state()).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
 })

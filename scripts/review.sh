@@ -1,8 +1,8 @@
 #!/bin/sh
 # The code review of a change, for an issue with the label `review`, which the tech lead adds when the user
 # asks for one: a reviewer, a session of its own (briefs/reviewer.md), reads the code of the developer's
-# pushed branch against the issue and the repository's patterns and standards, before the pull request is
-# opened. The records are keyed by the issue, with the head they are about:
+# pushed branch against the issue and the repository's patterns and standards, before the work is pushed to
+# the default branch. The records are keyed by the issue, with the head they are about:
 # "requested <head> <issue> <session> <branch>" once asked, "reviewing ..." once a reviewer took it
 # (start-review.sh), then "<head> <time (UTC)> <summary>" once it passed.
 #   review.sh request <issue>     the developer, once its branch is pushed: you wait (purple) and the plugin
@@ -10,9 +10,9 @@
 #   review.sh pass <issue> "<one line: what the reviewer checked>"
 #                                 the reviewer: records the pass for the head it read
 #   review.sh needed <issue>      prints yes when the issue carries the label review
-# For a `review` issue, merge.sh refuses a pull request whose head has no pass, or a pass recorded before the
-# issue's latest `## Technical decisions`, and qa.sh refuses QA on a pushed head with no pass. An issue
-# without the label merges with no code review.
+# For a `review` issue, push.sh refuses a head with no pass, or a pass recorded before the issue's latest
+# `## Technical decisions`, and qa.sh refuses QA on a pushed head with no pass. An issue without the label is
+# pushed with no code review.
 set -eu
 
 action=${1:?request, pass or needed}

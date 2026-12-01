@@ -230,8 +230,8 @@ for f in "$sessions_dir"/*/status; do
 	dead=false
 	alive "$id" || running "$id" || dead=true
 	# A dead developer, reviewer or QA agent whose issue is closed is done, even when it died before done.sh, and goes
-	# at once: no turn of its own is left to end. A live one is left alone: it may still follow its merge's CI
-	# and deploy. An issue whose state cannot be read is not closed.
+	# at once: no turn of its own is left to end. A live one is left alone: a developer closes its issue itself,
+	# once the run of its push ended, then ends with done.sh. An issue whose state cannot be read is not closed.
 	closed=false
 	if [ "$state" != done ] && [ "$dead" = true ]; then
 		case "$(jq -r '.role // ""' "$f")" in
@@ -256,7 +256,7 @@ for f in "$sessions_dir"/*/status; do
 		if [ "$(jq -r .role "$f")" = dev ] && is_worktree "$dir"; then
 			branch=$(jq -r '.branch // ""' "$f")
 			# Neither goes with work that was not pushed: remove refuses a dirty worktree, -d a branch ahead
-			# of what was pushed and merged.
+			# of what was pushed.
 			git -C "$root" worktree remove "$dir" >/dev/null 2>&1 || true
 			[ -z "$branch" ] || git -C "$root" branch -d "$branch" >/dev/null 2>&1 || true
 		fi

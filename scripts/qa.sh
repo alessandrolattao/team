@@ -1,8 +1,8 @@
 #!/bin/sh
 # QA for a delicate task: an issue with the label `qa` is tested by a separate agent on its developer's
 # branch, in the main checkout, last of all: once the code review passed, when the issue carries the label
-# `review`, before the pull request is opened. The records are keyed by the issue, with the head they are
-# about.
+# `review`, before the work is pushed to the default branch. The records are keyed by the issue, with the head
+# they are about.
 #   qa.sh request <issue>     the developer, once its branch is pushed and, for a `review` issue, the code
 #                             review passed on its head (review.sh): you wait (purple) and the plugin starts a
 #                             QA agent on your branch, which writes its outcome on the issue. The QA agent of
@@ -11,8 +11,8 @@
 #   qa.sh pass <issue> | fail <issue>   the QA agent: records the outcome for the head it tested, with its time
 #                             (UTC)
 #   qa.sh needed <issue>      prints yes when the issue carries the label qa
-# merge.sh refuses a pull request of a `qa` issue that has no pass for its head, or a pass recorded before the
-# issue's latest `## Technical decisions`.
+# push.sh refuses, for a `qa` issue, a head with no pass, or a pass recorded before the issue's latest
+# `## Technical decisions`.
 set -eu
 
 action=${1:?request, pass, fail or needed}

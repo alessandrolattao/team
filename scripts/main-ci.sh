@@ -1,55 +1,53 @@
 #!/bin/sh
-# After a developer merges: follows the CI and deploy runs of its merge commit until they finish, so it knows
-# whether its change is deployed. It opens nothing and stops nobody: the default branch goes red for many
-# reasons, most of them someone else's. When it is red the developer reads the failed runs: its own failure
-# it fixes, and tells the tech lead; anyone else's it tells the tech lead, and its work is over.
-#   main-ci.sh <pr> [--wait]   the runs of the pull request's merge commit; --wait: until they all end (45 min)
+# After a developer pushes (push.sh): follows the CI and deploy runs of the commit it pushed to the default
+# branch until they finish, so it knows whether its change is deployed. It opens nothing and stops nobody: the
+# default branch goes red for many reasons, most of them someone else's. When it is red the developer reads the
+# failed runs: its own failure it fixes with a new commit, or reverts, and tells the tech lead; anyone else's it
+# tells the tech lead, and its work is over.
+#   main-ci.sh <sha> [--wait]   the runs of the pushed commit; --wait: until they all end (45 min)
 # Its answer: GREEN or NO CI (exit 0), RED (exit 1); without --wait, PENDING while runs still go (exit 0).
 # With --wait, exit 0 comes only with an answer that ends the developer's wait. When it stops before the runs
 # end it says so, and the developer runs it again: PENDING at its time limit (exit 3), INTERRUPTED when a
 # signal stops it, as a restart of the session or a kill (exit 4).
-# The branch is the one the merge landed on, the pull request's base branch (the default branch when it cannot
-# be read): every answer names it, and everything below is about it.
-# Every workflow that runs on the commit counts; a cancelled one (superseded by a newer commit) does not, and
+# Every answer names the default branch, and everything below is about it. In the developer's session it also
+# goes into its state, which the board shows ("pushed abc1234 to main, its run green"); an INTERRUPTED one does
+# not.
+# Every workflow that runs on the commit counts; a cancelled one (superseded by a newer push) does not, and
 # when all of them were, the newest commit of the branch, which holds the change, is followed instead.
 # A repository with no workflow that runs on a push gets NO CI at once, without waiting: the work ends with the
-# merge, as with GREEN. With --wait, so does a merge commit with no run 5 minutes after the merge, whatever the
+# push, as with GREEN. With --wait, so does a pushed commit with no run 5 minutes after the push, whatever the
 # workflow files say (a push trigger whose filters leave this push out): none will start. The same holds for the
-# newest commit it follows once every run of the merge commit was cancelled, 5 minutes after it started
+# newest commit it follows once every run of the pushed commit was cancelled, 5 minutes after it started
 # following it, even when that is near or past the end of the wait: each switch moves the end to 5 minutes after
 # it when that is later.
-# While GitHub has not marked a merge that landed (merge.sh says so), the merge commit is the branch's commit
-# whose second parent is the pull request's head. A squash or a rebase leaves none: not merged, until GitHub
-# marks it.
 set -eu
 
-pr=${1:?pull request number}
+pushed=${1:?the pushed commit}
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
 # The default branch is read from the repository's remote: with none, it stops here.
 remote=$(repo_remote) || exit 1
-base=$(gh pr view "$pr" --json baseRefName --jq '.baseRefName // empty' 2>/dev/null || true)
-[ -n "$base" ] || base=$(base_branch)
-sha=$(gh pr view "$pr" --json mergeCommit --jq '.mergeCommit.oid // empty')
-if [ -z "$sha" ]; then
-	head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null || true)
-	if [ -n "$head" ] && in_base "$head" "$base"; then
-		sha=$(git rev-list --merges --parents "$head..$remote/$base" | awk -v h="$head" '$3 == h { print $1 }' | tail -n 1)
-	fi
-fi
+base=$(base_branch)
+sha=""
+! in_base "$pushed" "$base" || sha=$(git rev-parse --verify -q "$pushed^{commit}" || true)
 [ -n "$sha" ] || {
-	echo "#$pr is not merged"
+	echo "$pushed is not on $base"
 	exit 1
 }
+pushed=$sha
 
 short=${sha%"${sha#???????}"}
-merge=$sha
-# merged: when the merge landed, in seconds: GitHub's mergedAt, or, for a merge it has not marked, the merge
-# commit's own date; now when neither can be read, so the 5 minutes never start before the merge.
-merged=$(gh pr view "$pr" --json mergedAt --jq '.mergedAt // empty | fromdate' 2>/dev/null || true)
-[ -n "$merged" ] || merged=$(git log -1 --format=%ct "$sha" 2>/dev/null || true)
-case "$merged" in "" | *[!0-9]*) merged=$(date +%s) ;; esac
+me=${CLAUDE_CODE_SESSION_ID:-}
+# at: when the commit was pushed, in seconds, as push.sh recorded it in this session's status; now when it
+# recorded none for it, so the 5 minutes never start before the push.
+at=$(jq -r --arg s "$sha" 'select(.pushed == $s) | .pushed_at // empty' "$sessions_dir/${me:-none}/status" 2>/dev/null || true)
+case "$at" in "" | *[!0-9]*) at=$(date +%s) ;; esac
+# said <how its run went>: the developer's state says it, after the commit pushed; outside a session, nothing.
+said() {
+	[ -n "$me" ] && [ -f "$sessions_dir/$me/status" ] || return 0
+	state_set "$me" working "pushed ${pushed%"${pushed#???????}"} to $base, $1"
+}
 
 # runs: the runs of the commit followed; [] and a failure when they cannot be read.
 runs() {
@@ -78,11 +76,12 @@ superseded() {
 # there are none 5 minutes after $since: none will start. Runs that cannot be read are not known to be none.
 no_run() {
 	[ -n "$seen" ] && [ "$(printf '%s' "$list" | jq length)" -eq 0 ] && [ "$(date +%s)" -ge $((since + 300)) ] || return 0
-	if [ "$sha" = "$merge" ]; then
-		echo "NO CI $base ${sha%"${sha#???????}"}: no workflow run started for this merge"
+	if [ "$sha" = "$pushed" ]; then
+		echo "NO CI $base ${sha%"${sha#???????}"}: no workflow run started for this push"
 	else
-		echo "NO CI $base ${sha%"${sha#???????}"}: the merge's runs were cancelled and the newest commit started none"
+		echo "NO CI $base ${sha%"${sha#???????}"}: the push's runs were cancelled and the newest commit started none"
 	fi
+	said "no CI"
 	exit 0
 }
 
@@ -96,22 +95,23 @@ pause() {
 }
 interrupted() {
 	[ -z "$nap" ] || kill "$nap" 2>/dev/null || true
-	echo "INTERRUPTED $base ${sha%"${sha#???????}"}: run main-ci.sh $pr --wait again"
+	echo "INTERRUPTED $base ${sha%"${sha#???????}"}: run main-ci.sh $pushed --wait again"
 	exit 4
 }
 [ "${2:-}" != --wait ] || trap interrupted HUP INT TERM
 
 if ! push_workflow; then
 	echo "NO CI $base $short: no workflow runs on $base"
+	said "no CI"
 	exit 0
 fi
 
 if [ "${2:-}" = --wait ]; then
 	minutes=${MAIN_CI_WAIT:-45}
 	end=$(($(date +%s) + minutes * 60))
-	# since: when the 5 minutes for a first run of the commit followed start: the merge for the merge commit,
+	# since: when the 5 minutes for a first run of the commit followed start: the push for the pushed commit,
 	# the moment it starts following it for a newer one.
-	since=$merged
+	since=$at
 	while [ "$(date +%s)" -lt "$end" ]; do
 		seen=yes
 		list=$(runs) || seen=""
@@ -128,7 +128,7 @@ if [ "${2:-}" = --wait ]; then
 		fi
 		total=$(printf '%s' "$list" | jq length)
 		pending=$(printf '%s' "$list" | jq '[.[] | select(.status != "completed")] | length')
-		# Runs may take a moment to appear after a merge; once a minute, to spare the API.
+		# Runs may take a moment to appear after a push; once a minute, to spare the API.
 		[ "$total" -gt 0 ] && [ "$pending" -eq 0 ] && break
 		no_run
 		pause
@@ -141,19 +141,22 @@ list=$(runs) || seen=""
 short=${sha%"${sha#???????}"}
 failed=$(printf '%s' "$list" | jq -r '[.[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure", "action_required")))]')
 if [ "$(printf '%s' "$failed" | jq length)" -gt 0 ]; then
-	echo "RED $base $short (the merge of #$pr, or a newer commit holding it)"
+	echo "RED $base $short (the push of ${pushed%"${pushed#???????}"}, or a newer commit holding it)"
 	printf '%s' "$failed" | jq -r '.[] | "  \(.workflowName): \(.conclusion) \(.url)"'
-	echo "Read the failed runs: when the failure is your change's, fix it on a new branch and tell the tech lead;"
+	echo "Read the failed runs: when the failure is your change's, fix it with a new commit, or revert it, and tell the tech lead;"
 	echo "when it is not, tell the tech lead what fails (comment.sh <issue> \"tech lead\"), and your work is over."
+	said "its run red"
 	exit 1
 fi
 pending=$(printf '%s' "$list" | jq '[.[] | select(.status != "completed")] | length')
 if [ "$pending" -gt 0 ] || [ "$(printf '%s' "$list" | jq length)" -eq 0 ]; then
+	said "its run still going"
 	if [ "${2:-}" = --wait ]; then
-		echo "PENDING $base $short: $pending run(s) still going after $minutes minutes: run main-ci.sh $pr --wait again"
+		echo "PENDING $base $short: $pending run(s) still going after $minutes minutes: run main-ci.sh $pushed --wait again"
 		exit 3
 	fi
 	echo "PENDING $base $short: $pending run(s) still going"
 	exit 0
 fi
-echo "GREEN $base $short: the CI and deploy runs of #$pr passed, your change is deployed"
+echo "GREEN $base $short: the CI and deploy runs of your push passed, your change is deployed"
+said "its run green"

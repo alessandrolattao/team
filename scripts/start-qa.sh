@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts the QA agent of an issue that carries the label qa, once its developer asked for it (qa.sh request):
 # a background session "<repo> · qa #<issue> · <title>" in the main checkout, with briefs/qa.md, on the
-# developer's branch the request names. There is no pull request yet: it opens once QA passed.
+# developer's branch the request names, before it is pushed to the default branch.
 # The dispatcher runs it.
 #   start-qa.sh <issue>    (from the main checkout)
 set -eu

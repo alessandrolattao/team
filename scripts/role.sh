@@ -54,7 +54,7 @@ tech-lead)
 	status_set "$id" --arg r tech-lead --arg repo "$repo_full" --arg n "$name" --arg p "$place" \
 		'.role = $r | .repo = $repo | .name = $n | .place = $p | del(.issue) | del(.topic)'
 	state_set "$id" working "with you"
-	# Where the user cannot write, nothing can be labelled, claimed or merged: the tech lead tells the user.
+	# Where the user cannot write, nothing can be labelled, claimed or pushed: the tech lead tells the user.
 	ro=$(read_only)
 	[ -z "$ro" ] || echo "$ro. Tell the user in one line."
 	;;
@@ -62,7 +62,7 @@ dev | review | qa)
 	issue=${arg:?issue number}
 	title=$(gh issue view "$issue" --json title --jq .title 2>/dev/null || true)
 	# A developer starts on an issue its machine just took, a reviewer and a QA agent on its developer's branch
-	# before the pull request opens: the issue is in progress for all of them.
+	# before it is pushed to the default branch: the issue is in progress for all of them.
 	stage="in progress"
 	case "$role" in
 	dev) name=$(dev_name "$issue" "$title" "$stage") ;;

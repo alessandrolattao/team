@@ -4,7 +4,7 @@
 #   checkout.sh take   puts the main checkout on your pushed branch (detached) and holds it for you. When
 #                      another agent holds it you join the queue (exit 3): the plugin wakes you when it is free.
 #   checkout.sh take --as-is   holds it the same way, without changing what is checked out there: to try what
-#                      already runs in it (your change, merged, on a stack running on the default branch)
+#                      already runs in it (your change, pushed, on a stack running on the default branch)
 #   checkout.sh give   stop what you started there first: the checkout goes back to the default branch and
 #                      the next in the queue is woken
 #   checkout.sh who    who holds it (with as-is after its name when it took it as-is), since when, who waits

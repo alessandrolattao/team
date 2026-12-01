@@ -23,7 +23,8 @@ const BOARD: Board = {
     { id: 'a', label: 'tech lead', role: 'tech-lead', state: 'you', place: '', stage: '', detail: 'Registro come tua regola fissa che le domande per te passano tutte da me?', since: 0 },
     { id: 'b', label: 'dev #318', role: 'dev', state: 'you', place: 'checkout', stage: 'in progress', detail: 'giro vero di #318 sul bucket e su Google Drive, comandi in issue', since: 0 },
     { id: 'd', label: 'tech lead api', role: 'tech-lead', state: 'idle', place: '', stage: '', detail: 'waiting for work', since: 0 },
-    { id: 'c', label: 'dev #8', role: 'dev', state: 'working', place: 'worktree 8', stage: 'in review', detail: 'removal of preview pr-317 with SST .38', since: 0 },
+    // A developer whose work is pushed: its row says the push and its run, as push.sh and main-ci.sh set them.
+    { id: 'c', label: 'dev #8', role: 'dev', state: 'working', place: 'worktree 8', stage: 'in review', detail: 'pushed 1a2b3c4 to main, its run green', since: 0 },
   ],
   summary: { checkout: 'dev #318', developers: '2 at work', queue: '0 ready · 5 backlog', ci: 'green', usage5h: { text: '93% · runs out 12:45', alt: '93% · resets 14:00', tone: 'alert' }, usage7d: { text: '11% · lasts', alt: '', tone: 'ok' } },
   dispatcher: { running: false, version: '' },
@@ -53,7 +54,8 @@ test('the board groups the agents by state, names on the color of their state', 
   const name = await ui.find({ type: 'Text', text: /dev #318/ })
   expect(name?.text).toBe(' dev #318 ')
   expect(name?.props.backgroundColor).toBe('yellow')
-  expect((await ui.find({ type: 'Text', text: /removal of preview/ }))?.text).toBe('removal of preview pr-317 with SST .38')
+  expect((await ui.find({ type: 'Text', text: /pushed 1a2b3c4/ }))?.text).toBe('pushed 1a2b3c4 to main, its run green')
+  expect((await ui.find({ type: 'Text', text: /worktree 8 · in review · working/ }))?.text).toContain('worktree 8 · in review · working 2m')
   expect((await ui.find({ type: 'Text', text: /^IDLE/ }))?.text).toBe('IDLE (1)')
   expect((await ui.find({ type: 'Text', text: /tech lead api/ }))?.props.backgroundColor).toBe('green')
   expect((await ui.find({ type: 'Text', text: /checkout · in progress · waiting/ }))?.text).toContain('checkout · in progress · waiting 2m')

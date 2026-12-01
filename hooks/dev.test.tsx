@@ -20,12 +20,20 @@ const PANE = {
   },
 } as const
 
-const PR = {
-  number: 50,
-  title: 'Checkout page with saved cards',
-  url: 'https://github.com/acme/shop/pull/50',
-  state: 'OPEN',
-  checks: { total: 3, failed: 0, pending: 0 },
+// The commit push.sh pushed to the default branch, and its runs as the module last read them.
+const PUSHED = 'f00dfeed1234567890'
+const RUNS = { sha: PUSHED, total: 3, failed: 0, pending: 0 }
+
+// This developer's status, as the scripts write it.
+const STATUS = {
+  role: 'dev',
+  repo: 'acme/shop',
+  issue: 42,
+  title: 'Checkout page with saved cards, and the old one removed for good',
+  branch: '42-checkout-page',
+  state: 'others',
+  detail: 'waits for QA on #42',
+  since: NOW / 1000 - 540,
 }
 
 // The team's state as the scripts leave it, by path under its folder: this developer's session (abc-123),
@@ -35,16 +43,7 @@ function seeded(on: On, extra: Record<string, string> = {}): Map<string, string>
     Object.entries({
       'sessions/abc-123/role': 'dev',
       'sessions/abc-123/cwd': WORKTREE,
-      'sessions/abc-123/status': JSON.stringify({
-        role: 'dev',
-        repo: 'acme/shop',
-        issue: 42,
-        title: 'Checkout page with saved cards, and the old one removed for good',
-        branch: '42-checkout-page',
-        state: 'others',
-        detail: 'waits for QA on #42',
-        since: NOW / 1000 - 540,
-      }),
+      'sessions/abc-123/status': JSON.stringify(STATUS),
       'sessions/other-1/status': JSON.stringify({ role: 'dev', repo: 'acme/shop', issue: 7, state: 'working' }),
       'repos/acme_shop/base': 'main',
       // The repository's remote, as repo.sh found it: not origin, in a fork's checkout.
@@ -74,9 +73,9 @@ function seeded(on: On, extra: Record<string, string> = {}): Map<string, string>
   return files
 }
 
-// The engine beneath the plugin: the worktree's git answers, GitHub's (`gh`, recorded with where it ran,
-// answered by `github`), the panes opened, the logs.
-function engine(on: On, github: (argv: readonly string[]) => string = () => '', logs: string[] = []) {
+// The engine beneath the plugin: the worktree's git answers (the branch's head on the remote: `head`, none when
+// ''), GitHub's (`gh`, recorded with where it ran, answered by `github`), the panes opened, the logs.
+function engine(on: On, github: (argv: readonly string[]) => string = () => '', logs: string[] = [], head = 'abc123def') {
   const asked: string[] = []
   const opened: string[] = []
   on('session.start', () => ({ cwd: '/repo' }))
@@ -111,17 +110,21 @@ function engine(on: On, github: (argv: readonly string[]) => string = () => '', 
     if (line === 'git rev-parse HEAD') {
       return answer('abc123def\n')
     }
+    if (line === 'git rev-parse --verify -q refs/remotes/fork/42-checkout-page') {
+      return head === '' ? { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } : answer(`${head}\n`)
+    }
     return answer('')
   })
   return { asked, opened }
 }
 
-test("a developer's pane shows its issue, status, branch, pull request, work and state, and its summary", async ($, on) => {
+test("a developer's pane shows its issue, status, branch and pushed head, push and its runs, work and state, and its summary", async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   // GitHub read a minute ago: not asked again.
   seeded(on, {
-    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000 - 60, status: 'In review', qa: true, pr: PR }),
+    'sessions/abc-123/status': JSON.stringify({ ...STATUS, pushed: PUSHED }),
+    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000 - 60, status: 'In review', qa: true, runs: RUNS }),
     'repos/acme_shop/review/42': 'abc123def\t2026-11-27T09:00:00Z\tthe code holds',
     'repos/acme_shop/qa/42': 'requested\tabc123def\t42\tabc-123\t42-checkout-page',
   })
@@ -139,20 +142,22 @@ test("a developer's pane shows its issue, status, branch, pull request, work and
   // The title: a dialog titled DEV #42, the repository's name centered in its thin inner frame.
   expect((await ui.find({ type: 'Text', text: /DEV #42/ }))?.text).toMatch(/^  ╔═+ DEV #42 ═+╗$/)
   expect((await ui.find({ type: 'Text', text: /│ +shop +│/ }))?.text).toMatch(/^  ║ │ +shop +│ ║▓$/)
-  // ISSUE and PR: links, each labelled with its number and title, the title cut to the pane's width (72 less
-  // the 2 sides and the label column).
-  const [issue, pr] = await ui.findAll({ type: 'Link' })
+  // ISSUE: a link labelled with its number and title, the title cut to the pane's width (72 less the 2 sides
+  // and the label column).
+  const [issue, push] = await ui.findAll({ type: 'Link' })
   expect(issue?.props.href).toBe('https://github.com/acme/shop/issues/42')
   const issueLabel = String(issue?.children[0] ?? '')
   expect([...issueLabel].length).toBe(62)
   expect(issueLabel).toMatch(/^#42 Checkout page with saved cards, and the old one removed.*…$/)
   expect((await ui.find({ type: 'Text', text: /^STATUS / }))?.text).toBe('STATUS  In review')
-  expect((await ui.find({ type: 'Text', text: /^BRANCH / }))?.text).toBe('BRANCH  42-checkout-page')
-  // PR: a link to the pull request, then its state and its checks.
-  expect(pr?.props.href).toBe('https://github.com/acme/shop/pull/50')
-  expect(pr?.children).toEqual(['#50 Checkout page with saved cards'])
-  expect((await ui.find({ type: 'Text', text: /open · checks green/ }))?.text).toBe('        open · checks green')
-  expect((await ui.find({ type: 'Text', text: /^checks green$/ }))?.props.color).toBe('green')
+  // BRANCH: its name and its head on the remote, as git in the worktree has it.
+  expect((await ui.find({ type: 'Text', text: /^BRANCH / }))?.text).toBe('BRANCH  42-checkout-page · pushed abc123d')
+  // PUSH: a link to the commit pushed to the default branch, then its runs.
+  expect(push?.props.href).toBe(`https://github.com/acme/shop/commit/${PUSHED}`)
+  expect(push?.children).toEqual(['f00dfee'])
+  expect((await ui.find({ type: 'Text', text: /^PUSH / }))?.text).toMatch(/^PUSH {4}\S*f00dfee on main$/)
+  expect((await ui.find({ type: 'Text', text: /^ +runs green$/ }))?.text).toBe('        runs green')
+  expect((await ui.find({ type: 'Text', text: /^runs green$/ }))?.props.color).toBe('green')
   // WORK: from git in the worktree.
   expect((await ui.find({ type: 'Text', text: /^WORK / }))?.text).toBe('WORK    3 commits · 4 files · +120 -15')
   // STATE: the board's verb and age, on the color of the state, then what it waits on.
@@ -172,7 +177,7 @@ test("a developer's pane shows its issue, status, branch, pull request, work and
 test("the work is unknown until a script has found the repository's remote", async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
-  const files = seeded(on, { 'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000 - 60, status: 'In review', qa: true, pr: PR }) })
+  const files = seeded(on, { 'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000 - 60, status: 'In review', qa: true, runs: null }) })
   files.delete('repos/acme_shop/remote')
   engine(on)
 
@@ -185,55 +190,71 @@ test("the work is unknown until a script has found the repository's remote", asy
 
 // Six minutes of the module's 2-second ticks: seconds of real time, more on a busy machine, past the kit's
 // default 5000 ms there. It gets the time that work takes.
-test('GitHub is read at most every 5 minutes, and a pull request opened since shows', { timeoutMs: 30000 }, async ($, on) => {
+test('GitHub is read at most every 5 minutes, and the runs of a push made since show', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   const files = seeded(on)
   let listed = '[]'
-  const { asked } = engine(on, argv => (argv[1] === 'api' ? '{"status":"In progress","review":false,"qa":false}' : listed))
+  // The branch was never pushed.
+  const { asked } = engine(on, argv => (argv[1] === 'api' ? '{"status":"In progress","review":false,"qa":false}' : listed), [], '')
 
   await $.session.start(START)
   await clock.advance(2000)
-  // One issue query and one list of the branch's pull requests, in any state, from the worktree.
-  expect(asked.length).toBe(2)
+  // One issue query, from the worktree; no runs to read before a push.
+  expect(asked.length).toBe(1)
   expect(asked[0]).toMatch(new RegExp(`^${WORKTREE}: gh api graphql .*status \\{ name \\} labels.* -F o=acme -F n=shop -F i=42 `))
   // The issue query reads the labels review and qa.
   expect(asked[0]).toContain('review: ([.labels.nodes[].name] | index("review") != null)')
-  expect(asked[1]).toBe(`${WORKTREE}: gh pr list --repo acme/shop --head 42-checkout-page --state all --limit 1 --json number,title,url,state,statusCheckRollup`)
-  expect(JSON.parse(files.get('sessions/abc-123/github') ?? '{}')).toEqual({ at: NOW / 1000 + 2, status: 'In progress', review: false, qa: false, pr: null })
+  expect(JSON.parse(files.get('sessions/abc-123/github') ?? '{}')).toEqual({ at: NOW / 1000 + 2, status: 'In progress', review: false, qa: false, runs: null })
   await clock.advance(4000)
 
   let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /^STATUS / }))?.text).toBe('STATUS  In progress')
-  expect((await ui.find({ type: 'Text', text: /^PR / }))?.text).toBe('PR      none yet')
+  expect((await ui.find({ type: 'Text', text: /^BRANCH / }))?.text).toBe('BRANCH  42-checkout-page · not pushed')
+  expect((await ui.find({ type: 'Text', text: /^PUSH / }))?.text).toBe('PUSH    none yet')
   expect((await ui.find({ type: 'Text', text: /║ review/ }))?.text).toMatch(/║ review +no code review · no QA +║▓$/)
   expect((await ui.find({ type: 'Text', text: /║ checkout/ }))?.text).toMatch(/║ checkout +held by dev #7 · you are 2 of 2 in the queue +║▓$/)
   await ui.unmount()
 
-  // The developer opens its pull request: not asked again before 5 minutes, then it shows.
+  // The developer pushes (push.sh): the push shows at once, its runs once GitHub is read again, 5 minutes on.
+  files.set('sessions/abc-123/status', JSON.stringify({ ...STATUS, pushed: PUSHED }))
   listed = JSON.stringify([
-    {
-      number: 50,
-      title: 'Checkout page',
-      url: 'https://github.com/acme/shop/pull/50',
-      state: 'OPEN',
-      statusCheckRollup: [
-        { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'FAILURE' },
-        { __typename: 'CheckRun', status: 'IN_PROGRESS', conclusion: '' },
-        { __typename: 'StatusContext', state: 'SUCCESS' },
-      ],
-    },
+    { status: 'completed', conclusion: 'failure' },
+    { status: 'in_progress', conclusion: '' },
+    { status: 'completed', conclusion: 'success' },
   ])
-  await clock.advance(60000)
-  expect(asked.length).toBe(2)
-  await clock.advance(5 * 60000)
-  expect(asked.length).toBe(4)
   await clock.advance(4000)
   ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Link', text: /\/pull\/50/ }))?.children).toEqual(['#50 Checkout page'])
-  const checks = await ui.find({ type: 'Text', text: /^checks failed/ })
-  expect(checks?.text).toBe('checks failed: 1 of 3')
-  expect(checks?.props.color).toBe('red')
+  expect((await ui.find({ type: 'Text', text: /^PUSH / }))?.text).toMatch(/^PUSH {4}\S*f00dfee on main$/)
+  expect((await ui.find({ type: 'Text', text: /^runs \.\.\.$/ }))?.text).toBe('runs ...')
+  await ui.unmount()
+  await clock.advance(60000)
+  expect(asked.length).toBe(1)
+  await clock.advance(5 * 60000)
+  // The issue query, then the runs of the commit pushed.
+  expect(asked.length).toBe(3)
+  expect(asked[2]).toBe(`${WORKTREE}: gh run list --repo acme/shop --commit ${PUSHED} --limit 50 --json status,conclusion`)
+  await clock.advance(4000)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const runs = await ui.find({ type: 'Text', text: /^runs failed/ })
+  expect(runs?.text).toBe('runs failed: 1 of 3')
+  expect(runs?.props.color).toBe('red')
+  await ui.unmount()
+})
+
+test('the runs of another commit than the one pushed do not show', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  seeded(on, {
+    'sessions/abc-123/status': JSON.stringify({ ...STATUS, pushed: PUSHED }),
+    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In review', qa: false, runs: { ...RUNS, sha: 'older0000', pending: 1 } }),
+  })
+  engine(on)
+
+  await $.session.start(START)
+  await clock.advance(2000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^runs / }))?.text).toBe('runs ...')
   await ui.unmount()
 })
 
@@ -241,7 +262,7 @@ test('a checkout taken as it is shows as-is after its holder', async ($, on) => 
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   const files = seeded(on, {
-    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: false, pr: null }),
+    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: false, runs: null }),
     'repos/acme_shop/checkout': `other-1\n${NOW / 1000 - 600}\nmain\nas-is\n`,
   })
   engine(on)
@@ -265,7 +286,7 @@ test('a review or a QA outcome counts for the worktree HEAD only', async ($, on)
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   seeded(on, {
-    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In review', review: true, qa: true, pr: PR }),
+    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In review', review: true, qa: true, runs: null }),
     // Both for the head before the last commit.
     'repos/acme_shop/review/42': 'old456\t2026-11-27T09:00:00Z\tthe code holds',
     'repos/acme_shop/qa/42': 'pass\told456',
@@ -283,7 +304,7 @@ test('an issue without the label review shows no code review; one with it, or a 
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   const files = seeded(on, {
-    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', review: false, qa: false, pr: null }),
+    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', review: false, qa: false, runs: null }),
   })
   engine(on)
 
@@ -294,25 +315,25 @@ test('an issue without the label review shows no code review; one with it, or a 
   await ui.unmount()
 
   // The tech lead added the label review.
-  files.set('sessions/abc-123/github', JSON.stringify({ at: NOW / 1000, status: 'In progress', review: true, qa: false, pr: null }))
+  files.set('sessions/abc-123/github', JSON.stringify({ at: NOW / 1000, status: 'In progress', review: true, qa: false, runs: null }))
   await clock.advance(4000)
   ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /║ review/ }))?.text).toMatch(/║ review +code review not passed · no QA +║▓$/)
   await ui.unmount()
 
   // A read an older version kept, with no label review in it.
-  files.set('sessions/abc-123/github', JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: false, pr: null }))
+  files.set('sessions/abc-123/github', JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: false, runs: null }))
   await clock.advance(4000)
   ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /║ review/ }))?.text).toMatch(/║ review +code review not passed · no QA +║▓$/)
   await ui.unmount()
 })
 
-test('the review and the QA, taken on the branch, show before the pull request exists', async ($, on) => {
+test('the review and the QA, taken on the branch, show before the push', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   seeded(on, {
-    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: true, pr: null }),
+    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: true, runs: null }),
     // Keyed by the issue, for the worktree's HEAD.
     'repos/acme_shop/review/42': 'abc123def\t2026-11-27T09:00:00Z\tthe code holds',
     'repos/acme_shop/qa/42': 'pass\tabc123def',
@@ -322,7 +343,7 @@ test('the review and the QA, taken on the branch, show before the pull request e
   await $.session.start(START)
   await clock.advance(2000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /^PR / }))?.text).toBe('PR      none yet')
+  expect((await ui.find({ type: 'Text', text: /^PUSH / }))?.text).toBe('PUSH    none yet')
   expect((await ui.find({ type: 'Text', text: /║ review/ }))?.text).toMatch(/║ review +code review passed · QA passed +║▓$/)
   await ui.unmount()
 })
@@ -331,7 +352,7 @@ test('a code review or a QA asked for and taken shows as asked, whatever head it
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   seeded(on, {
-    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: true, pr: null }),
+    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: true, runs: null }),
     // A reviewer took the request; the QA agent of an earlier round, woken again, took its own.
     'repos/acme_shop/review/42': 'reviewing\told456\t42\tabc-123\t42-checkout-page',
     'repos/acme_shop/qa/42': 'testing\told456\t42\tabc-123\t42-checkout-page',

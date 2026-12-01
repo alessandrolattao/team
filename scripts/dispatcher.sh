@@ -48,7 +48,7 @@ newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | tail 
 
 case "$action" in
 start)
-	# Where the user cannot write, no issue can ever be claimed or merged: it does not start there.
+	# Where the user cannot write, no issue can ever be claimed or pushed: it does not start there.
 	ro=$(read_only)
 	[ -z "$ro" ] || {
 		echo "$ro" >&2

@@ -104,30 +104,15 @@ case "$*" in
 	if [ -f "$G/race-$n" ] && [ "$all" != "[]" ]; then all=$(printf '%s' "$all" | jq --arg n "$n" '[{id: 0.5, user: {login: "tester"}, body: "**dispatcher · other-9999** takes #\($n)"}] + .'); fi
 	printf '%s\n' "$all" ;;
 "api -X DELETE repos/test/repo/issues/comments/"*) rm -f "$G/comments/"*".${4##*/}" ;;
+# An issue closed through the REST API: closed-<n>, which its state then says. With close-fails, GitHub refuses.
+"api -X PATCH repos/test/repo/issues/"*" -f state=closed "*)
+	[ ! -f "$G/close-fails" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+	touch "$G/closed-${4##*/}"
+	echo '{}' ;;
 "pr view 50 --json number") echo '{"number":50}' ;;
 "pr view "*" --json number") exit 1 ;;
 "pr view 50 --json closingIssuesReferences --jq .closingIssuesReferences[0].number // empty") echo 42 ;;
-"pr view 50 --json headRefOid,state,mergeable,closingIssuesReferences")
-	m=MERGEABLE
-	[ ! -f "$G/conflicting" ] || m=CONFLICTING
-	echo '{"headRefOid":"'"$(cat "$G/head-50" 2>/dev/null || echo abc1234567)"'","state":"OPEN","mergeable":"'"$m"'","closingIssuesReferences":[{"number":42}]}' ;;
-"pr checks 50 --json state,name") [ ! -f "$G/checks-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; echo '[{"name":"build","state":"SUCCESS"}]' ;;
 "pr view 51 --json closingIssuesReferences --jq .closingIssuesReferences[0].number // empty") echo 44 ;;
-# The merged pull request of a branch, in merged-pr-<branch>; none otherwise.
-"pr list --head "*" --state merged --limit 1 --json number --jq .[0].number // empty") cat "$G/merged-pr-$4" 2>/dev/null || true ;;
-"pr merge 50 --"*" --match-head-commit "*)
-	# GitHub failing to answer, as during an incident: whether the merge landed, the default branch says.
-	[ ! -f "$G/merge-fails" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-	# GitHub merges only the head it is told, and only when it is the pull request's.
-	[ "$6" = "$(cat "$G/head-50" 2>/dev/null || echo abc1234567)" ] || { echo "head moved" >&2; exit 1; }
-	case "$4" in --merge) echo merged >"$G/merged-50" ;; --rebase) echo rebased >"$G/merged-50" ;; esac ;;
-# A dependency bot's pull request, as the REST API gives it: the author is its login, dependabot[bot].
-"api repos/test/repo/pulls/60") cat "$G/pr-60.json" ;;
-"pr checks 60 --json state,name") cat "$G/checks-60" ;;
-"pr merge 60 --"*" --match-head-commit "*)
-	[ "$6" = "$(jq -r .head.sha "$G/pr-60.json")" ] || { echo "head moved" >&2; exit 1; }
-	echo "${4#--} $6" >"$G/merged-60" ;;
-"api repos/test/repo --jq "*) cat "$G/merge-methods" 2>/dev/null || echo "merge rebase squash" ;;
 "label list --limit 200 --json name --jq .[].name") echo question ;;
 # Whether an issue carries the label review: review-<n> says, no otherwise; with labels-broken, the labels
 # cannot be read.
@@ -152,25 +137,13 @@ case "$*" in
 	else
 		cat "$G/repo-comments.tsv" 2>/dev/null
 	fi ;;
-# A merge GitHub has not marked yet (unmarked-50) has no mergeCommit; its runs are those of the merge commit in
-# the default branch (landed-50).
-"pr view 50 --json mergeCommit --jq .mergeCommit.oid // empty") [ -f "$G/unmarked-50" ] || echo deadbeefcafe ;;
-# When the merge landed: the time in merged-at-50, else now; none while GitHub has not marked it.
-"pr view 50 --json mergedAt --jq "*)
-	if [ -f "$G/unmarked-50" ]; then J='{"mergedAt":null}'; else J=$(jq -n --arg t "$(cat "$G/merged-at-50" 2>/dev/null || jq -nr 'now | floor | todate')" '{mergedAt: $t}'); fi
-	answer "$@" ;;
-"pr view 50 --json headRefOid --jq .headRefOid") cat "$G/head-50" 2>/dev/null || echo abc1234567 ;;
-# The branch the pull request merges into: main, or the one in base-50; base-broken, an answer that cannot be read.
-"pr view 50 --json baseRefName --jq .baseRefName // empty")
-	[ ! -f "$G/base-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-	cat "$G/base-50" 2>/dev/null || echo main ;;
-# With superseded-50, every run of the merge commit was cancelled: a newer commit of the branch holds the change.
-# With cancelled-<sha>, every run of that commit was. With runs-broken, the runs cannot be read.
+# The runs of the commit in ci-sha, in runs; none for any other. With cancelled-<sha>, every run of that commit
+# was cancelled by a newer push. With runs-broken, the runs cannot be read.
 "run list --commit "*)
 	[ ! -f "$G/runs-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-	if { [ "$4" = deadbeefcafe ] && [ -f "$G/superseded-50" ]; } || [ -f "$G/cancelled-$4" ]; then
+	if [ -f "$G/cancelled-$4" ]; then
 		echo '[{"status":"completed","conclusion":"cancelled","workflowName":"ci","url":"u0"}]'
-	elif [ "$4" = deadbeefcafe ] || [ "$4" = "$(cat "$G/landed-50" 2>/dev/null)" ]; then cat "$G/runs" 2>/dev/null || echo '[]'; else echo '[]'; fi ;;
+	elif [ "$4" = "$(cat "$G/ci-sha" 2>/dev/null)" ]; then cat "$G/runs" 2>/dev/null || echo '[]'; else echo '[]'; fi ;;
 # The board's CI of the default branch: the commit asked about, in ci-commit.
 "run list --branch "*) printf '%s\n' "$6" >"$G/ci-commit"; echo '[]' ;;
 "run list "*) echo '[]' ;;
@@ -667,7 +640,7 @@ EOF
 sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "a dead developer whose issue is closed is stopped and removed in one cycle" "$(grep -c -x -e 'stop closjob1' -e 'rm closjob1' "$T/claude.log")" "2"
 ok "its folder goes" "$([ -d "$S/$DEV45" ] && echo yes || echo no)" "no"
-ok "with its clean worktree and its merged branch" "$([ -d "$ROOT/.claude/worktrees/45-closed" ] && echo yes || echo no) $(git -C "$ROOT" branch --list 45-closed | wc -l | tr -d ' ')" "no 0"
+ok "with its clean worktree and its pushed branch" "$([ -d "$ROOT/.claude/worktrees/45-closed" ] && echo yes || echo no) $(git -C "$ROOT" branch --list 45-closed | wc -l | tr -d ' ')" "no 0"
 ok "a dead QA agent, red already, whose issue is closed goes too" "$(grep -c -x 'rm closjob2' "$T/claude.log") $([ -d "$S/$QA45" ] && echo yes || echo no)" "1 no"
 ok "a live developer whose issue is closed is left as it was" "$(grep -c 'livejob1' "$T/claude.log") $(st "$DEV" state)" "0 $dev_state"
 ok "a dead developer whose issue is open stays red" "$(grep -c 'deadjob1' "$T/claude.log") $(st "$DEV2" state) $(jq -r .color "$T/config/jobs/deadjob1/state.json")" "0 stuck red"
@@ -685,13 +658,13 @@ DEV60=22222222-0000-0000-0000-000000000060
 (cd "$WT/60-done" && sh "$SC/role.sh" "$DEV60" dev 60 60-done >/dev/null)
 ok "a developer beside the main checkout: its place is its worktree" "$(st "$DEV60" place)" "worktree 60"
 before=$(ls "$G/comments" | wc -l)
-(cd "$WT/60-done" && CLAUDE_CODE_SESSION_ID=$DEV60 sh "$SC/done.sh" "merged" >/dev/null)
-ok "a developer with no merged pull request tells nobody" "$(ls "$G/comments" | wc -l)" "$before"
+(cd "$WT/60-done" && CLAUDE_CODE_SESSION_ID=$DEV60 sh "$SC/done.sh" "pushed" >/dev/null)
+ok "a developer that pushed nothing tells nobody" "$(ls "$G/comments" | wc -l)" "$before"
 # Woken after done.sh by a comment written before it, the developer answers the tech lead, without --fyi, and
 # sets its state again: done is final, it stays done and goes as announced.
-echo "Already merged." | (cd "$WT/60-done" && CLAUDE_CODE_SESSION_ID=$DEV60 sh "$SC/comment.sh" 60 "tech lead" >/dev/null)
+echo "Already pushed." | (cd "$WT/60-done" && CLAUDE_CODE_SESSION_ID=$DEV60 sh "$SC/comment.sh" 60 "tech lead" >/dev/null)
 last=$(ls -t "$G/comments" | head -1)
-ok "a done developer that writes to the tech lead posts its comment, and stays done" "$(head -1 "$G/comments/$last") $(st "$DEV60" state) $(st "$DEV60" detail)" "**dev #60 → tech lead** done merged"
+ok "a done developer that writes to the tech lead posts its comment, and stays done" "$(head -1 "$G/comments/$last") $(st "$DEV60" state) $(st "$DEV60" detail)" "**dev #60 → tech lead** done pushed"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV60 sh "$SC/status.sh" working "one more look")
 ok "nor does status.sh move it: it says the state it stays in" "$out $(st "$DEV60" state)" "state: done done"
 date +%s >"$S/$DEV60/alive"
@@ -704,7 +677,7 @@ ok "within 2 minutes of done.sh it stays, to end its turn" "$(grep -c 'donejob1'
 jq ".since = $(($(date +%s) - 121))" "$S/$DEV60/status" >"$S/$DEV60/status.t" && mv "$S/$DEV60/status.t" "$S/$DEV60/status"
 sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "after 2 minutes it is stopped and removed" "$(grep -c -x -e 'stop donejob1' -e 'rm donejob1' "$T/claude.log") $([ -d "$S/$DEV60" ] && echo yes || echo no)" "2 no"
-ok "with its clean worktree and its merged branch" "$([ -d "$WT/60-done" ] && echo yes || echo no) $(git -C "$ROOT" branch --list 60-done | wc -l | tr -d ' ')" "no 0"
+ok "with its clean worktree and its pushed branch" "$([ -d "$WT/60-done" ] && echo yes || echo no) $(git -C "$ROOT" branch --list 60-done | wc -l | tr -d ' ')" "no 0"
 
 echo "== resume-agents.sh: dead agents come back, stopped ones stay"
 echo true >"$G/issue-open"
@@ -780,20 +753,61 @@ CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take >/dev/null
 ok "a take after it holds without as-is" "$(jq -r '.checkout.holder' "$R/board.json") $(cd "$ROOT" && sh "$SC/checkout.sh" who | head -1 | sed 's/ since [^,]*,/,/')" "dev #43 held by dev #43, on 43-other"
 CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" give >/dev/null
 
-echo "== code review, QA and merge: on the pushed branch, before the pull request"
+echo "== code review, QA and push: on the pushed branch, before the push to the default branch"
 stamp='^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$'
+# The repository's pre-push hook, which the main checkout and its worktrees share: each push to main it sees
+# is a line of hook-runs; it refuses every push while hook-refuses is there. With race, the first push to main
+# it sees finds main moved meanwhile: another clone pushed to it.
+git clone -q "$T/test/repo.git" "$T/landed" 2>/dev/null
+# The developer's identity, which a rebase needs for the commits it writes.
+git -C "$ROOT" config user.email t@t
+git -C "$ROOT" config user.name t
+cat >"$ROOT/.git/hooks/pre-push" <<'EOF'
+#!/bin/sh
+while read -r lref lsha rref rsha; do
+	[ "$rref" != refs/heads/main ] || [ "$lref" = "(delete)" ] || echo "$lsha" >>"$G/hook-runs"
+done
+[ ! -f "$G/hook-refuses" ] || { echo "pre-push: the checks failed" >&2; exit 1; }
+if [ -f "$G/race" ]; then
+	rm -f "$G/race"
+	# git hands a hook the variables of the repository it runs in: the other clone is another one.
+	unset $(git rev-parse --local-env-vars)
+	git -C "$TT/landed" pull -q --ff-only origin main
+	echo race >>"$TT/landed/race.txt"
+	git -C "$TT/landed" add race.txt
+	git -C "$TT/landed" -c user.email=t@t -c user.name=t commit -q -m race
+	git -C "$TT/landed" push -q origin main
+fi
+exit 0
+EOF
+chmod +x "$ROOT/.git/hooks/pre-push"
+# landed <file> <line>: another developer's commit on main, pushed from another clone.
+landed() {
+	git -C "$T/landed" pull -q --ff-only origin main
+	echo "$2" >>"$T/landed/$1"
+	git -C "$T/landed" add "$1"
+	git -C "$T/landed" -c user.email=t@t -c user.name=t commit -q -m "$1"
+	git -C "$T/landed" push -q origin main
+	git -C "$T/landed" rev-parse HEAD
+}
+# on_main: whether main on origin is the worktree's HEAD.
+on_main() { [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ] && echo pushed || echo not-pushed; }
+# past_checks <output>: push.sh went past its own checks, to the push the hook refused.
+past_checks() { printf '%s' "$1" | grep -c '^NOT PUSHED: the push to main was refused: git says why above$'; }
 cd "$ROOT/.claude/worktrees/42-feature" || exit 1
-# Issue 42 carries the label review: its merge needs a code review pass.
+# Issue 42 carries the label review: its push needs a code review pass.
 echo yes >"$G/review-42"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "no code review: refused" "$code $(printf '%s' "$out" | grep -c 'issue #42 carries the label review and the code review has not passed the current head: push it, then review.sh request 42$')" "1 1"
-# The developer's work, committed and pushed on its branch: no pull request yet.
-git -c user.email=t@t -c user.name=t commit -q --allow-empty -m work
+# The developer's work, committed on its branch.
+echo work >work.txt
+git add work.txt
+git -c user.email=t@t -c user.name=t commit -q -m work
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "no code review: refused" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: issue #42 carries the label review and the code review has not passed the current head: push it, then review.sh request 42$') $(on_main)" "1 1 not-pushed"
 reviewed=$(git rev-parse HEAD)
 git push -q origin 42-feature
 CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/review.sh" request 42 >/dev/null
 ok "asking for the code review: waiting, purple" "$(st "$DEV" state) | $(st "$DEV" detail)" "others | waits for the code review on #42"
-ok "the request is keyed by the issue, with the pushed head and the branch" "$(cut -f1,2,3,5 "$R/review/42" 2>/dev/null) $([ -f "$R/review/50" ] && echo by-pr || echo not-by-pr)" "requested	$reviewed	42	42-feature not-by-pr"
+ok "the request is keyed by the issue, with the pushed head and the branch" "$(cut -f1,2,3,5 "$R/review/42" 2>/dev/null)" "requested	$reviewed	42	42-feature"
 echo yes >"$G/qa-42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/qa.sh" request 42 2>&1); code=$?
 ok "QA before the code review passed the pushed head: refused" "$code $(printf '%s' "$out" | grep -c "the code review has not passed 42-feature at ${reviewed%"${reviewed#???????}"}: review.sh request 42") $([ -f "$R/qa/42" ] && echo asked || echo not-asked)" "1 1 not-asked"
@@ -827,172 +841,148 @@ CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/qa.sh" request 42 >/dev/null
 ok "QA once the code review passed the pushed head: asked, waiting" "$(st "$DEV" state) $(cut -f1,2,3,5 "$R/qa/42" 2>/dev/null)" "others requested	$reviewed	42	42-feature"
 sh "$SC/qa.sh" pass 42 >/dev/null
 ok "the QA outcome is recorded by issue, at the pushed head" "$(cut -f1,2 "$R/qa/42")" "pass	$reviewed"
-# The pull request is opened only now; at another head than the one reviewed, it is refused.
-echo abc1234567 >"$G/head-50"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "a pull request whose head has no code review pass: refused" "$code $(printf '%s' "$out" | grep -c 'the code review has not passed the current head: push it, then review.sh request 42') $([ -f "$G/merged-50" ] && echo merged || echo not-merged)" "1 1 not-merged"
-echo "$reviewed" >"$G/head-50"
+# A commit after the code review: its head has no pass.
+echo more >>work.txt
+git -c user.email=t@t -c user.name=t commit -q -am more
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "a head with no code review pass: refused" "$code $(printf '%s' "$out" | grep -c 'the code review has not passed the current head: push it, then review.sh request 42') $(on_main)" "1 1 not-pushed"
+git reset -q --hard "$reviewed"
 rm -f "$R/qa/42"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "a qa issue without QA: refused" "$(printf '%s' "$out" | grep -c 'carries the label qa and the QA has not passed this head: qa.sh request 42')" "1"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "a qa issue without QA: refused" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: issue #42 carries the label qa and the QA has not passed this head: qa.sh request 42$') $(on_main)" "1 1 not-pushed"
 sh "$SC/qa.sh" pass 42 >/dev/null 2>&1; code=$?
 ok "an outcome with no head to name: refused" "$code $([ -f "$R/qa/42" ] && echo recorded || echo not-recorded)" "1 not-recorded"
 printf 'pass\t%s\n' "$reviewed" >"$R/qa/42"
-touch "$G/conflicting"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "a conflict: refused, catching up the way the repository's instructions say" "$code $(printf '%s' "$out" | grep -c "bring it into your branch the way the repository's instructions say (a merge when they say nothing") $([ -f "$G/merged-50" ] && echo merged || echo not-merged)" "1 1 not-merged"
-rm -f "$G/conflicting"
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 >/dev/null 2>&1; code=$?
-ok "a code review and a QA recorded on the branch before the pull request existed: merged" "$code $(cat "$G/merged-50" 2>/dev/null)" "0 merged"
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 --rebase >/dev/null 2>&1
-ok "the method the repository asks for" "$(cat "$G/merged-50" 2>/dev/null)" "rebased"
-echo "rebase" >"$G/merge-methods"
-rm -f "$G/merged-50"
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 >/dev/null 2>&1
-ok "without one, the only method the repository allows" "$(cat "$G/merged-50" 2>/dev/null)" "rebased"
-rm -f "$G/merge-methods"
+# The repository's pre-push hook refuses: everything push.sh checks itself holds, and git says why.
+touch "$G/hook-refuses"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "a code review and a QA passed on the branch: past push.sh's checks, to the repository's pre-push hook" "$code $(past_checks "$out") $(printf '%s' "$out" | grep -c '^pre-push: the checks failed$') $(on_main)" "1 1 1 not-pushed"
+ok "main had not moved: the rebase left the head as it was" "$(git rev-parse HEAD)" "$reviewed"
+ok "the hook's refusal is not taken for main moving: no second try" "$(printf '%s' "$out" | grep -c 'pushed again')" "0"
 
-echo "== merge.sh: Technical decisions newer than the code review or the QA"
-merged() { [ -f "$G/merged-50" ] && echo merged || echo not-merged; }
+echo "== push.sh: Technical decisions newer than the code review or the QA"
 # review_passed: a new round of code review on the pushed head of 42-feature, passed by its reviewer.
 review_passed() { CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/review.sh" request 42 >/dev/null && sh "$SC/review.sh" pass 42 "codice conforme" >/dev/null; }
 echo no >"$G/qa-42"
-rm -f "$G/merged-50"
 sleep 1
 date -u +%Y-%m-%dT%H:%M:%SZ >"$G/decided-42"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "a code review, then newer decisions: refused, asking for a new one" "$code $(printf '%s' "$out" | grep -c 'the decisions changed after the code review: review.sh request 42') $(merged)" "1 1 not-merged"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "a code review, then newer decisions: refused, asking for a new one" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: the decisions changed after the code review: review.sh request 42$') $(past_checks "$out")" "1 1 0"
 sleep 1
 review_passed
 ok "the code review records its time beside the head and the summary" "$(cut -f1,3 "$R/review/42") $(cut -f2 "$R/review/42" | grep -c "$stamp")" "$reviewed	codice conforme 1"
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 >/dev/null 2>&1
-ok "a new code review: merged" "$(merged)" "merged"
-rm -f "$G/merged-50"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1)
+ok "a new code review: past the checks" "$(past_checks "$out")" "1"
 printf '%s\tcodice conforme\n' "$reviewed" >"$R/review/42"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "a code review recorded with no time counts as older than any decision" "$code $(printf '%s' "$out" | grep -c 'the decisions changed after the code review') $(merged)" "1 1 not-merged"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "a code review recorded with no time counts as older than any decision" "$code $(printf '%s' "$out" | grep -c 'the decisions changed after the code review') $(past_checks "$out")" "1 1 0"
 echo yes >"$G/qa-42"
 sleep 1
 date -u +%Y-%m-%dT%H:%M:%SZ >"$G/decided-42"
 sleep 1
 review_passed
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "a QA pass older than the decisions: refused the same way" "$code $(printf '%s' "$out" | grep -c 'the decisions changed after the QA: qa.sh request 42') $(merged)" "1 1 not-merged"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "a QA pass older than the decisions: refused the same way" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: the decisions changed after the QA: qa.sh request 42$') $(past_checks "$out")" "1 1 0"
 printf 'requested\t%s\t42\t%s\t42-feature\n' "$reviewed" "$DEV" >"$R/qa/42"
 sh "$SC/qa.sh" pass 42 >/dev/null
 ok "the QA pass records its time beside the head" "$(cut -f1,2 "$R/qa/42") $(cut -f3 "$R/qa/42" | grep -c "$stamp")" "pass	$reviewed 1"
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 >/dev/null 2>&1
-ok "a new QA pass: merged" "$(merged)" "merged"
-rm -f "$G/merged-50"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1)
+ok "a new QA pass: past the checks" "$(past_checks "$out")" "1"
 printf 'pass\t%s\n' "$reviewed" >"$R/qa/42"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "a QA pass recorded with no time counts as older too" "$code $(printf '%s' "$out" | grep -c 'the decisions changed after the QA') $(merged)" "1 1 not-merged"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "a QA pass recorded with no time counts as older too" "$code $(printf '%s' "$out" | grep -c 'the decisions changed after the QA') $(past_checks "$out")" "1 1 0"
 printf 'requested\t%s\t42\t%s\t42-feature\n' "$reviewed" "$DEV" >"$R/qa/42"
 sh "$SC/qa.sh" pass 42 >/dev/null
 touch "$G/comments-broken"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "decisions that cannot be read refuse the merge" "$code $(printf '%s' "$out" | grep -c 'could not read the comments of #42') $(merged)" "1 1 not-merged"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "decisions that cannot be read refuse the push" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: could not read the comments of #42: try again$') $(past_checks "$out")" "1 1 0"
 rm -f "$G/comments-broken" "$G/decided-42"
 
-echo "== merge.sh: the code review only for an issue with the label review"
+echo "== push.sh: the code review only for an issue with the label review"
 echo no >"$G/review-42"
 echo yes >"$G/qa-42"
-rm -f "$R/review/42" "$R/qa/42" "$G/merged-50"
+rm -f "$R/review/42" "$R/qa/42"
 # With its decisions, as every issue has them, read for its QA, passed after them: a code review it never had
 # is not older than them.
 date -u +%Y-%m-%dT%H:%M:%SZ >"$G/decided-42"
 sleep 1
 printf 'requested\t%s\t42\t%s\t42-feature\n' "$reviewed" "$DEV" >"$R/qa/42"
 sh "$SC/qa.sh" pass 42 >/dev/null
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 >/dev/null 2>&1; code=$?
-ok "an issue without the label review: merged with no code review pass" "$code $(merged)" "0 merged"
-rm -f "$G/merged-50" "$G/decided-42" "$R/qa/42"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1)
+ok "an issue without the label review: past the checks with no code review pass" "$(past_checks "$out")" "1"
+rm -f "$G/decided-42" "$R/qa/42"
 echo no >"$G/qa-42"
 # Neither a code review nor a QA: nothing checks the decisions, so its comments are not read, and comments that
 # cannot be read refuse nothing.
 touch "$G/comments-broken"
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 >/dev/null 2>&1; code=$?
-ok "an issue with neither review nor qa: merged when its comments cannot be read" "$code $(merged)" "0 merged"
-rm -f "$G/merged-50" "$G/comments-broken"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1)
+ok "an issue with neither review nor qa: past the checks when its comments cannot be read" "$(past_checks "$out")" "1"
+rm -f "$G/comments-broken"
 echo yes >"$G/review-42"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "one with it and no pass: refused" "$code $(printf '%s' "$out" | grep -c 'issue #42 carries the label review and the code review has not passed the current head: push it, then review.sh request 42$') $(merged)" "1 1 not-merged"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "one with it and no pass: refused" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: issue #42 carries the label review and the code review has not passed the current head: push it, then review.sh request 42$') $(past_checks "$out")" "1 1 0"
 touch "$G/labels-broken"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "labels that cannot be read refuse the merge" "$code $(printf '%s' "$out" | grep -c 'could not read the labels of #42: try again') $(merged)" "1 1 not-merged"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "labels that cannot be read refuse the push" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: could not read the labels of #42: try again$') $(past_checks "$out")" "1 1 0"
 rm -f "$G/labels-broken"
 review_passed
 printf 'pass\t%s\n' "$reviewed" >"$R/qa/42"
 echo yes >"$G/qa-42"
 
-echo "== merge.sh: gh pr merge fails"
-# merging <pr>: the developer's state before it merges, so a merge's own shows.
-merging() { jq -c --arg d "merging #$1" '.state = "working" | .detail = $d' "$S/$DEV/status" >"$S/$DEV/status.t" && mv "$S/$DEV/status.t" "$S/$DEV/status"; }
-touch "$G/merge-fails"
-merging 50
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "it fails and the head is not in the default branch: it fails as today, with gh's error" "$code | $out | $(st "$DEV" detail)" "1 | HTTP 502: Bad Gateway | merging #50"
-# The merge landed all the same: the default branch holds its merge commit, the head as its second parent.
-git clone -q "$T/test/repo.git" "$T/landed" 2>/dev/null
-git -C "$T/landed" -c user.email=t@t -c user.name=t merge -q --no-ff -m "Merge pull request #50" "$reviewed"
-git -C "$T/landed" push -q origin main
-landed=$(git -C "$T/landed" rev-parse HEAD)
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "it fails and the head is in the default branch: exit 0, the merge landed and GitHub has not marked it yet" "$code $(printf '%s\n' "$out" | grep -c "^merged #50 (merge): gh pr merge failed, but its head ${reviewed%"${reviewed#???????}"} is in main: the merge landed, GitHub has not marked the pull request merged yet$")" "0 1"
-ok "and the state moves on as after a merge" "$(st "$DEV" state) | $(st "$DEV" detail)" "working | merged #50, waits for its CI and deploy"
-ok "with the next step, main-ci.sh" "$(printf '%s\n' "$out" | grep -c '^next: sh ".*/main-ci.sh" 50 --wait, in the background$')" "1"
-merging 50
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 --squash 2>&1); code=$?
-ok "a squash leaves no merge commit: it fails as today" "$code | $out | $(st "$DEV" detail)" "1 | HTTP 502: Bad Gateway | merging #50"
-rm -f "$G/merge-fails"
-
-echo "== merge-bot.sh: a dependency bot's pull request, merged by the tech lead"
-cd "$ROOT" || exit 1
-# bot_pr <author> [state] [draft] [mergeable]: pull request 60 as GitHub's REST API answers it.
-bot_pr() {
-	jq -n --arg u "$1" --arg s "${2:-open}" --argjson d "${3:-false}" --argjson m "${4:-true}" \
-		'{user: {login: $u}, state: $s, draft: $d, mergeable: $m, head: {sha: "b07b07b07b"}}' >"$G/pr-60.json"
-}
-bot_merged() { cat "$G/merged-60" 2>/dev/null || echo not-merged; }
-green='[{"name":"build","state":"SUCCESS"},{"name":"lint","state":"SKIPPED"}]'
-echo "$green" >"$G/checks-60"
-bot_pr octocat
-out=$(sh "$SC/merge-bot.sh" 60 2>&1); code=$?
-ok "a person's pull request, green: refused" "$code $(printf '%s' "$out" | grep -c '^NOT MERGED: #60 is by octocat, not by a dependency bot') $(bot_merged)" "1 1 not-merged"
-bot_pr "dependabot[bot]"
-echo '[{"name":"build","state":"SUCCESS"},{"name":"test","state":"FAILURE"}]' >"$G/checks-60"
-out=$(sh "$SC/merge-bot.sh" 60 2>&1); code=$?
-ok "a bot's pull request with a failing check: refused" "$code $(printf '%s' "$out" | grep -c '^NOT MERGED: checks not green: test: FAILURE$') $(bot_merged)" "1 1 not-merged"
-echo '[{"name":"build","state":"PENDING"}]' >"$G/checks-60"
-out=$(sh "$SC/merge-bot.sh" 60 2>&1); code=$?
-ok "a bot's pull request with a pending check: refused" "$code $(printf '%s' "$out" | grep -c '^NOT MERGED: checks not green: build: PENDING$') $(bot_merged)" "1 1 not-merged"
-echo "$green" >"$G/checks-60"
-bot_pr "dependabot[bot]" open true
-out=$(sh "$SC/merge-bot.sh" 60 2>&1); code=$?
-ok "a bot's draft: refused" "$code $(printf '%s' "$out" | grep -c '^NOT MERGED: #60 is a draft$') $(bot_merged)" "1 1 not-merged"
-bot_pr "dependabot[bot]" open false false
-out=$(sh "$SC/merge-bot.sh" 60 2>&1); code=$?
-ok "a bot's pull request that conflicts: refused" "$code $(printf '%s' "$out" | grep -c '^NOT MERGED: #60 is not mergeable') $(bot_merged)" "1 1 not-merged"
-bot_pr "dependabot[bot]" open false null
-out=$(sh "$SC/merge-bot.sh" 60 2>&1); code=$?
-ok "mergeable not known yet: refused, try again" "$code $(printf '%s' "$out" | grep -c 'does not know yet whether #60 is mergeable: try again') $(bot_merged)" "1 1 not-merged"
-bot_pr "dependabot[bot]" closed
-out=$(sh "$SC/merge-bot.sh" 60 2>&1); code=$?
-ok "a closed one: refused" "$code $(printf '%s' "$out" | grep -c '^NOT MERGED: #60 is not open$') $(bot_merged)" "1 1 not-merged"
-out=$(sh "$SC/merge-bot.sh" 60 --fast 2>&1); code=$?
-ok "an unknown option: its usage, nothing merged" "$code $(printf '%s' "$out" | grep -c '^usage: merge-bot.sh') $(bot_merged)" "2 1 not-merged"
-bot_pr "dependabot[bot]"
-out=$(sh "$SC/merge-bot.sh" 60 2>&1); code=$?
-ok "a bot's green pull request: merged, at the head it read" "$code $(bot_merged) $(printf '%s' "$out" | tail -1)" "0 merge b07b07b07b merged #60 (merge)"
-rm -f "$G/merged-60"
-bot_pr "renovate[bot]"
-sh "$SC/merge-bot.sh" 60 --squash >/dev/null 2>&1; code=$?
-ok "renovate too, with the method the repository asks for" "$code $(bot_merged)" "0 squash b07b07b07b"
-rm -f "$G/merged-60"
-echo "rebase" >"$G/merge-methods"
-sh "$SC/merge-bot.sh" 60 >/dev/null 2>&1
-ok "without one, the method merge.sh picks" "$(bot_merged)" "rebase b07b07b07b"
-rm -f "$G/merged-60" "$G/merge-methods"
+echo "== push.sh: rebased on the default branch and pushed to it"
+rm -f "$G/hook-refuses"
+: >"$G/hook-runs"
+echo "uncommitted" >>work.txt
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "uncommitted changes: refused, before anything" "$code | $out | $(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ')" "1 | NOT PUSHED: 42-feature has uncommitted changes: commit them, or drop them, first | not-pushed 0"
+git checkout -q -- work.txt
+out=$(cd "$ROOT" && CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "from the main checkout, on main: refused" "$code | $out" "1 | NOT PUSHED: this is main: run it in your worktree, on your issue's branch"
+# Another developer pushed to main a commit that touches the same line: the rebase conflicts.
+landed work.txt "theirs" >/dev/null
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "a conflict: refused, naming its files, the rebase undone" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts and push your branch (git push --force-with-lease origin 42-feature); the new head needs its code review and its QA again, where the issue carries them; then push.sh 42 again$') $(git rev-parse HEAD) $([ -d "$(git rev-parse --git-dir)/rebase-merge" ] && echo rebasing || echo clean) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "1 1 $reviewed clean 0"
+ok "nothing reaches main, and the passes stay on the head they were for" "$(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ') $(cut -f1 "$R/review/42") $(cut -f2 "$R/qa/42")" "not-pushed 0 $reviewed $reviewed"
+# The developer resolves it: a new head, which needs its code review and its QA again.
+git rebase -q origin/main >/dev/null 2>&1
+printf 'theirs\nwork\n' >work.txt
+git add work.txt
+GIT_EDITOR=true git -c user.email=t@t -c user.name=t rebase --continue >/dev/null 2>&1
+resolved=$(git rev-parse HEAD)
+git push -q --force-with-lease origin 42-feature
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "the resolved head, with no code review of its own: refused" "$code $(printf '%s' "$out" | grep -c 'the code review has not passed the current head') $(on_main)" "1 1 not-pushed"
+reviewed=$resolved
+review_passed
+printf 'requested\t%s\t42\t%s\t42-feature\n' "$reviewed" "$DEV" >"$R/qa/42"
+sh "$SC/qa.sh" pass 42 >/dev/null
+qa_time=$(cut -f3 "$R/qa/42")
+review_time=$(cut -f2 "$R/review/42")
+# Meanwhile main moved again, with no conflict; and while the push runs, another clone pushes to main first.
+before_race=$(landed other.txt "other" )
+touch "$G/race"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+pushed=$(git rev-parse HEAD)
+raced=$(git -C "$T/landed" rev-parse HEAD)
+ok "a clean rebase, then a push refused because main moved: rebased again and pushed" "$code $(on_main) $(printf '%s' "$out" | grep -c '^main moved: 42-feature rebased on it again, and pushed again$') $(printf '%s' "$out" | grep -c "^pushed ${pushed%"${pushed#???????}"} to main$")" "0 pushed 1 1"
+ok "on top of both commits that reached main, with no merge commit" "$(git rev-parse HEAD~1) $(git rev-parse HEAD~2) $(git rev-list --merges "$before_race~1..origin/main" | wc -l | tr -d ' ')" "$raced $before_race 0"
+ok "through the repository's pre-push hook, run again for the second push" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
+ok "the passes go with the rebased head, their times kept" "$(cut -f1,2 "$R/review/42") $(cut -f1,2,3 "$R/qa/42")" "$pushed	$review_time pass	$pushed	$qa_time"
+ok "the issue's branch is deleted on the remote" "$(git ls-remote origin refs/heads/42-feature | wc -l | tr -d ' ') $(printf '%s' "$out" | grep -c '^deleted 42-feature on origin$')" "0 1"
+ok "the session keeps the commit pushed and when" "$(st "$DEV" pushed) $(st "$DEV" pushed_at | grep -c -E '^[0-9]{10}$')" "$pushed 1"
+ok "and waits for its run" "$(st "$DEV" state) | $(st "$DEV" detail)" "working | pushed ${pushed%"${pushed#???????}"} to main, waits for its run"
+ok "with the next step, main-ci.sh on the commit pushed" "$(printf '%s\n' "$out" | grep -c "^next: sh \".*/main-ci.sh\" $pushed --wait, in the background$")" "1"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "pushed already: nothing to push" "$code | $out" "1 | NOT PUSHED: nothing to push: main already has every commit of 42-feature"
+# An issue without code review or QA, whose branch was never pushed: straight to main, no branch to delete.
+echo no >"$G/review-42"
+echo no >"$G/qa-42"
+echo small >small.txt
+git add small.txt
+git -c user.email=t@t -c user.name=t commit -q -m small
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "an issue with neither review nor qa, its branch not on the remote: pushed, no branch to delete" "$code $(on_main) $(printf '%s' "$out" | grep -c -e deleted -e 'could not delete')" "0 pushed 0"
+pushed=$(git rev-parse HEAD)
 
 echo "== asks.sh and session-blocked.sh"
 payload() { jq -n --arg s "$1" --arg c "$2" --arg m "${3:-}" '{session_id:$s,cwd:$c,transcript_path:"",last_assistant_message:$m,tool_name:"Bash",tool_input:{command:"npm publish"}}'; }
@@ -1010,13 +1000,28 @@ payload "$TL1" "$ROOT" | sh "$W/hooks/session-blocked.sh" go
 payload "$DEV" "$ROOT/.claude/worktrees/42-feature" | sh "$W/hooks/session-blocked.sh" go
 ok "going on: working again" "$(st "$DEV" state)" "working"
 
-echo "== done.sh"
-echo 50 >"$G/merged-pr-42-feature"
-(cd "$ROOT/.claude/worktrees/42-feature" && CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/done.sh" "mergiata #50" >/dev/null)
+echo "== note.sh --close: the developer closes its issue with what was tried"
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+: >"$G/rest.log"
+out=$(printf 'Provato: e2e verde, main-ci GREEN\n' | CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/note.sh" 42 --close); code=$?
 last=$(ls -t "$G/comments" | head -1)
-ok "a developer whose pull request merged tells the tech lead, expecting no answer" "$(head -1 "$G/comments/$last") | $(sed -n 3p "$G/comments/$last")" "**dev #42 → tech lead** · fyi | merged as #50"
+ok "the note, signed, then the issue closed as completed" "$code | $(head -1 "$G/comments/$last") | $(tail -1 "$G/comments/$last") | $(grep -c '^api -X PATCH repos/test/repo/issues/42 -f state=closed -f state_reason=completed$' "$G/rest.log") | $(printf '%s\n' "$out" | tail -1)" "0 | Provato: e2e verde, main-ci GREEN | <!-- team · dev #42 --> | 1 | closed #42"
+ok "the note first, the close after it" "$(grep -n -e '/issues/42/comments' -e 'X PATCH' "$G/rest.log" | cut -d: -f1 | paste -sd' ')" "1 2"
+ok "and GitHub has it closed" "$(gh issue view 42 --json state --jq .state)" "CLOSED"
+rm -f "$G/closed-42"
+touch "$G/close-fails"
+out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/note.sh" 42 --close 2>&1); code=$?
+ok "a close GitHub refuses: the note stays, and how to close it" "$code | $(printf '%s\n' "$out" | tail -1) | $(gh issue view 42 --json state --jq .state)" "1 | the note is posted, but #42 is still open: close it with gh issue close 42 --reason completed | OPEN"
+rm -f "$G/close-fails"
+: >"$G/rest.log"
+out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$TL1 sh "$SC/note.sh" 7 --repo someone/else --close 2>&1); code=$?
+ok "never on another repository" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ')" "2 | --close closes an issue of this repository: not with --repo | 0"
+
+echo "== done.sh"
+(cd "$ROOT/.claude/worktrees/42-feature" && CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/done.sh" "pushata" >/dev/null)
+last=$(ls -t "$G/comments" | head -1)
+ok "a developer that pushed its work tells the tech lead the commit, expecting no answer" "$(head -1 "$G/comments/$last") | $(sed -n 3p "$G/comments/$last")" "**dev #42 → tech lead** · fyi | pushed as ${pushed%"${pushed#???????}"}"
 ok "done" "$(st "$DEV" state)" "done"
-rm -f "$G/merged-pr-42-feature"
 
 echo "== migrate.sh"
 OLD="$T/state/release-manager/sessions"
@@ -1074,6 +1079,8 @@ printf '%s\n' "$saved_agents" >"$T/agents.json"
 
 echo "== dispatch.sh starts QA once, and QA ends only with an outcome"
 QA=55555555-0000-0000-0000-000000000042
+# The developer's branch on the remote again, which its push to main deleted: a new round of work on it.
+git -C "$ROOT" push -q origin "$pushed:refs/heads/42-feature"
 printf 'requested\tabc1234567\t42\t%s\t42-feature\n' "$DEV" >"$R/qa/42"
 cat >"$T/agents.json" <<EOF
 [{"id":"abcd1234","sessionId":"$QA","name":"qa #42 · repo","status":"running","state":"working"},
@@ -1081,7 +1088,7 @@ cat >"$T/agents.json" <<EOF
 EOF
 sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "a QA agent is launched, while the issue is in progress" "$(grep -c -- '--name repo · qa #42 · in progress · Title 42' "$T/claude.log")" "1"
-ok "its brief names the issue and the developer's branch, no pull request" "$(grep -c "You are the QA agent of issue #42 of test/repo: you test its developer's branch \`42-feature\`, before its pull request is opened" "$T/claude.log") $(grep -c '{{PR}}' "$T/claude.log")" "1 0"
+ok "its brief names the issue and the developer's branch" "$(grep -c "You are the QA agent of issue #42 of test/repo: you test its developer's branch \`42-feature\`, before it is pushed to the default branch" "$T/claude.log") $(grep -c '{{PR}}' "$T/claude.log")" "1 0"
 ok "on the account's default model too, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name repo · qa #42' "$T/claude.log")" "1"
 ok "the request is taken" "$(cut -f1 "$R/qa/42")" "testing"
 ok "its role, issue and branch" "$(st "$QA" role) $(st "$QA" issue) $(st "$QA" branch) $(st "$QA" stage)" "qa 42 42-feature in progress"
@@ -1234,15 +1241,7 @@ printf '%s\n' "$saved_agents" >"$T/agents.json"
 rm -rf "${S:?}/$DEV66"
 git -C "$ROOT" worktree remove --force "$ROOT/.claude/worktrees/66-older"
 
-printf 'pass\t%s\n' "$reviewed" >"$R/qa/42"
-touch "$G/checks-broken"
-rm -f "$G/merged-50"
-cd "$ROOT/.claude/worktrees/42-feature" || exit 1
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/merge.sh" 50 2>&1); code=$?
-ok "checks that cannot be read refuse the merge" "$code $(printf '%s' "$out" | grep -c 'could not read the checks')" "1 1"
-rm -f "$G/checks-broken"
 cd "$ROOT" || exit 1
-
 jq -c '.tested_head = "deadbeef00"' "$S/$QA/status" >"$S/$QA/status.t" && mv "$S/$QA/status.t" "$S/$QA/status"
 CLAUDE_CODE_SESSION_ID=$QA sh "$SC/qa.sh" pass 42 >/dev/null
 ok "QA passes the head it tested, not the branch's newest" "$(cut -f2 "$R/qa/42")" "deadbeef00"
@@ -1471,7 +1470,7 @@ sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "its unanswered question: waiting on others" "$(jq -r '.elsewhere[0] | "\(.state) \(.detail)"' "$R/board.json")" "others waits for tech lead, on other-9999"
 ok "a started issue is not workable" "$(jq -r '.queue.ready' "$R/board.json")" "0"
 
-echo "== main-ci.sh: the merge's CI and deploy"
+echo "== main-ci.sh: the CI and deploy of the commit pushed"
 cd "$ROOT" || exit 1
 # within <seconds> <command...>: its output once it ends, or TIMEOUT, with it stopped, when it still runs then.
 # Its exit code, or TIMEOUT, goes in $T/within.code.
@@ -1494,22 +1493,39 @@ within() {
 	echo $? >"$T/within.code"
 	cat "$T/within.out"
 }
+# The commit the developer pushed last (push.sh), whose runs GitHub lists (ci-sha); the session push.sh recorded
+# it in, with when.
+P=$pushed
+p=${P%"${P#???????}"}
+echo "$P" >"$G/ci-sha"
+CI=44444444-0000-0000-0000-000000000042
+mkdir -p "$S/$CI"
+# pushed_ago <seconds>: push.sh recorded the push that long ago.
+pushed_ago() { jq -n --arg p "$P" --argjson at "$(($(date +%s) - $1))" '{pushed: $p, pushed_at: $at}' >"$S/$CI/status"; }
+pushed_ago 0
+export CLAUDE_CODE_SESSION_ID=$CI
 echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]' >"$G/workflows"
-printf 'name: ci\non:\n  push:\n    branches: [main]\n  pull_request:\n' >"$G/workflow-1.yml"
+printf 'name: ci\non:\n  push:\n    branches: [main]\n' >"$G/workflow-1.yml"
 echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"},{"status":"completed","conclusion":"success","workflowName":"deploy","url":"u2"}]' >"$G/runs"
-ok "green: the change is deployed" "$(sh "$SC/main-ci.sh" 50 | cut -c1-21)" "GREEN main deadbee: t"
-ok "and --wait ends on it" "$(within 10 sh "$SC/main-ci.sh" 50 --wait | cut -c1-21)" "GREEN main deadbee: t"
+ok "green: the change is deployed" "$(sh "$SC/main-ci.sh" "$P")" "GREEN main $p: the CI and deploy runs of your push passed, your change is deployed"
+ok "and the developer's state says it, for the board" "$(st "$CI" state) | $(st "$CI" detail)" "working | pushed $p to main, its run green"
+ok "and --wait ends on it" "$(within 10 sh "$SC/main-ci.sh" "$P" --wait | cut -c1-18)" "GREEN main $p"
 ok "with exit 0" "$(cat "$T/within.code")" "0"
+ok "the commit named by its short sha too" "$(sh "$SC/main-ci.sh" "$p" | cut -c1-18)" "GREEN main $p"
 echo '[{"status":"completed","conclusion":"failure","workflowName":"deploy","url":"https://x/run/9"},{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
-out=$(sh "$SC/main-ci.sh" 50)
+out=$(sh "$SC/main-ci.sh" "$P")
 code=$?
-ok "red: the failed runs, and whose it is to say" "$(printf '%s\n' "$out" | grep -c -e '^RED main deadbee' -e 'deploy: failure https://x/run/9' -e 'tell the tech lead')" "4"
+ok "red: the failed runs, and whose it is to say" "$(printf '%s\n' "$out" | grep -c -e "^RED main $p (the push of $p, or a newer commit holding it)$" -e 'deploy: failure https://x/run/9' -e "fix it with a new commit, or revert it, and tell the tech lead;$" -e 'tell the tech lead what fails')" "4"
 ok "with exit 1" "$code" "1"
+ok "and the state says it" "$(st "$CI" detail)" "pushed $p to main, its run red"
 ok "and no bug issue opened" "$(ls "$G/comments" | grep -c 'CI')" "0"
 echo '[{"status":"in_progress","conclusion":"","workflowName":"deploy","url":"u2"}]' >"$G/runs"
-ok "still running" "$(sh "$SC/main-ci.sh" 50 | cut -c1-15)" "PENDING main de"
-ok "a run still going at the limit of --wait: PENDING, and to run it again" "$(within 10 env MAIN_CI_WAIT=0 sh "$SC/main-ci.sh" 50 --wait)" "PENDING main deadbee: 1 run(s) still going after 0 minutes: run main-ci.sh 50 --wait again"
+ok "still running" "$(sh "$SC/main-ci.sh" "$P")" "PENDING main $p: 1 run(s) still going"
+ok "and the state says it" "$(st "$CI" detail)" "pushed $p to main, its run still going"
+ok "a run still going at the limit of --wait: PENDING, and to run it again" "$(within 10 env MAIN_CI_WAIT=0 sh "$SC/main-ci.sh" "$P" --wait)" "PENDING main $p: 1 run(s) still going after 0 minutes: run main-ci.sh $P --wait again"
 ok "with exit 3" "$(cat "$T/within.code")" "3"
+out=$(sh "$SC/main-ci.sh" abc1234567 2>&1); code=$?
+ok "a commit main does not have: said, exit 1" "$code | $out" "1 | abc1234567 is not on main"
 # nap_of <pid> [<pause>]: the pid of the pause main-ci.sh <pid> takes between two looks, once it takes one other
 # than <pause>; empty when it ends first.
 nap_of() {
@@ -1537,11 +1553,11 @@ ended() {
 		code=$?
 	fi
 }
-# interrupt_wait [<looks>]: main-ci.sh 50 --wait, stopped by a TERM while it waits between two looks, after
-# <looks> of them (1 when not given): each pause before cut short. Its output goes in $T/main-ci.out, its exit
-# code (or "still running") in $code, its last pause's pid in $spid.
+# interrupt_wait [<looks>]: main-ci.sh <the commit pushed> --wait, stopped by a TERM while it waits between two
+# looks, after <looks> of them (1 when not given): each pause before cut short. Its output goes in
+# $T/main-ci.out, its exit code (or "still running") in $code, its last pause's pid in $spid.
 interrupt_wait() {
-	sh "$SC/main-ci.sh" 50 --wait >"$T/main-ci.out" 2>&1 &
+	sh "$SC/main-ci.sh" "$P" --wait >"$T/main-ci.out" 2>&1 &
 	mpid=$!
 	spid=$(nap_of "$mpid")
 	looks=${1:-1}
@@ -1555,14 +1571,13 @@ interrupt_wait() {
 }
 # A TERM while it waits between two looks: it says so at once, not at the end of its pause.
 interrupt_wait
-ok "a TERM during the wait: INTERRUPTED, and to run it again" "$(cat "$T/main-ci.out")" "INTERRUPTED main deadbee: run main-ci.sh 50 --wait again"
+ok "a TERM during the wait: INTERRUPTED, and to run it again" "$(cat "$T/main-ci.out")" "INTERRUPTED main $p: run main-ci.sh $P --wait again"
 ok "with exit 4" "$code" "4"
+ok "and the state stays as it was" "$(st "$CI" detail)" "pushed $p to main, its run still going"
 sleep 0.2
 ok "and its pause stopped with it" "$([ -n "$spid" ] && ! kill -0 "$spid" 2>/dev/null && echo stopped)" "stopped"
 echo '[]' >"$G/runs"
-ok "a workflow on push to the default branch and no run yet: it waits as today" "$(within 2 sh "$SC/main-ci.sh" 50 --wait)" "TIMEOUT"
-# ago <seconds>: that long ago, as GitHub writes a time.
-ago() { jq -nr --argjson s "$1" 'now - $s | floor | todate'; }
+ok "a workflow on push to the default branch and no run yet: it waits" "$(within 2 sh "$SC/main-ci.sh" "$P" --wait)" "TIMEOUT"
 # A clock for main-ci.sh, with $T/clock first in its PATH: its `date +%s` runs ahead of the real one by the
 # seconds in $G/clock, so a wait of minutes passes in a moment; any other date is the real one.
 mkdir -p "$T/clock"
@@ -1579,112 +1594,76 @@ next_look() {
 	[ -z "$spid" ] || kill "$spid" 2>/dev/null
 	spid=$(nap_of "$mpid" "$spid")
 }
-ago 60 >"$G/merged-at-50"
-ok "merged a minute ago, no run yet: it waits" "$(within 2 sh "$SC/main-ci.sh" 50 --wait)" "TIMEOUT"
-# A run that appears after its first look, within the 5 minutes: followed as today.
-sh "$SC/main-ci.sh" 50 --wait >"$T/main-ci.out" 2>&1 &
+pushed_ago 60
+ok "pushed a minute ago, no run yet: it waits" "$(within 2 sh "$SC/main-ci.sh" "$P" --wait)" "TIMEOUT"
+# A run that appears after its first look, within the 5 minutes: followed.
+sh "$SC/main-ci.sh" "$P" --wait >"$T/main-ci.out" 2>&1 &
 mpid=$!
 spid=$(nap_of "$mpid")
 echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
 [ -z "$spid" ] || kill "$spid" 2>/dev/null
 ended "$mpid"
-ok "a run that appears within the 5 minutes: followed as today" "$code $(cut -c1-21 "$T/main-ci.out")" "0 GREEN main deadbee: t"
-# The issue's repository: its only push workflow filters on tags, so no run starts for a merge.
-ago 360 >"$G/merged-at-50"
+ok "a run that appears within the 5 minutes: followed" "$code $(cut -c1-18 "$T/main-ci.out")" "0 GREEN main $p"
+# Pushed 6 minutes ago, and the only push workflow filters on tags: no run starts for this push.
+pushed_ago 360
 echo '[]' >"$G/runs"
 printf "name: int\non:\n  push:\n    tags: ['int-*']\n  workflow_dispatch:\n" >"$G/workflow-1.yml"
-ok "no run of the merge commit 5 minutes after the merge: NO CI" "$(within 10 sh "$SC/main-ci.sh" 50 --wait)" "NO CI main deadbee: no workflow run started for this merge"
+ok "no run of the commit pushed 5 minutes after the push: NO CI" "$(within 10 sh "$SC/main-ci.sh" "$P" --wait)" "NO CI main $p: no workflow run started for this push"
 ok "with exit 0" "$(cat "$T/within.code")" "0"
+ok "and the state says it" "$(st "$CI" detail)" "pushed $p to main, no CI"
+# Its 5 minutes start from the push push.sh recorded in this session only: elsewhere, from now.
+ok "a push recorded by no session: the 5 minutes start now, and it waits" "$(within 2 env -u CLAUDE_CODE_SESSION_ID sh "$SC/main-ci.sh" "$P" --wait)" "TIMEOUT"
 touch "$G/runs-broken"
-ok "runs that cannot be read then: it waits" "$(within 2 sh "$SC/main-ci.sh" 50 --wait)" "TIMEOUT"
+ok "runs that cannot be read then: it waits" "$(within 2 sh "$SC/main-ci.sh" "$P" --wait)" "TIMEOUT"
 rm -f "$G/runs-broken"
 echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
-ok "a run of the merge commit then: followed as today" "$(within 10 sh "$SC/main-ci.sh" 50 --wait | cut -c1-21)" "GREEN main deadbee: t"
-printf 'name: ci\non:\n  push:\n    branches: [main]\n  pull_request:\n' >"$G/workflow-1.yml"
-rm -f "$G/merged-at-50"
+ok "a run of the commit pushed then: followed" "$(within 10 sh "$SC/main-ci.sh" "$P" --wait | cut -c1-18)" "GREEN main $p"
+printf 'name: ci\non:\n  push:\n    branches: [main]\n' >"$G/workflow-1.yml"
+pushed_ago 0
 echo '[]' >"$G/runs"
 rm -f "$G/workflows"
-ok "no workflow: NO CI at once, without waiting" "$(within 10 sh "$SC/main-ci.sh" 50 --wait)" "NO CI main deadbee: no workflow runs on main"
+ok "no workflow: NO CI at once, without waiting" "$(within 10 sh "$SC/main-ci.sh" "$P" --wait)" "NO CI main $p: no workflow runs on main"
 ok "with exit 0" "$(cat "$T/within.code")" "0"
-ok "and without --wait too" "$(sh "$SC/main-ci.sh" 50)" "NO CI main deadbee: no workflow runs on main"
+ok "and without --wait too" "$(sh "$SC/main-ci.sh" "$P")" "NO CI main $p: no workflow runs on main"
 echo '[{"id":2,"name":"pr","path":".github/workflows/pr.yml","state":"active"},{"id":3,"name":"Dependabot Updates","path":"dynamic/dependabot/dependabot-updates","state":"active"},{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"disabled_manually"}]' >"$G/workflows"
 printf 'name: pr\non: [pull_request, workflow_dispatch]\n' >"$G/workflow-2.yml"
-ok "workflows on other events, a dynamic one and a disabled one on push: NO CI" "$(within 10 sh "$SC/main-ci.sh" 50 --wait)" "NO CI main deadbee: no workflow runs on main"
+ok "workflows on other events, a dynamic one and a disabled one on push: NO CI" "$(within 10 sh "$SC/main-ci.sh" "$P" --wait)" "NO CI main $p: no workflow runs on main"
 echo '[{"id":2,"name":"pr","path":".github/workflows/pr.yml","state":"active"},{"id":4,"name":"gone","path":".github/workflows/gone.yml","state":"active"}]' >"$G/workflows"
-ok "a workflow file that cannot be read: it waits as today" "$(within 2 sh "$SC/main-ci.sh" 50 --wait)" "TIMEOUT"
+ok "a workflow file that cannot be read: it waits" "$(within 2 sh "$SC/main-ci.sh" "$P" --wait)" "TIMEOUT"
 touch "$G/workflows-broken"
-ok "a workflow list that cannot be read: it waits as today" "$(within 2 sh "$SC/main-ci.sh" 50 --wait)" "TIMEOUT"
+ok "a workflow list that cannot be read: it waits" "$(within 2 sh "$SC/main-ci.sh" "$P" --wait)" "TIMEOUT"
 rm -f "$G/workflows-broken"
-# A merge that landed while gh pr merge failed (merge.sh): GitHub has not marked the pull request merged yet.
-touch "$G/unmarked-50"
-echo "$landed" >"$G/landed-50"
-echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]' >"$G/workflows"
-echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
-ok "no mergeCommit and the head in the default branch: the merge commit by its second parent, and its CI" "$(within 10 sh "$SC/main-ci.sh" 50 --wait | cut -c1-21)" "GREEN main ${landed%"${landed#???????}"}: t"
-# unmarked_merge <seconds>: a new commit merged into main that long ago, by its merge commit's date, as GitHub
-# leaves it before it marks the pull request merged: the commit in head-50, the merge commit in landed-50.
-unmarked_merge() {
-	git -C "$T/landed" checkout -q -b "late-$1" main
-	git -C "$T/landed" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "late $1"
-	git -C "$T/landed" rev-parse HEAD >"$G/head-50"
-	git -C "$T/landed" checkout -q main
-	GIT_COMMITTER_DATE="$(($(date +%s) - $1)) +0000" git -C "$T/landed" -c user.email=t@t -c user.name=t merge -q --no-ff -m "Merge pull request #50" "late-$1"
-	git -C "$T/landed" push -q origin main
-	git -C "$T/landed" rev-parse HEAD >"$G/landed-50"
-}
-echo '[]' >"$G/runs"
-unmarked_merge 0
-ok "no mergeCommit, merged just now and no run yet: it waits" "$(within 2 sh "$SC/main-ci.sh" 50 --wait)" "TIMEOUT"
-unmarked_merge 360
-m=$(cat "$G/landed-50")
-ok "no mergeCommit and no run 5 minutes after its merge commit's date: NO CI" "$(within 10 sh "$SC/main-ci.sh" 50 --wait)" "NO CI main ${m%"${m#???????}"}: no workflow run started for this merge"
-echo abc1234567 >"$G/head-50"
-ok "no mergeCommit and the head not in it: not merged, as today" "$(sh "$SC/main-ci.sh" 50)" "#50 is not merged"
-echo "$reviewed" >"$G/head-50"
-rm -f "$G/unmarked-50" "$G/landed-50" "$G/workflows"
 
-echo "== main-ci.sh: a pull request merged into another branch than the default one"
-# A release branch on origin, one commit ahead of main, so its newest commit is not main's.
-git -C "$T/landed" checkout -q -b release
-git -C "$T/landed" -c user.email=t@t -c user.name=t commit -q --allow-empty -m release
-git -C "$T/landed" push -q origin release
-rtip=$(git -C "$T/landed" rev-parse HEAD)
-echo release >"$G/base-50"
+echo "== main-ci.sh: every run of the commit pushed cancelled by a newer push"
 echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]' >"$G/workflows"
-printf 'name: ci\non:\n  push:\n    branches: [release]\n' >"$G/workflow-1-release.yml"
 echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
-ok "green: the line names the branch it merged into" "$(sh "$SC/main-ci.sh" 50 | cut -c1-24)" "GREEN release deadbee: t"
-echo '[{"status":"completed","conclusion":"failure","workflowName":"deploy","url":"https://x/run/9"}]' >"$G/runs"
-ok "red too" "$(sh "$SC/main-ci.sh" 50 | head -1)" "RED release deadbee (the merge of #50, or a newer commit holding it)"
-echo '[{"status":"in_progress","conclusion":"","workflowName":"deploy","url":"u2"}]' >"$G/runs"
-ok "and pending" "$(sh "$SC/main-ci.sh" 50)" "PENDING release deadbee: 1 run(s) still going"
-# main's workflow file runs on a push, the release branch's does not.
-printf 'name: ci\non: [pull_request]\n' >"$G/workflow-1-release.yml"
-ok "the workflow files as that branch has them: NO CI on it" "$(within 10 sh "$SC/main-ci.sh" 50 --wait)" "NO CI release deadbee: no workflow runs on release"
-printf 'name: ci\non:\n  push:\n    branches: [release]\n' >"$G/workflow-1-release.yml"
-touch "$G/superseded-50"
+# Another developer pushed after it: main's newest commit, which holds the change, has no run yet.
+N=$(landed after.txt after)
+newest=${N%"${N#???????}"}
+touch "$G/cancelled-$P"
 interrupt_wait
-ok "every run cancelled: it follows the newest commit of that branch" "$(cat "$T/main-ci.out")" "INTERRUPTED release ${rtip%"${rtip#???????}"}: run main-ci.sh 50 --wait again"
-# The merge commit has runs, the newest commit none yet: its 5 minutes start when it is followed, not at the merge.
-ago 360 >"$G/merged-at-50"
+ok "every run cancelled: it follows the newest commit of main" "$(cat "$T/main-ci.out")" "INTERRUPTED main $newest: run main-ci.sh $P --wait again"
+# The pushed commit's 5 minutes are over, the newest commit's start when it is followed, not at the push.
+pushed_ago 360
 interrupt_wait 2
-ok "and 5 minutes after the merge, the newest commit just followed with no run yet: it waits for it" "$(cat "$T/main-ci.out")" "INTERRUPTED release ${rtip%"${rtip#???????}"}: run main-ci.sh 50 --wait again"
+ok "and 5 minutes after the push, the newest commit just followed with no run yet: it waits for it" "$(cat "$T/main-ci.out")" "INTERRUPTED main $newest: run main-ci.sh $P --wait again"
 # Its 5 minutes over, on the clock: none will start for it.
-PATH="$T/clock:$PATH" sh "$SC/main-ci.sh" 50 --wait >"$T/main-ci.out" 2>&1 &
+PATH="$T/clock:$PATH" sh "$SC/main-ci.sh" "$P" --wait >"$T/main-ci.out" 2>&1 &
 mpid=$!
 spid=$(nap_of "$mpid")
 echo 301 >"$G/clock"
 next_look
 ended "$mpid"
-ok "the newest commit with no run 5 minutes after it is followed: NO CI, and why" "$code $(cat "$T/main-ci.out")" "0 NO CI release ${rtip%"${rtip#???????}"}: the merge's runs were cancelled and the newest commit started none"
-rm -f "$G/superseded-50" "$G/merged-at-50" "$G/clock"
-# Every run of the merge commit cancelled 43 minutes on: the newest commit's 5 minutes end past the 45 of the wait.
+ok "the newest commit with no run 5 minutes after it is followed: NO CI, and why" "$code $(cat "$T/main-ci.out")" "0 NO CI main $newest: the push's runs were cancelled and the newest commit started none"
+rm -f "$G/cancelled-$P" "$G/clock"
+pushed_ago 0
+# Every run of the commit pushed cancelled 43 minutes on: the newest commit's 5 minutes end past the 45 of the wait.
 echo '[{"status":"in_progress","conclusion":"","workflowName":"ci","url":"u1"}]' >"$G/runs"
-PATH="$T/clock:$PATH" sh "$SC/main-ci.sh" 50 --wait >"$T/main-ci.out" 2>&1 &
+PATH="$T/clock:$PATH" sh "$SC/main-ci.sh" "$P" --wait >"$T/main-ci.out" 2>&1 &
 mpid=$!
 spid=$(nap_of "$mpid")
 echo 2580 >"$G/clock"
-touch "$G/superseded-50"
+touch "$G/cancelled-$P"
 next_look
 next_look
 echo 2760 >"$G/clock"
@@ -1693,20 +1672,18 @@ ok "cancelled 43 minutes on, no run of the newest commit at 46: it waits past th
 echo 2881 >"$G/clock"
 next_look
 ended "$mpid"
-ok "and once that commit's 5 minutes are over: NO CI, not PENDING" "$code $(cat "$T/main-ci.out")" "0 NO CI release ${rtip%"${rtip#???????}"}: the merge's runs were cancelled and the newest commit started none"
-rm -f "$G/superseded-50" "$G/clock"
+ok "and once that commit's 5 minutes are over: NO CI, not PENDING" "$code $(cat "$T/main-ci.out")" "0 NO CI main $newest: the push's runs were cancelled and the newest commit started none"
+rm -f "$G/cancelled-$P" "$G/clock"
 # Past the 45 minutes, a push cancels every run of the commit it follows: the even newer one gets its 5 minutes.
-PATH="$T/clock:$PATH" sh "$SC/main-ci.sh" 50 --wait >"$T/main-ci.out" 2>&1 &
+PATH="$T/clock:$PATH" sh "$SC/main-ci.sh" "$P" --wait >"$T/main-ci.out" 2>&1 &
 mpid=$!
 spid=$(nap_of "$mpid")
 echo 2580 >"$G/clock"
-touch "$G/superseded-50"
+touch "$G/cancelled-$P"
 next_look
 next_look
-git -C "$T/landed" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "release 2"
-git -C "$T/landed" push -q origin release
-rtip2=$(git -C "$T/landed" rev-parse HEAD)
-touch "$G/cancelled-$rtip"
+N2=$(landed after.txt "after 2")
+touch "$G/cancelled-$N"
 echo 2820 >"$G/clock"
 next_look
 echo 2940 >"$G/clock"
@@ -1715,26 +1692,10 @@ ok "cancelled again at 47 minutes, no run of the newer commit at 49: it waits on
 echo 3121 >"$G/clock"
 next_look
 ended "$mpid"
-ok "and once its own 5 minutes are over: NO CI for it" "$code $(cat "$T/main-ci.out")" "0 NO CI release ${rtip2%"${rtip2#???????}"}: the merge's runs were cancelled and the newest commit started none"
-rm -f "$G/superseded-50" "$G/clock" "$G/cancelled-$rtip"
-# A merge into the release branch GitHub has not marked yet: the head is in that branch only, not in main.
-git -C "$T/landed" checkout -q -b side main
-git -C "$T/landed" -c user.email=t@t -c user.name=t commit -q --allow-empty -m side
-side=$(git -C "$T/landed" rev-parse HEAD)
-git -C "$T/landed" checkout -q release
-git -C "$T/landed" -c user.email=t@t -c user.name=t merge -q --no-ff -m "Merge pull request #50" side
-git -C "$T/landed" push -q origin release
-rlanded=$(git -C "$T/landed" rev-parse HEAD)
-touch "$G/unmarked-50"
-echo "$side" >"$G/head-50"
-echo "$rlanded" >"$G/landed-50"
-echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
-ok "no mergeCommit: the merge commit on that branch, by its second parent" "$(within 10 sh "$SC/main-ci.sh" 50 --wait | cut -c1-24)" "GREEN release ${rlanded%"${rlanded#???????}"}: t"
-rm -f "$G/unmarked-50" "$G/landed-50"
-echo "$reviewed" >"$G/head-50"
-touch "$G/base-broken"
-ok "a base branch that cannot be read: the default branch" "$(sh "$SC/main-ci.sh" 50 | cut -c1-21)" "GREEN main deadbee: t"
-rm -f "$G/base-broken" "$G/base-50" "$G/workflows" "$G/workflow-1-release.yml"
+ok "and once its own 5 minutes are over: NO CI for it" "$code $(cat "$T/main-ci.out")" "0 NO CI main ${N2%"${N2#???????}"}: the push's runs were cancelled and the newest commit started none"
+rm -f "$G/cancelled-$P" "$G/cancelled-$N" "$G/clock" "$G/workflows"
+unset CLAUDE_CODE_SESSION_ID
+rm -rf "${S:?}/$CI"
 
 echo "== push-trigger.py: a workflow's on: has a push trigger"
 pt() { printf "$1" | python3 -I "$SC/push-trigger.py"; }
@@ -1851,7 +1812,7 @@ date +%s >"$S/$NEW/alive"
 DONE61=77777777-0000-0000-0000-000000000061
 mkdir -p "$S/$DONE61"
 echo dev >"$S/$DONE61/role"
-jq -n --argjson now "$(date +%s)" '{role: "dev", repo: "test/repo", name: "repo · dev #61 · in review · Title 61", issue: 61, state: "done", detail: "merged #61", since: $now}' >"$S/$DONE61/status"
+jq -n --argjson now "$(date +%s)" '{role: "dev", repo: "test/repo", name: "repo · dev #61 · in review · Title 61", issue: 61, state: "done", detail: "pushed 1a2b3c4 to main, its run green", since: $now}' >"$S/$DONE61/status"
 echo "$T/config" >"$S/$DONE61/config"
 echo "$ROOT" >"$S/$DONE61/cwd"
 echo 0.5.7 >"$S/$DONE61/version"
@@ -2192,11 +2153,10 @@ newmain=$(commit_on "$newmain" main)
 CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" give >/dev/null 2>&1; code=$?
 ok "and give pulls the default branch from it" "$code $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD)" "0 main $newmain"
 cd "$ROOT" || exit 1
-touch "$G/unmarked-50"
-echo "$landed" >"$G/landed-50"
+echo "$newmain" >"$G/ci-sha"
 echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]' >"$G/workflows"
 echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
-ok "main-ci.sh finds a merge GitHub has not marked in the default branch as that remote has it" "$(sh "$SC/main-ci.sh" 50 | cut -c1-21)" "GREEN main ${landed%"${landed#???????}"}: t"
+ok "main-ci.sh finds the commit pushed in the default branch as that remote has it" "$(sh "$SC/main-ci.sh" "$newmain" | cut -c1-18)" "GREEN main ${newmain%"${newmain#???????}"}"
 ok "the remote's name is written for the hooks module" "$(cat "$R/remote")" "fork"
 rm -f "$R/ci" "$G/ci-commit"
 sh "$SC/dispatch.sh" >/dev/null 2>&1
@@ -2247,14 +2207,14 @@ out=$(CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" give 2>&1); code=$?
 ok "and give gives it back, on the default branch, with nothing to pull from" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) | $out" "0 free main | given back: the checkout is on main"
 ok "and the giver is back in its worktree" "$(st "$FRK" place) | $(st "$FRK" detail)" "worktree 80 | gave the checkout back"
 cd "$ROOT" || exit 1
-out=$(sh "$SC/main-ci.sh" 50 2>&1); code=$?
+out=$(sh "$SC/main-ci.sh" "$newmain" 2>&1); code=$?
 ok "and main-ci.sh" "$code | $out" "1 | $missing"
 cd "$WT/80-fork-thing" || exit 1
 out=$(CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/review.sh" request 80 2>&1); code=$?
 ok "and review.sh request" "$code | $out" "1 | $missing"
 cd "$ROOT" || exit 1
 ok "and the hooks module's remote is gone" "$([ -f "$R/remote" ] && echo kept || echo gone)" "gone"
-rm -f "$G/unmarked-50" "$G/landed-50" "$G/workflows" "$G/runs"
+rm -f "$G/ci-sha" "$G/workflows" "$G/runs"
 git -C "$ROOT" remote set-url origin "$T/test/repo.git"
 
 echo "== no write through GitHub's GraphQL API where REST has an endpoint"

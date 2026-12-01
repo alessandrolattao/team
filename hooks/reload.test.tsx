@@ -309,7 +309,7 @@ test('a done session never reloads nor restarts, though a newer version is insta
   mock.env(on, { HOME: '/home/u' })
   const { files: all } = files(
     on,
-    { 'plugin.json': manifest('1.2.3'), role: 'dev', status: JSON.stringify({ role: 'dev', state: 'done', detail: 'merged #50' }) },
+    { 'plugin.json': manifest('1.2.3'), role: 'dev', status: JSON.stringify({ role: 'dev', state: 'done', detail: 'pushed 1a2b3c4 to main, its run green' }) },
     { [CACHE]: ['1.2.3', '1.2.4'] },
   )
   const { commands, runs, prompts } = engine(on)
@@ -327,7 +327,7 @@ test('a session done by the time a reload loaded it is not told to go on', async
   mock.env(on, { HOME: '/home/u' })
   const { files: all } = files(
     on,
-    { 'plugin.json': manifest('1.2.10'), reloading: '1.2.10\n', role: 'dev', status: JSON.stringify({ role: 'dev', state: 'done', detail: 'merged #50' }) },
+    { 'plugin.json': manifest('1.2.10'), reloading: '1.2.10\n', role: 'dev', status: JSON.stringify({ role: 'dev', state: 'done', detail: 'pushed 1a2b3c4 to main, its run green' }) },
     { [CACHE]: ['1.2.3', '1.2.10'] },
   )
   const { prompts } = engine(on)

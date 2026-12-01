@@ -42,31 +42,36 @@ export type Board = {
   updated: number
 }
 
-// A developer's pull request, as GitHub listed it for its branch.
-export type DevPr = {
-  number: number
-  title: string
+// The workflow runs of a commit, as GitHub listed them: how many, how many failed, how many still running.
+export type DevRuns = { total: number; failed: number; pending: number }
+
+// A developer's push to the default branch (scripts/push.sh): the commit pushed, where it is on GitHub, and
+// its runs, null until GitHub was read for that commit.
+export type DevPush = {
+  sha: string
+  base: string
   url: string
-  // As GitHub writes it: OPEN, MERGED, CLOSED.
-  state: string
-  // The checks of its head: how many, how many failed, how many still running.
-  checks: { total: number; failed: number; pending: number }
+  runs: DevRuns | null
 }
 
 // The developer's branch against the default branch, from git in its worktree.
 export type DevWork = { commits: number; files: number; added: number; removed: number }
 
-// What a developer's pane shows: its issue, branch, pull request, work and state, and its summary.
+// What a developer's pane shows: its issue, branch and pushed head, its push to the default branch and its
+// run, its work and state, and its summary.
 export type Dev = {
   repo: string
   issue: number
   title: string
   branch: string
+  // The branch's head on the repository's remote, as git in the worktree last saw it; '' when it is not there
+  // (never pushed, or deleted once the work went to the default branch).
+  head: string
   // The issue's own GitHub status (Todo, In progress, In review, Done), '' when unknown.
   status: string
-  // null when the branch has no pull request yet.
-  pr: DevPr | null
-  // When GitHub was last read for the status and the pull request, 0 before the first read.
+  // null before the work is pushed to the default branch.
+  push: DevPush | null
+  // When GitHub was last read for the status and the runs, 0 before the first read.
   read: number
   // null when git could not tell.
   work: DevWork | null
