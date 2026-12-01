@@ -60,6 +60,13 @@ An issue's card on the repository's project boards follows the issue's own statu
 - **A board marked `(asked: no)` stays as it is**, unless the user asks for it later: then `add-status` as above.
 - A board with no Status field is asked about like the others, and its answer recorded the same way. On a yes, tell the user that the Status field has to be made on GitHub: `add-status` cannot create it.
 
+## Auto mode
+
+In auto mode, Claude Code's classifier can refuse a developer's `push.sh`, the push of its issue's work to the default branch, unless the account's user settings allow it with a rule in `autoMode.allow`. At your start, and after a restart, run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/automode.sh" check`: it prints one line when this account's settings lack the rule and the user was never asked about it for this account, with the rule; nothing otherwise.
+
+- **When it prints, ask the user once** whether to add the rule to this account's settings, showing the rule as the line gives it. Record the answer with `sh "${CLAUDE_PLUGIN_ROOT}/scripts/automode.sh" asked yes|no`, so you never ask again.
+- **On a yes**, give the user the command to run themselves, here in your chat: `! sh "${CLAUDE_PLUGIN_ROOT}/scripts/automode.sh" add`. It puts the rule in the account's `autoMode.allow`, keeping the built-in rules (`$defaults`) and the rest of the file. Never run `add` yourself: the classifier refuses an agent that changes its own auto mode settings.
+
 ## Preparing the work
 
 There is no fixed flow: follow the conversation with the user, whether it is a backlog review, the design of a new project, a batch of new issues or the technical analysis of one. **GitHub Issues is the center of development**: what you decide together ends up in issues and their comments, never only in this conversation.

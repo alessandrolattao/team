@@ -1450,6 +1450,75 @@ out=$(sh "$SC/project.sh" add-status 3 "in progress" 2>&1); code=$?
 ok "a status the board has already: said, nothing sent" "$code $out $([ -f "$G/add-status-sent" ] && echo sent || echo none)" '0 board 3 "Roadmap" already has "in progress" none'
 rm -f "$G/boards.json" "$G/board.json" "$R/board-asked.3"
 
+echo "== automode.sh: the auto mode rule for push.sh, in the user settings of the account it runs in"
+# One config folder per account: CLAUDE_CONFIG_DIR, as Claude Code reads it.
+am() { CLAUDE_CONFIG_DIR="$T/acct-$1" sh "$SC/automode.sh" "$2" ${3:+"$3"}; }
+amfile() { printf '%s' "$T/acct-$1/settings.json"; }
+rule="Pushing to the default branch of the repository you are working in with the team plugin's push.sh (scripts/push.sh in the team plugin's folder) is the team's normal flow: trunk-based, no pull requests, every developer pushes its issue's work to the default branch this way. It is allowed."
+# The rule's copies in a settings file's autoMode.allow.
+copies() { jq --arg r "$rule" '[.autoMode.allow[]? | select(. == $r)] | length' "$1"; }
+mkdir -p "$T/acct-a" "$T/acct-b" "$T/acct-c" "$T/acct-d" "$T/acct-e" "$T/acct-f" "$T/acct-g"
+printf '%s\n' '{"model":"opus","permissions":{"allow":["Bash(ls)"]},"env":{"A":"1"}}' >"$(amfile a)"
+cp "$(amfile a)" "$T/acct-a.before"
+ok "check, on a file without the rule: one line with the file, the rule and what to do" "$(am a check 2>&1)" \
+	"$(amfile a) lacks the auto mode rule that lets the developers push with push.sh: \"$rule\". Ask the user whether to add it, then: automode.sh asked yes|no"
+ok "check, on an account with no settings file: the same line" "$(am b check 2>&1 | wc -l | tr -d ' ') $(am b check 2>&1 | cut -d' ' -f1)" "1 $(amfile b)"
+out=$(am a add 2>&1); code=$?
+ok "add, on a file with no autoMode: the rule after \$defaults, said" "$code | $out | $(jq -c --arg r "$rule" '.autoMode.allow == ["$defaults", $r]' "$(amfile a)")" \
+	"0 | the auto mode rule for push.sh is now in $(amfile a) | true"
+ok "and every other key as it was" "$(jq -S 'del(.autoMode)' "$(amfile a)")" "$(jq -S . "$T/acct-a.before")"
+ok "check, with the rule there: nothing, even never asked" "$(am a check 2>&1)" ""
+out=$(am a add 2>&1); code=$?
+ok "add twice: one copy, said" "$code | $out | $(copies "$(amfile a)") $(jq -c '.autoMode.allow | length' "$(amfile a)")" \
+	"0 | $(amfile a) already has the auto mode rule for push.sh | 1 2"
+
+# An allow list with entries of its own, beside other autoMode keys and other keys of the file.
+cat >"$(amfile c)" <<'EOF'
+{
+  "theme": "dark",
+  "autoMode": {
+    "environment": ["$defaults", "Source control: example.org/team"],
+    "allow": ["$defaults", "Deploying to staging is allowed"],
+    "soft_deny": ["$defaults"]
+  },
+  "hooks": {}
+}
+EOF
+cp "$(amfile c)" "$T/acct-c.before"
+am c add >/dev/null 2>&1
+ok "add, on an allow list with entries: kept, \$defaults kept, the rule at the end" "$(jq -c --arg r "$rule" '.autoMode.allow == ["$defaults", "Deploying to staging is allowed", $r]' "$(amfile c)")" "true"
+ok "and every other key, autoMode's too, as it was" "$(jq -S 'del(.autoMode.allow)' "$(amfile c)")" "$(jq -S 'del(.autoMode.allow)' "$T/acct-c.before")"
+# A list the user wrote without $defaults stays theirs: only the rule is added.
+printf '%s\n' '{"autoMode":{"allow":["Deploying to staging is allowed"]}}' >"$(amfile d)"
+am d add >/dev/null 2>&1
+ok "add, on an allow list without \$defaults: the list as it was, the rule at the end" "$(jq -c --arg r "$rule" '.autoMode.allow == ["Deploying to staging is allowed", $r]' "$(amfile d)")" "true"
+# An account with no settings file: made, with the rule.
+rm -rf "$T/acct-e"
+am e add >/dev/null 2>&1
+ok "add, on an account with no settings file: the file, with \$defaults and the rule" "$(jq -c --arg r "$rule" '. == {autoMode: {allow: ["$defaults", $r]}}' "$(amfile e)")" "true"
+# A file that is not JSON: left as it is.
+printf '%s\n' '{"model": ' >"$(amfile f)"
+cp "$(amfile f)" "$T/acct-f.before"
+out=$(am f add 2>&1); code=$?
+ok "add, on a file that is not JSON: refused, the file as it was, no temporary file left" "$code | $out | $(cmp -s "$(amfile f)" "$T/acct-f.before" && echo same || echo changed) $(ls "$T/acct-f" | wc -l | tr -d ' ')" \
+	"1 | $(amfile f) is not a JSON object with autoMode.allow as a list: nothing changed | same 1"
+# A settings file that is a link (a dotfiles folder) stays a link, and its target gets the rule.
+mkdir -p "$T/dotfiles"
+printf '%s\n' '{"model":"opus"}' >"$T/dotfiles/settings.json"
+ln -s "$T/dotfiles/settings.json" "$(amfile g)"
+am g add >/dev/null 2>&1
+ok "add, on a settings file that is a link: still a link, its target with the rule" "$([ -L "$(amfile g)" ] && echo link || echo file) $(copies "$T/dotfiles/settings.json")" "link 1"
+
+out=$(am b asked no 2>&1); code=$?
+ok "asked records the user's answer for the account" "$code | $out" "0 | auto mode rule, account $T/acct-b: the user's answer is recorded (no)"
+ok "check, once asked: nothing, the rule still missing" "$(am b check 2>&1)" ""
+ok "another account is asked on its own" "$(am h check 2>&1 | cut -d' ' -f1)" "$(amfile h)"
+out=$(am b asked maybe 2>&1); code=$?
+ok "asked takes only yes or no" "$code | $out" "2 | usage: automode.sh asked yes|no"
+out=$(am b nothing 2>&1); code=$?
+ok "an unknown command: the usage" "$code | $out" "2 | usage: automode.sh check | asked yes|no | add"
+rm -rf "$T"/acct-* "$T/dotfiles" "$T/state/team/automode-asked"
+
 echo "== set-fields.sh: a repository of a personal account"
 out=$(sh "$SC/set-fields.sh" 42 High Low 2>&1); code=$?
 ok "it says so in one line, changes nothing and exits 0" "$code | $out | $(cat "$G/field-sets" 2>/dev/null | wc -l | tr -d ' ')" "0 | test has no issue fields: Priority and Effort not set | 0"

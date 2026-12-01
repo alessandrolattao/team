@@ -74,6 +74,7 @@ Needs:
 - Claude Code with background sessions (`claude --bg`, `claude agents`) and plugin hooks modules (`modules` in `hooks/hooks.json`, an early-access API).
 - [`gh`](https://cli.github.com), logged in, `jq` and `python3`.
 - [clessidra](https://github.com/alessandrolattao/clessidra) to read the plan usage (without it, one developer at a time).
+- In each Claude Code account that runs the team, an auto mode rule in its user settings (`autoMode.allow` in `~/.claude/settings.json`, or in the `CLAUDE_CONFIG_DIR` of that account) that allows the developers' push to the default branch with `push.sh`: in auto mode, Claude Code's classifier can refuse it otherwise. The tech lead offers to add it at its start, once per account, and on your yes gives you the command to run (`automode.sh add`), which adds it keeping the built-in rules and the rest of the file.
 
 How a repository is developed and tested comes from the repository itself: its CLAUDE.md files and skills. Priority and Effort are GitHub organization issue fields; repositories of a personal account have none.
 
