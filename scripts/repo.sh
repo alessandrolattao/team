@@ -6,7 +6,13 @@ _here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/session-dir.sh
 . "${scripts:-$_here}/session-dir.sh"
 
-repo_full=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+# When gh cannot resolve it (no network, no login, not a repository), the script stops here, before any state is
+# read or written: with no repository its key would be empty, and every path of its state folder repos//...
+repo_full=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || repo_full=""
+[ -n "$repo_full" ] || {
+	echo "${0##*/}: the GitHub repository of $PWD cannot be resolved (gh repo view failed): stopped before reading or writing any state" >&2
+	exit 1
+}
 repo_short=${repo_full#*/}
 repo_key=$(printf '%s' "$repo_full" | tr '/' '_')
 repo_dir="$team_state/repos/$repo_key"

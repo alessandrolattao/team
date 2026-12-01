@@ -61,7 +61,10 @@ answer() {
 }
 next_id() { n=$(cat "$G/next-id" 2>/dev/null || echo 1); echo $((n + 1)) >"$G/next-id"; echo "$n"; }
 case "$*" in
-"repo view --json nameWithOwner --jq .nameWithOwner") echo test/repo ;;
+# With repo-view-broken, gh cannot reach GitHub and resolves no repository.
+"repo view --json nameWithOwner --jq .nameWithOwner")
+	[ ! -f "$G/repo-view-broken" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
+	echo test/repo ;;
 # A repository by its name, as GitHub spells it whatever the case asked: test/repo and someone/else; any
 # other, GitHub does not know.
 "repo view "*" --json nameWithOwner --jq .nameWithOwner")
@@ -1282,6 +1285,28 @@ out=$(sh "$SC/dispatcher.sh" start 2>&1); code=$?
 ok "where the user can only read, a start is refused with the read-only line (read_only)" "$code | $out" "1 | the user can only read test/repo here, so the plugin's flow cannot run"
 ok "and nothing starts or changes" "$([ -f "$R/dispatcher.pid" ] && echo pid || echo no-pid) $(sh "$SC/dispatcher.sh" status)" "no-pid stopped (by hand)"
 rm -f "$G/permission"
+
+echo "== repo.sh: a repository gh cannot resolve"
+cd "$ROOT" || exit 1
+touch "$G/repo-view-broken"
+# What the state folder holds, every file and folder: a script that stops touches none of it.
+before=$(cd "$T/state/team" && find . | sort)
+stopped="the GitHub repository of $ROOT cannot be resolved (gh repo view failed): stopped before reading or writing any state"
+# dispatch.sh runs on past a failed command (set -u alone); the others stop at one (set -eu).
+for cmd in "dispatch.sh" "dispatcher.sh start" "dispatcher.sh status" "checkout.sh take" "issue-status.sh 42 in_review" "review.sh needed 42"; do
+	# The script's name, then its arguments.
+	# shellcheck disable=SC2086
+	set -- $cmd
+	s=$1
+	shift
+	out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/$s" "$@" 2>&1 </dev/null); code=$?
+	ok "$cmd stops with the error" "$code | $(printf '%s\n' "$out" | tail -1)" "1 | $s: $stopped"
+done
+comments=$(ls "$G/comments" | wc -l)
+out=$(echo "Una domanda" | CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/comment.sh" 42 "tech lead" 2>&1); code=$?
+ok "comment.sh stops with the error, and writes no comment" "$code | $(printf '%s\n' "$out" | tail -1) | $(ls "$G/comments" | wc -l)" "1 | comment.sh: $stopped | $comments"
+ok "no repos// path is touched: the state folder is as it was" "$(cd "$T/state/team" && find . | sort)" "$before"
+rm -f "$G/repo-view-broken"
 
 echo "== mentions.sh"
 now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
