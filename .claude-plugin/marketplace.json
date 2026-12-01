@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "team",
-      "source": { "source": "github", "repo": "alessandrolattao/team", "ref": "v0.6.1" },
+      "source": { "source": "github", "repo": "alessandrolattao/team", "ref": "v0.6.2" },
       "category": "productivity",
       "tags": ["team", "issues", "agents", "github", "coordination"]
     }
