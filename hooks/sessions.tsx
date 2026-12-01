@@ -34,9 +34,9 @@ import type { Board, BoardRow, Dev, DevRuns, DevWork } from '../types'
 //     request: no new turn. One counts as delivered, and `seen`, once a request of the main loop carries it. A
 //     note still waiting for its request when the process ends goes with it: the new process reads it back as
 //     not carried, and a wake delivers its comment.
-//   - a session whose turn ended on the usage limit is alive and waits: it wakes it once the limit has reset,
-//     at the reset time the dispatcher reads for the board's usage line, once per stop, in every role; a done
-//     one, never.
+//   - a session whose turn ended on an API error, the usage limit among them, is alive and waits: it wakes it
+//     once the limit has reset, at the reset time the dispatcher reads for the board's usage line, once per
+//     stop, in every role; a done one, never.
 //   - a prompt the user writes to a team session means working with them, whatever it waited on; a done
 //     session is left as it is.
 //   - in a tech lead it draws the board (/team opens it): the agents of the repository by state, and a
@@ -1617,10 +1617,12 @@ async function heardUser($: EngineInterface): Promise<string | undefined> {
   return waiting === 0 ? undefined : `📨 ${waiting} message(s) from other repositories wait in your inbox (inbox.sh). Mention it in one line before answering, do not read them unless the user wants to; answer what the user asked.`
 }
 
-// A turn of the main loop that ended on the usage limit (Claude Code's StopFailure with `rate_limit`): the
-// session is alive and waits for the limit to reset. `limited`, in its folder, holds when it stopped, until the
-// wake or the next turn that starts.
-async function stoppedOnLimit($: EngineInterface): Promise<void> {
+// A turn of the main loop that ended on an API error: the session may be stopped on the usage limit, alive and
+// waiting for it to reset. The turn's end says `error` alone, not which one; the StopFailure that names it never
+// reaches the module on an account whose organization seats Claude Code's built-in sec-default, which runs first
+// and does not pass it on. `limited`, in its folder, holds when it stopped, until the wake or the next turn that
+// starts.
+async function stoppedOnError($: EngineInterface): Promise<void> {
   const folder = await folderOf($)
   if ((await readText($, `${folder}/role`)) === '') {
     return
@@ -1636,13 +1638,13 @@ function secondsOf(time: string): number {
 
 // When the usage limit a session stopped on (at `stop`) resets: the plan usage the dispatcher reads for the
 // board (scripts/dispatch.sh, `clessidra --json`, one file per Claude Code config folder), the reset of the
-// window at its limit, the later one when both are. With no window at its limit (read before the stop, or
-// after a reset that came between the stop and the read), the reset of the most used window, the later one
-// when two are as used. Null when none is known yet: no file, or a reset not after the stop (a file read
-// before the window started).
+// window at its limit, the later one when both are. With no window at its limit (read before the stop, after a
+// reset that came between the stop and the read, or a stop on another API error), the 5-hour window's reset,
+// never the weekly one's: a needless wake costs one turn, a session left stopped for days costs the work. Null
+// when none is known yet: no file, or a reset not after the stop (a file read before the window started).
 async function resetOf($: EngineInterface, stop: number): Promise<number | null> {
   const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${(await $.env.get('HOME')) ?? ''}/.claude`
-  let windows: { outcome?: string; used?: number; resets_at?: string | null }[] = []
+  let windows: { window?: string; outcome?: string; resets_at?: string | null }[] = []
   try {
     const usage = JSON.parse(await $.fs.read(`${await rootOf($)}/usage/${config.replace(/\//g, '_')}.json`)) as { windows?: typeof windows }
     windows = usage.windows ?? []
@@ -1650,10 +1652,10 @@ async function resetOf($: EngineInterface, stop: number): Promise<number | null>
     return null
   }
   const known = windows
-    .map(w => ({ isAtLimit: w.outcome === 'limit_reached', used: Number(w.used) || 0, reset: secondsOf(w.resets_at ?? '') }))
+    .map(w => ({ window: w.window, isAtLimit: w.outcome === 'limit_reached', reset: secondsOf(w.resets_at ?? '') }))
     .filter(w => Number.isFinite(w.reset))
-  const atLimit = known.filter(w => w.isAtLimit)
-  const [chosen] = atLimit.length > 0 ? [...atLimit].sort((a, b) => b.reset - a.reset) : [...known].sort((a, b) => b.used - a.used || b.reset - a.reset)
+  const [latest] = known.filter(w => w.isAtLimit).sort((a, b) => b.reset - a.reset)
+  const chosen = latest ?? known.find(w => w.window === '5h')
   return chosen !== undefined && chosen.reset > stop ? chosen.reset : null
 }
 
@@ -1780,21 +1782,14 @@ export const register: Register = on => {
       if (e.reason === 'error' || e.reason === 'refusal') {
         await failedTurn($, e.reason)
       }
+      // A turn of the main loop that ended on an API error, never a subagent's, may have stopped on the usage
+      // limit: woken when it resets.
+      if (e.reason === 'error') {
+        await stoppedOnError($).catch(err => $.ui.log(`team: usage limit: ${String(err)}`))
+      }
       void tick($)
     }
     return result
-  })
-
-  // A turn of the main loop that ended on the usage limit, never a subagent's: woken when the limit resets.
-  on('classic.StopFailure', async ($, e, next) => {
-    if (e.error === 'rate_limit' && e.agent_id === undefined) {
-      try {
-        await stoppedOnLimit($)
-      } catch (err) {
-        $.ui.log(`team: usage limit: ${String(err)}`)
-      }
-    }
-    return next(e)
   })
 
   on('session.append', { door: 'command' }, ($, e, next) => {

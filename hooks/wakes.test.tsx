@@ -1041,7 +1041,7 @@ function plan(windows: Window[]): Record<string, string> {
 
 // Times around NOW (2027-01-15T08:00:00Z).
 const IN_A_MINUTE = '2027-01-15T09:01:00.873694+01:00'
-const IN_THREE_MINUTES = '2027-01-15T09:03:00.000000+01:00'
+const IN_FIVE_MINUTES = '2027-01-15T09:05:00.000000+01:00'
 const A_MINUTE_AGO = '2027-01-15T08:59:00.873694+01:00'
 const NEXT_WEEK = '2027-01-20T09:00:00.000000+01:00'
 
@@ -1053,11 +1053,13 @@ function usage(reset: string): Record<string, string> {
   ])
 }
 
-// A turn of the main loop that ends on an API error, as Claude Code ends it: its StopFailure, then its end.
-async function failingTurn($: Engine, error: 'rate_limit' | 'server_error' = 'rate_limit', agentId?: string): Promise<void> {
-  await $.turn.start({ text: '', turnId: 't0' })
-  await $.classic.StopFailure({ error, last_assistant_message: 'API Error: Rate limit reached', ...(agentId === undefined ? {} : { agent_id: agentId }) })
-  await $.turn.complete({ answer: '', durationMs: 1000, isAborted: false, turnId: 't0', reason: 'error' })
+// A turn that ends on an API error (the usage limit or another), of the main loop or of a subagent, as the
+// module hears it: its start and its end. No StopFailure: on an account whose organization seats Claude Code's
+// built-in sec-default, that plugin runs first on it and does not pass it on.
+async function failingTurn($: Engine, agentId?: string): Promise<void> {
+  const agent = agentId === undefined ? {} : { agentId }
+  await $.turn.start({ text: '', turnId: 't0', ...agent })
+  await $.turn.complete({ answer: '', durationMs: 1000, isAborted: false, turnId: 't0', reason: 'error', ...agent })
 }
 
 // A session of that role, idle at its last turn's end, the plan usage given beside its folder.
@@ -1069,13 +1071,11 @@ function limited(on: On, role: string, plan: Record<string, string>): { seen: st
   const logs: string[] = []
   engine(on, logs)
   turns(on)
-  // No settings hook beneath: the StopFailure has nothing to answer.
-  on('classic.StopFailure', () => ({}))
   return { seen, logs, files }
 }
 
 for (const [role, who] of [['dev', 'developer'], ['tech-lead', 'tech lead'], ['qa', 'QA agent']] as const) {
-  test(`a ${who} stopped on the usage limit is woken once the limit has reset: never before, never twice`, async ($, on) => {
+  test(`a ${who} whose turn ended on the usage limit, with no StopFailure, is woken once the limit has reset: never before, never twice`, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const { seen, logs } = limited(on, role, usage(IN_A_MINUTE))
 
@@ -1120,29 +1120,45 @@ test('a session stopped on the usage limit again after its wake is woken again a
   await clock.advance(60000)
   expect(seen.length).toBe(1)
   // The dispatcher reads the plan usage again: the window's next reset, five minutes after NOW.
-  files.set('_home_u_.claude.json', usage('2027-01-15T09:05:00.000000+01:00')['_home_u_.claude.json'] ?? '')
+  files.set('_home_u_.claude.json', usage(IN_FIVE_MINUTES)['_home_u_.claude.json'] ?? '')
   await clock.advance(120000)
   expect(seen.length).toBe(1)
   await clock.advance(60000)
   expect(seen).toEqual([LIMIT_WAKE, LIMIT_WAKE])
 })
 
-test('no wake for a turn that ended on another API error', async ($, on) => {
-  const clock = mock.clock(on, { now: NOW })
-  const { seen } = limited(on, 'dev', usage(IN_A_MINUTE))
+// Two sessions of one account stop on the 5-hour limit a few minutes apart. The dispatcher reads the plan usage
+// every 5 minutes: the read before the stops still shows the window running out, the next one at its limit.
+// Each session runs its own module, so each is a test of its own, on the same times.
+for (const [who, after] of [['first', 0], ['second', 150000]] as const) {
+  test(`the ${who} of two sessions stopped on the 5-hour limit minutes apart is woken once after the reset`, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { seen, files } = limited(on, 'dev', plan([
+      { window: '5h', outcome: 'runs_out', used: 99, resets_at: IN_FIVE_MINUTES },
+      { window: '7d', outcome: 'runs_out', used: 98, resets_at: NEXT_WEEK },
+    ]))
 
-  await $.session.start(START)
-  await failingTurn($, 'server_error')
-  await clock.advance(120000)
-  expect(seen).toEqual([])
-})
+    await $.session.start(START)
+    await clock.advance(after)
+    await failingTurn($)
+    await clock.advance(180000 - after)
+    files.set('_home_u_.claude.json', usage(IN_FIVE_MINUTES)['_home_u_.claude.json'] ?? '')
+    await clock.advance(118000)
+    expect(seen).toEqual([])
+    await clock.advance(4000)
+    expect(seen).toEqual([LIMIT_WAKE])
+    await wokenTurn($)
+    await clock.advance(120000)
+    expect(seen.length).toBe(1)
+  })
+}
 
 test("no wake for a subagent's turn that ended on the usage limit", async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', usage(IN_A_MINUTE))
 
   await $.session.start(START)
-  await failingTurn($, 'rate_limit', 'a1')
+  await failingTurn($, 'a1')
   await clock.advance(120000)
   expect(seen).toEqual([])
 })
@@ -1157,24 +1173,24 @@ test('no wake from a plan usage read before the window started', async ($, on) =
   expect(seen).toEqual([])
 })
 
-test('with no window at its limit yet, a session stopped on the usage limit is woken at the reset of the most used one', async ($, on) => {
+test("with no window at its limit, a session stopped on the usage limit is woken at the 5-hour window's reset, not the weekly one's", async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', plan([
-    { window: '5h', outcome: 'runs_out', used: 60, resets_at: IN_A_MINUTE },
-    { window: '7d', outcome: 'runs_out', used: 97, resets_at: IN_THREE_MINUTES },
+    { window: '5h', outcome: 'runs_out', used: 95, resets_at: IN_A_MINUTE },
+    { window: '7d', outcome: 'runs_out', used: 97, resets_at: NEXT_WEEK },
   ]))
 
   await $.session.start(START)
   await failingTurn($)
-  await clock.advance(120000)
+  await clock.advance(58000)
   expect(seen).toEqual([])
-  await clock.advance(70000)
+  await clock.advance(4000)
   expect(seen).toEqual([LIMIT_WAKE])
   await clock.advance(60000)
   expect(seen.length).toBe(1)
 })
 
-test('with no window at its limit, no wake when the most used one reset before the stop', async ($, on) => {
+test('with no window at its limit, no wake when the 5-hour window reset before the stop, even if the weekly one resets soon', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', plan([
     { window: '5h', outcome: 'runs_out', used: 97, resets_at: A_MINUTE_AGO },
@@ -1244,14 +1260,13 @@ test('a done session stays done when a turn of its fails, the user writes to it 
   prompts(on)
   engine(on)
   turns(on)
-  on('classic.StopFailure', () => ({}))
   const state = () => {
     const status = JSON.parse(files.get('status') ?? '{}') as typeof DONE
     return `${status.state} · ${status.detail} · ${status.since}`
   }
 
   await $.session.start(START)
-  await failingTurn($, 'server_error')
+  await failingTurn($)
   expect(state()).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
   type Submit = Parameters<typeof $.prompt.submit>[0]
   await $.prompt.submit({ text: 'ancora una cosa', origin: { kind: 'composer' } } as Submit)
