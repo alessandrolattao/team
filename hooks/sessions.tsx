@@ -1422,7 +1422,7 @@ async function carriedNow($: EngineInterface, notes: Carried[]): Promise<void> {
   if (status.repo) {
     await noteSeen($, status.repo, [...links])
   }
-  await answered($, folder, 'tech-lead', notes.map(note => note.from), now)
+  await answered($, folder, 'tech-lead', notes, now)
 }
 
 // A wake read every line of `wake`: the notes of the lines it read itself are dropped, as are those a request
@@ -1529,7 +1529,7 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
   }
   if (kept.length > 0) {
     parts.push(`for you on GitHub: ${kept.map(line => line.text).join('; ')}`)
-    await answered($, folder, role, kept.map(line => line.from), now)
+    await answered($, folder, role, kept, now)
   }
   if (role === 'tech-lead' && status.repo) {
     const inbox = await inboxOf($, status.repo)
@@ -1557,20 +1557,26 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
 // answered by them, with nothing to put back, so markTurn does not restore the wait when the turn it wakes
 // ends. A tech lead that asked the user in its own chat waits on the user, who may answer on GitHub too: as a
 // prompt the user types, the user's comment ends that wait. A comment from anyone else leaves the wait: worked
-// for the turn, back to waiting after it. In a turn (a note a request carried, carriedNow), the wait is the one
-// markTurn would put back when the turn ends. Each `from` is a wake line's as dispatch.sh writes it, "<author>
-// on #<issue>". A done session waits on nobody, whatever comment.sh recorded after done.sh: it stays done.
-async function answered($: EngineInterface, folder: string, role: string, froms: string[], now: number): Promise<void> {
+// for the turn, back to waiting after it. So does one of the tech lead's written before the question (the wait's
+// `since`), which is always delivered, late too. In a turn (a note a request carried, carriedNow), the wait is
+// the one markTurn would put back when the turn ends. Each `from` is a wake line's as dispatch.sh writes it,
+// "<author> on #<issue>". A done session waits on nobody, whatever comment.sh recorded after done.sh: it stays
+// done.
+async function answered($: EngineInterface, folder: string, role: string, lines: { from: string; time?: number }[], now: number): Promise<void> {
   const status = await readStatus($, folder)
-  const wait = status.state === 'working' && status.resume_to !== undefined ? status.resume_to.state : status.state
-  const isTechLeadAsking = wait === 'you' && role === 'tech-lead'
+  const wait = status.state === 'working' && status.resume_to !== undefined ? status.resume_to : status
+  const isTechLeadAsking = wait.state === 'you' && role === 'tech-lead'
   const isInChat = isTechLeadAsking && (status.asked_on ?? null) === null
-  const isWaiting = wait === 'others' || (isTechLeadAsking && !isInChat)
+  const isWaiting = wait.state === 'others' || (isTechLeadAsking && !isInChat)
   const waitsOn = isInChat ? USER : isWaiting ? status.waits_on : undefined
   if (waitsOn === undefined) {
     return
   }
-  const author = froms.map(from => commentOf(from)?.author).find(from => from === waitsOn)
+  const since = wait.since ?? 0
+  const author = lines
+    .filter(line => commentOf(line.from)?.author !== 'tech lead' || (line.time ?? 0) > since)
+    .map(line => commentOf(line.from)?.author)
+    .find(from => from === waitsOn)
   if (author === undefined) {
     return
   }

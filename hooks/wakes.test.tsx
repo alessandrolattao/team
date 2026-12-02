@@ -198,6 +198,49 @@ test('a developer waiting on the tech lead, woken by the tech lead, is answered 
   expect(`${status.state} · ${status.detail}`).toBe('working · answered by tech lead')
 })
 
+test('a tech lead comment older than the question a developer waits on, delivered late, leaves the wait; a newer one ends it', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  // The question was asked a minute ago; the first comment was written a minute before it.
+  const asked = NOW / 1000 - 60
+  const wait = { role: 'dev', issue: 42, state: 'others', detail: 'waits for tech lead: which table?', since: asked, waits_on: 'tech lead' }
+  const older = `${asked - 60}\ttech lead on #42\tUsa la tabella users\thttps://x/42#c101\n`
+  const files = folder(on, { role: 'dev', status: JSON.stringify(wait), wake: older })
+  const seen = prompts(on)
+  const logs: string[] = []
+  engine(on, logs)
+  turns(on)
+
+  await $.session.start(START)
+  await clock.advance(6000)
+  // Delivered all the same: a tech lead line is never dropped for a developer.
+  expect(seen).toEqual(['for you on GitHub: tech lead on #42: Usa la tabella users (https://x/42#c101)'])
+  let status = statusOf(files)
+  expect(`${status.state} · ${status.waits_on}`).toBe('others · tech lead')
+
+  // The turn it wakes, then back to the wait.
+  await wokenTurn($)
+  status = statusOf(files)
+  expect(`${status.state} · ${status.detail} · ${status.waits_on}`).toBe('others · waits for tech lead: which table? · tech lead')
+
+  // While a turn runs, the wait is in resume_to, with its own since.
+  files.set('status', JSON.stringify({ ...wait, state: 'working', detail: 'at work', resume_to: { state: 'others', detail: wait.detail, since: asked } }))
+  files.set('wake', `${older}${older.replace('c101', 'c102')}`)
+  await clock.advance(6000)
+  expect(seen.length).toBe(2)
+  expect(statusOf(files).waits_on).toBe('tech lead')
+
+  // Written after the question: it ends the wait.
+  files.set('status', JSON.stringify(wait))
+  files.set('wake', `${older}${older.replace('c101', 'c102')}${asked + 30}\ttech lead on #42\tSì, quella\thttps://x/42#c103\n`)
+  await clock.advance(6000)
+  expect(logs).toEqual([])
+  expect(seen.length).toBe(3)
+  status = statusOf(files)
+  expect(`${status.state} · ${status.detail} · ${status.waits_on}`).toBe('working · answered by tech lead · undefined')
+})
+
 test('a developer waiting on the tech lead, woken by someone else, is back to waiting after the turn', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
