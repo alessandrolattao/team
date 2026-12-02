@@ -31,8 +31,9 @@
 #                state does not change, as with --fyi: the answer comes on a repository this one's dispatcher
 #                does not read.
 # The session's `commented` records it (session-dir.sh commented_on): a wake for a comment written to it
-# before on that thread is not delivered; in a tech lead, only one by the user, or one by the one it writes to
-# that had reached it already (delivered in a wake or listed by mentions.sh).
+# before on that thread is not delivered, unless the tech lead wrote it, always delivered to the other sessions;
+# in a tech lead, only one by the user, or one by the one it writes to that had reached it already (delivered in
+# a wake or listed by mentions.sh).
 # Prints the comment's link; to another repository's tech lead, then what tell.sh prints. To a developer (dev,
 # "dev #<n>") of an issue with no live developer session here (alive and not done), then one more line: NOT READ
 # HERE when another machine took the issue (claim.sh who), whose dispatcher delivers it to its developer there;
@@ -164,8 +165,9 @@ marker=""
 link=$(printf '**%s → %s**%s\n\n%s\n' "$from" "$address" "$marker" "$body" |
 	rest_body "repos/$repo_full/issues/$target/comments" --jq .html_url)
 echo "$link"
-# Written on the thread, to them: a wake for what was written to the session there before it is not delivered
-# (in a tech lead, for what the user wrote, or what they wrote that had reached it already).
+# Written on the thread, to them: a wake for what was written to the session there before it is not delivered,
+# unless the tech lead wrote it (in a tech lead, for what the user wrote, or what they wrote that had reached it
+# already).
 commented_on "$me" "$issue" "$address"
 
 first=$(printf '%s\n' "$body" | sed '/^[[:space:]]*$/d' | head -1)

@@ -23,7 +23,8 @@ import type { Board, BoardRow, Dev, DevRuns, DevWork } from '../types'
 //     wakes it. A reload that fails restarts the session instead (scripts/update.sh restart). A session that
 //     holds the main checkout reloads once it has given it back; a done session neither reloads nor restarts.
 //   - between turns it wakes the session, with a prompt of its own, for what was written to it: a GitHub
-//     comment (the dispatcher appends it to `wake`) it has not answered yet on GitHub and GitHub still has,
+//     comment (the dispatcher appends it to `wake`) it has not answered yet on GitHub (the tech lead's always
+//     reach the other sessions, answered or not) and GitHub still has,
 //     the main checkout freed for it, and in a tech lead the messages other repositories left in its inbox
 //     (tell.sh). A session outside the team runs nothing. In a tech lead it records each comment it delivered
 //     in the repository's `seen`, as scripts/mentions.sh does for each one it lists: a write to the asker

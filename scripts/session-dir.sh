@@ -59,7 +59,8 @@ state_set() {
 
 # commented_on <session-id> <issue> [to]: the session wrote on that issue's thread (an issue and the pull
 # requests that close it), to that address (empty for a note): one line of `commented`, <time> <issue> <to>.
-# A wake for a comment it answered since is dropped (hooks/sessions.tsx). Nothing outside a team session.
+# A wake for a comment it answered since is dropped, unless the tech lead wrote it to another session
+# (hooks/sessions.tsx isAnswered). Nothing outside a team session.
 commented_on() {
 	[ -n "$1" ] && [ -d "$sessions_dir/$1" ] || return 0
 	printf '%s\t%s\t%s\n' "$(date +%s)" "$2" "${3:-}" >>"$sessions_dir/$1/commented"
