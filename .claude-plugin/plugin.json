@@ -1,7 +1,7 @@
 {
   "name": "team",
   "displayName": "Team",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "A development team of Claude Code sessions for one repository, on one machine or several: a tech lead who designs with you and prepares the issues, developers who build, test and push them, QA for the delicate ones. The issues on GitHub are where they talk; colors and a board show who does what.",
   "author": {
     "name": "Alessandro Lattao",
