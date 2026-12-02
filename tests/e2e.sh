@@ -74,6 +74,11 @@ case "$*" in
 	*) echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1 ;;
 	esac ;;
 "repo view --json defaultBranchRef --jq .defaultBranchRef.name") echo main ;;
+# Whether the repository has issues: yes, or not with issues-disabled.
+"repo view --json hasIssuesEnabled --jq .hasIssuesEnabled") if [ -f "$G/issues-disabled" ]; then echo false; else echo true; fi ;;
+"repo view --json nameWithOwner,hasIssuesEnabled --jq "*)
+	if [ -f "$G/issues-disabled" ]; then i=false; else i=true; fi
+	J='{"nameWithOwner":"test/repo","hasIssuesEnabled":'$i'}' answer "$@" ;;
 # The user's permission on the repository: ADMIN, or the one in permission.
 "repo view --json viewerPermission --jq .viewerPermission") cat "$G/permission" 2>/dev/null || echo ADMIN ;;
 "repo view --json url --jq .url") echo https://github.com/test/repo ;;
@@ -1444,6 +1449,18 @@ jq -n --argjson q "$question" --rawfile b "$reply" \
 	'[$q, {user: {login: "tester"}, created_at: "2026-11-24T11:00:00Z", issue_url: "https://x/42", html_url: "https://x/42#51", body: $b}]' >"$G/mentions.json"
 out=$(CLAUDE_CODE_SESSION_ID=$TL1 sh "$SC/mentions.sh" 2>&1)
 ok "answered with comment.sh <n> \"tech lead of <owner/name>\", it is not" "$out" "nothing waits for tech lead"
+
+echo "== a repository with issues disabled: mentions.sh and queue.sh say so, not all clear"
+touch "$G/issues-disabled"
+for cmd in mentions.sh queue.sh; do
+	out=$(CLAUDE_CODE_SESSION_ID=$TL1 sh "$SC/$cmd" 2>&1); code=$?
+	ok "$cmd says issues are disabled and fails" "$code $(printf '%s\n' "$out" | grep -c 'test/repo.*issues disabled')" "1 1"
+done
+out=$(CLAUDE_CODE_SESSION_ID=$TL1 sh "$SC/mentions.sh" 2>/dev/null || true)
+ok "and prints no all clear" "$out" ""
+rm -f "$G/issues-disabled"
+out=$(sh "$SC/queue.sh" 2>&1); code=$?
+ok "with issues, queue.sh lists as before" "$code" "0"
 
 echo "== claim.sh: one machine per issue"
 cd "$ROOT" || exit 1

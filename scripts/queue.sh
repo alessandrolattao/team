@@ -5,10 +5,16 @@
 # status is the category of the issue's own status (backlog, planned, started, completed, ...; null when unset).
 # workable is true when it is ready, not started (its status is not started or completed: a machine takes
 # it by setting In progress), no open issue blocks it and it does not carry the question label.
+# On a repository with issues disabled it says so and exits 1.
 # Order: Priority Urgent, High, Medium, Low, then none (Priority only orders, it does not make an issue ready); oldest first.
 set -eu
 
-repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+repo=$(gh repo view --json nameWithOwner,hasIssuesEnabled --jq 'if .hasIssuesEnabled then .nameWithOwner else "disabled " + .nameWithOwner end')
+case "$repo" in "disabled "*)
+	echo "${repo#disabled } has issues disabled: the team cannot work there" >&2
+	exit 1
+	;;
+esac
 owner=${repo%/*}
 name=${repo#*/}
 me=$(gh api user --jq .login)

@@ -13,6 +13,7 @@
 # line of `seen`, written before anything was recorded, is answered by any later write to its asker on its
 # thread.
 #   mentions.sh [days]    (default 7; from a tech lead session)
+# On a repository with issues disabled it says so and exits 1.
 set -eu
 
 days=${1:-7}
@@ -20,6 +21,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
 me=${CLAUDE_CODE_SESSION_ID:?run it from the tech lead session}
+# With issues disabled the list is empty: an all clear where the team cannot work at all.
+[ "$(gh repo view --json hasIssuesEnabled --jq .hasIssuesEnabled)" != false ] || {
+	echo "$repo_full has issues disabled: the team cannot work there" >&2
+	exit 1
+}
 mine=$(address_of "$me")
 login=$(gh api user --jq .login)
 since=$(date -u -d "-$days days" +%Y-%m-%dT%H:%M:%SZ)
