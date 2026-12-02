@@ -1,12 +1,8 @@
 #!/bin/sh
 # The developer pushes its issue's work to the default branch, from its worktree, once everything holds for
-# its current head (the worktree's HEAD):
-#   - the code review passed, when the issue carries the label review (review.sh): without it, the work goes
-#     with no code review;
-#   - the QA passed, when the issue carries the label qa (qa.sh);
-#   - neither was recorded before the issue's latest `## Technical decisions` comment (read only for an issue
-#     with one of the two labels).
-# The review and QA records are keyed by the issue, with the pushed head of its branch they are about.
+# its current head (the worktree's HEAD): the code review and the QA its labels ask for passed it, neither recorded
+# before the issue's latest `## Technical decisions` (check_passes, passes.sh). An issue with the label pr is
+# refused: it reaches the default branch through its pull request (merge.sh).
 # Then it fetches the default branch and rebases the issue's branch on it:
 #   - a rebase with no conflict keeps the passes: they go with the rebased head, and it is pushed to the default
 #     branch (HEAD:<default branch>), a fast-forward that goes through the repository's pre-push hook;
@@ -46,6 +42,8 @@ done
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
+# shellcheck source=scripts/passes.sh
+. "$here/passes.sh"
 me=${CLAUDE_CODE_SESSION_ID:-}
 refuse() {
 	echo "NOT PUSHED: $1" >&2
@@ -64,49 +62,12 @@ esac
 	refuse "$branch has uncommitted changes: commit them, or drop them, first"
 head=$(git rev-parse HEAD)
 
-review_needed=$(sh "$here/review.sh" needed "$issue" 2>/dev/null || true)
-case "$review_needed" in
-yes)
-	[ "$(cut -f1 "$repo_dir/review/$issue" 2>/dev/null || true)" = "$head" ] ||
-		refuse "issue #$issue carries the label review and the code review has not passed the current head: push it, then review.sh request $issue"
-	;;
-no) ;;
+case "$(sh "$here/mode.sh" of "$issue" 2>/dev/null || true)" in
+trunk) ;;
+pr) refuse "issue #$issue carries the label pr: it reaches $base through its pull request (merge.sh <pr>)" ;;
 *) refuse "could not read the labels of #$issue: try again" ;;
 esac
-needed=$(sh "$here/qa.sh" needed "$issue" 2>/dev/null || true)
-case "$needed" in
-yes | no) ;;
-*) refuse "could not read the labels of #$issue: try again" ;;
-esac
-# A review or a QA pass recorded before the issue's latest `## Technical decisions` checked older decisions. The
-# times are UTC in GitHub's own format, so they compare as text; a record of an older version, with no time,
-# is older than any decision. An issue with neither a code review nor a QA has nothing to check against them:
-# its comments are not read.
-decided=""
-if [ "$review_needed" = yes ] || [ "$needed" = yes ]; then
-	decided=$(gh issue view "$issue" --json comments \
-		--jq '[.comments[] | select(.body | startswith("## Technical decisions")) | .createdAt] | max // empty' 2>/dev/null) ||
-		refuse "could not read the comments of #$issue: try again"
-fi
-# before_decisions <recorded time>: succeeds when the latest decisions are newer than it.
-before_decisions() {
-	[ -n "$decided" ] || return 1
-	case "$1" in
-	[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
-	*) return 0 ;;
-	esac
-	jq -n -e --arg at "$1" --arg decided "$decided" '$decided > $at' >/dev/null
-}
-if [ "$review_needed" = yes ] && before_decisions "$(cut -f2 "$repo_dir/review/$issue")"; then
-	refuse "the decisions changed after the code review: review.sh request $issue"
-fi
-if [ "$needed" = yes ]; then
-	[ "$(cut -f1,2 "$repo_dir/qa/$issue" 2>/dev/null || true)" = "pass	$head" ] ||
-		refuse "issue #$issue carries the label qa and the QA has not passed this head: qa.sh request $issue"
-	if before_decisions "$(cut -f3 "$repo_dir/qa/$issue")"; then
-		refuse "the decisions changed after the QA: qa.sh request $issue"
-	fi
-fi
+check_passes "$issue" "$head"
 
 # carry <old> <new>: a rebase with no conflict keeps the passes: the code review's and the QA's of <old>, the
 # head before it, go with <new>, the rebased one, with their time and summary.
@@ -151,17 +112,10 @@ while :; do
 done
 at=$(date +%s)
 if [ -n "$me" ]; then
-	status_set "$me" --arg p "$pushed" --argjson at "$at" '.pushed = $p | .pushed_at = $at'
+	status_set "$me" --arg p "$pushed" --argjson at "$at" '.pushed = $p | .pushed_at = $at | del(.merged)'
 	state_set "$me" working "pushed $(short "$pushed") to $base, waits for its run"
 fi
 echo "pushed $(short "$pushed") to $base"
 [ -z "$tag" ] || echo "tagged $(short "$pushed") $tag on $remote"
-# The issue's branch, done with: its code review and QA read it on the remote.
-if [ -n "$(git ls-remote "$remote" "refs/heads/$branch" 2>/dev/null)" ]; then
-	if git push -q "$remote" --delete "$branch"; then
-		echo "deleted $branch on $remote"
-	else
-		echo "could not delete $branch on $remote: delete it with git push $remote --delete $branch" >&2
-	fi
-fi
+delete_branch "$remote" "$branch"
 echo "next: sh \"$here/main-ci.sh\" $pushed --wait, in the background"

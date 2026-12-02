@@ -230,8 +230,9 @@ for f in "$sessions_dir"/*/status; do
 	dead=false
 	alive "$id" || running "$id" || dead=true
 	# A dead developer, reviewer or QA agent whose issue is closed is done, even when it died before done.sh, and goes
-	# at once: no turn of its own is left to end. A live one is left alone: a developer closes its issue itself,
-	# once the run of its push ended, then ends with done.sh. An issue whose state cannot be read is not closed.
+	# at once: no turn of its own is left to end. A live one is left alone: a developer closes its issue itself, or
+	# its pull request's merge does, then follows the run and ends with done.sh. An issue whose state cannot be read
+	# is not closed.
 	closed=false
 	if [ "$state" != done ] && [ "$dead" = true ]; then
 		case "$(jq -r '.role // ""' "$f")" in

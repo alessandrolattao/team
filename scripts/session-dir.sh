@@ -5,8 +5,9 @@
 #                                scripts read and write)
 #   $team_state/repos/<key>/     one folder per repository: the checkout lock, the dispatcher's lock and
 #                                cursor, QA and review records, the board, `seen` (what reached its tech
-#                                leads: hooks/sessions.tsx, mentions.sh), and `base` and `remote` (the default
-#                                branch and the git remote of the repository, repo.sh)
+#                                leads: hooks/sessions.tsx, mentions.sh), `base` and `remote` (the default
+#                                branch and the git remote of the repository, repo.sh), and `mode` (how its
+#                                issues reach the default branch, mode.sh)
 #   $team_data/                  what is kept: the tech leads' notes, spike reports, other repositories' messages
 # The status of a session is one JSON object, written by the scripts and the hooks, never by the model:
 #   {"role", "repo", "name", "issue", "title", "topic", "place", "state", "detail", "since", "branch",

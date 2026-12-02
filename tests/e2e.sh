@@ -101,7 +101,7 @@ case "$*" in
 	grep -vxF "$l" "$G/labels-added" >"$G/labels-added.t"; mv "$G/labels-added.t" "$G/labels-added"; echo '[]' ;;
 # A new issue: its title and body in issues/<n>, its labels and assignees in issues/<n>.meta.
 "api repos/"*"/issues "*)
-	n=$(next_id) r=$(echo "$2" | cut -d/ -f2,3); mkdir -p "$G/issues"
+	n=$((1000 + $(next_id))) r=$(echo "$2" | cut -d/ -f2,3); mkdir -p "$G/issues"
 	F=title field "$@" >"$G/issues/$n.title"; cat "$(F=body field "$@" | sed 's/^@//')" >"$G/issues/$n.body"
 	echo "repo=$r labels=$(F='labels[]' field "$@") assignees=$(F='assignees[]' field "$@")" >"$G/issues/$n.meta"
 	J=$(jq -n --arg u "https://github.com/$r/issues/$n" '{html_url: $u}') answer "$@" ;;
@@ -127,8 +127,63 @@ case "$*" in
 "issue view "*" --json labels --jq "*'"review"'*)
 	[ ! -f "$G/labels-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	cat "$G/review-$3" 2>/dev/null || echo no ;;
-"issue view 42 --json labels --jq "*) cat "$G/qa-42" 2>/dev/null || echo no ;;
-"issue view 42 --json comments --jq "*) [ ! -f "$G/comments-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; cat "$G/decided-42" 2>/dev/null || true ;;
+# Whether an issue carries the label pr: pr-<n> says pr, trunk otherwise.
+"issue view "*" --json labels --jq "*'"pr"'*)
+	[ ! -f "$G/labels-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+	cat "$G/pr-$3" 2>/dev/null || echo trunk ;;
+"issue view 42 --json labels --jq "* | "issue view 91 --json labels --jq "*) cat "$G/qa-$3" 2>/dev/null || echo no ;;
+"issue view 42 --json comments --jq "* | "issue view 91 --json comments --jq "*) [ ! -f "$G/comments-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; cat "$G/decided-$3" 2>/dev/null || true ;;
+# Pull request 92 of issue 91, whose branch 91-flow is: open with the branch's head as origin has it (no longer once
+# merged: closed-92), its checks in checks-92 (checks-broken, they cannot be read; with none reported, checks-none),
+# conflicting-92 and the branch it merges into, main or the one in base-92 (base-broken, it cannot be read).
+"pr view 92 --json headRefOid,headRefName,baseRefName,state,mergeable,closingIssuesReferences")
+	m=MERGEABLE s=OPEN
+	[ ! -f "$G/conflicting-92" ] || m=CONFLICTING
+	[ ! -f "$G/closed-92" ] || s=MERGED
+	h=$(git -C "$TT/test/repo.git" rev-parse -q --verify refs/heads/91-flow || cat "$G/head-92")
+	echo "$h" >"$G/head-92"
+	jq -n --arg h "$h" --arg m "$m" --arg s "$s" --arg b "$(cat "$G/base-92" 2>/dev/null || echo main)" --argjson i "$(cat "$G/closes-92" 2>/dev/null || echo '[{"number":91}]')" \
+		'{headRefOid: $h, headRefName: "91-flow", baseRefName: $b, state: $s, mergeable: $m, closingIssuesReferences: $i}' ;;
+"pr checks 92 --json state,name")
+	[ ! -f "$G/checks-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+	[ ! -f "$G/checks-none" ] || { echo "no checks reported on the '91-flow' branch" >&2; exit 1; }
+	cat "$G/checks-92" 2>/dev/null || echo '[{"name":"build","state":"SUCCESS"}]' ;;
+# GitHub merges the head it is told, when it is the pull request's, the way asked: a merge commit, one commit squashed
+# or the commits rebased on main, by its own clone; the merge commit in merged-92, the way in way-92. With merge-fails
+# it fails to answer, nothing merged; with merge-unmarked the merge lands, gh fails and GitHub has not marked it; with
+# merge-queued it is only queued.
+"pr merge 92 --"*" --match-head-commit "*)
+	[ ! -f "$G/merge-fails" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+	[ "$6" = "$(git -C "$TT/test/repo.git" rev-parse refs/heads/91-flow)" ] || { echo "head moved" >&2; exit 1; }
+	[ ! -f "$G/merge-queued" ] || exit 0
+	b=$(cat "$G/base-92" 2>/dev/null || echo main)
+	l() { git -C "$TT/landed" -c user.email=t@t -c user.name=t "$@"; }
+	l fetch -q origin; l checkout -q "$b"; l merge -q --ff-only "origin/$b"
+	case "$4" in
+	--merge) l merge -q --no-ff -m "Merge pull request #92" "$6" ;;
+	--squash) l merge -q --squash "$6" >/dev/null; l commit -q -m "squashed #92" ;;
+	--rebase) l cherry-pick "origin/$b..$6" >/dev/null ;;
+	esac || exit 1
+	l push -q origin "$b"; l rev-parse HEAD >"$G/merged-92"; l checkout -q main
+	echo "${4#--}" >"$G/way-92"
+	touch "$G/closed-92"
+	[ ! -f "$G/merge-unmarked" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;;
+# The merge commit, and when the merge landed (the time in merged-at-92, else now); none while GitHub has not marked it.
+"pr view 92 --json mergeCommit --jq .mergeCommit.oid // empty")
+	[ ! -f "$G/merge-unread" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+	[ -f "$G/merge-unmarked" ] || cat "$G/merged-92" 2>/dev/null || true ;;
+"pr view 92 --json mergedAt --jq "*)
+	if [ -f "$G/merge-unmarked" ]; then J='{"mergedAt":null}'; else J=$(jq -n --arg t "$(cat "$G/merged-at-92" 2>/dev/null || jq -nr 'now | floor | todate')" '{mergedAt: $t}'); fi
+	answer "$@" ;;
+"pr view 92 --json headRefOid --jq .headRefOid") cat "$G/head-92" ;;
+"pr view 92 --json baseRefName --jq .baseRefName // empty")
+	[ ! -f "$G/base-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+	cat "$G/base-92" 2>/dev/null || echo main ;;
+# The open issues with the label pr: how many, as pr-issues says (none), unreadable with labels-broken.
+"issue list --label pr --state open --limit 1 --json number --jq length")
+	[ ! -f "$G/labels-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+	cat "$G/pr-issues" 2>/dev/null || echo 0 ;;
+"api repos/test/repo --jq "*) cat "$G/merge-methods" 2>/dev/null || echo "merge rebase squash" ;;
 "issue view "*" --json state,labels --jq "*) cat "$G/issue-open" 2>/dev/null || echo false ;;
 "issue view "*" --json state --jq .state")
 	[ ! -f "$G/state-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
@@ -956,6 +1011,10 @@ echo yes >"$G/qa-42"
 echo "== push.sh: rebased on the default branch and pushed to it"
 rm -f "$G/hook-refuses"
 : >"$G/hook-runs"
+echo pr >"$G/pr-42"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
+ok "an issue with the label pr: refused, it goes through its pull request" "$code | $out | $(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ')" "1 | NOT PUSHED: issue #42 carries the label pr: it reaches main through its pull request (merge.sh <pr>) | not-pushed 0"
+rm -f "$G/pr-42"
 echo "uncommitted" >>work.txt
 out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
 ok "uncommitted changes: refused, before anything" "$code | $out | $(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ')" "1 | NOT PUSHED: 42-feature has uncommitted changes: commit them, or drop them, first | not-pushed 0"
@@ -1065,6 +1124,170 @@ ok "the tag on the rebased commit pushed, on top of both commits that reached ma
 ok "two pushes through the pre-push hook, the second of the head tagged" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
 rm -f "$T/test/repo.git/hooks/update"
 
+echo "== mode.sh: how the repository's issues reach its default branch, /team:mode"
+options="trunk: Trunk-based with short-lived branches: the issue's branch is rebased and pushed straight to main, no pull request
+pr: GitHub Flow: the issue's branch reaches main through a pull request, merged once its checks pass"
+out=$(sh "$SC/mode.sh" 2>&1); code=$?
+ok "none recorded: it says so, with the two options" "$code | $out" "0 | test/repo: not chosen
+$options"
+ok "the skill's empty argument too" "$(sh "$SC/mode.sh" "" 2>&1 | head -1)" "test/repo: not chosen"
+out=$(sh "$SC/mode.sh" pr 2>&1); code=$?
+ok "pr: recorded in the repository's state" "$code | $out | $(cat "$R/mode")" "0 | test/repo: GitHub Flow (pr) | pr"
+ok "and shown, with the two options" "$(sh "$SC/mode.sh" 2>&1)" "test/repo: GitHub Flow (pr)
+$options"
+out=$(sh "$SC/mode.sh" trunk 2>&1); code=$?
+ok "trunk: recorded in its place" "$code | $out | $(cat "$R/mode")" "0 | test/repo: Trunk-based with short-lived branches (trunk) | trunk"
+ok "from a worktree, the same repository" "$(cd "$ROOT/.claude/worktrees/43-other" && sh "$SC/mode.sh" | head -1)" "test/repo: Trunk-based with short-lived branches (trunk)"
+out=$(sh "$SC/mode.sh" gitflow 2>&1); code=$?
+ok "anything else: the usage, the mode as it was" "$code | $out | $(cat "$R/mode")" "2 | usage: mode.sh [trunk|pr] | mode.sh of <issue> | trunk"
+echo pr >"$G/pr-91"
+ok "of <issue>: pr with the label pr, trunk without it, whatever the repository's mode" "$(sh "$SC/mode.sh" of 91) $(sh "$SC/mode.sh" of 42)" "pr trunk"
+rm -f "$R/mode"
+
+echo "== merge.sh: the pull request of an issue with the label pr"
+# Issue 91 carries the label pr: its developer's branch and worktree, its pull request 92.
+git -C "$ROOT" worktree add -q -b 91-flow "$WT/91-flow" origin/main
+cd "$WT/91-flow" || exit 1
+FLW=22222222-0000-0000-0000-000000000091
+sh "$SC/role.sh" "$FLW" dev 91 91-flow >/dev/null
+date +%s >"$S/$FLW/alive"
+# flow_work <text>: a commit of the developer's, its branch pushed and its pull request open on it.
+flow_work() {
+	echo "$1" >>flow.txt
+	git add flow.txt
+	git commit -q -m "flow $1"
+	git push -q --force origin 91-flow
+	rm -f "$G/closed-92" "$G/merged-92" "$G/way-92"
+	head91=$(git rev-parse HEAD)
+}
+merge92() { CLAUDE_CODE_SESSION_ID=$FLW sh "$SC/merge.sh" 92 "$@" 2>&1; }
+way() { cat "$G/way-92" 2>/dev/null || echo not-merged; }
+branch91() { git ls-remote origin refs/heads/91-flow | wc -l | tr -d ' '; }
+flow_work one
+rm -f "$G/pr-91"
+out=$(merge92); code=$?
+ok "an issue without the label pr: refused, it is pushed" "$code | $out | $(way)" "1 | NOT MERGED: issue #91 does not carry the label pr: push it to main with push.sh 91 | not-merged"
+echo pr >"$G/pr-91"
+touch "$G/labels-broken"
+out=$(merge92); code=$?
+ok "labels that cannot be read: refused" "$code | $out | $(way)" "1 | NOT MERGED: could not read the labels of #91: try again | not-merged"
+rm -f "$G/labels-broken"
+echo yes >"$G/review-91"
+out=$(merge92); code=$?
+ok "a review issue with no code review: refused" "$code | $out | $(way)" "1 | NOT MERGED: issue #91 carries the label review and the code review has not passed the current head: push it, then review.sh request 91 | not-merged"
+printf '%s\t%s\tok\n' "$head91" 2026-01-01T10:00:00Z >"$R/review/91"
+echo yes >"$G/qa-91"
+out=$(merge92); code=$?
+ok "a qa issue with no QA: refused" "$code | $out | $(way)" "1 | NOT MERGED: issue #91 carries the label qa and the QA has not passed this head: qa.sh request 91 | not-merged"
+printf 'pass\t%s\t2026-01-01T11:00:00Z\n' "$head91" >"$R/qa/91"
+echo 2026-01-01T10:30:00Z >"$G/decided-91"
+out=$(merge92); code=$?
+ok "decisions newer than the code review: refused" "$code | $out | $(way)" "1 | NOT MERGED: the decisions changed after the code review: review.sh request 91 | not-merged"
+printf '%s\t%s\tok\n' "$head91" 2026-01-01T12:00:00Z >"$R/review/91"
+echo 2026-01-01T11:30:00Z >"$G/decided-91"
+out=$(merge92); code=$?
+ok "and newer than the QA: refused the same way" "$code | $out | $(way)" "1 | NOT MERGED: the decisions changed after the QA: qa.sh request 91 | not-merged"
+echo 2026-01-01T09:00:00Z >"$G/decided-91"
+touch "$G/comments-broken"
+out=$(merge92); code=$?
+ok "decisions that cannot be read: refused" "$code | $out | $(way)" "1 | NOT MERGED: could not read the comments of #91: try again | not-merged"
+rm -f "$G/comments-broken"
+touch "$G/conflicting-92"
+out=$(merge92); code=$?
+ok "a conflict: refused, catching up the way the repository's instructions say" "$code $(printf '%s' "$out" | grep -c "^NOT MERGED: #92 conflicts with main: bring main into your branch the way the repository's instructions say (a merge when they say nothing") $(way)" "1 1 not-merged"
+rm -f "$G/conflicting-92"
+echo '[{"name":"build","state":"SUCCESS"},{"name":"test","state":"IN_PROGRESS"},{"name":"lint","state":"FAILURE"}]' >"$G/checks-92"
+out=$(merge92); code=$?
+ok "checks not green: refused, naming them" "$code | $out | $(way)" "1 | NOT MERGED: checks not green: test: IN_PROGRESS, lint: FAILURE | not-merged"
+rm -f "$G/checks-92"
+touch "$G/checks-broken"
+out=$(merge92); code=$?
+ok "checks that cannot be read: refused" "$code | $out | $(way)" "1 | NOT MERGED: could not read the checks of #92: HTTP 502: Bad Gateway | not-merged"
+rm -f "$G/checks-broken"
+out=$(merge92 --fast); code=$?
+ok "an unknown option: the usage" "$code | $out | $(way)" "2 | usage: merge.sh <pr> [--merge|--rebase|--squash] [--tag <name>] | not-merged"
+out=$(merge92); code=$?
+merged91=$(cat "$G/merged-92")
+ok "its code review, its QA and its checks passed: merged with a merge commit" "$code $(way) $(printf '%s\n' "$out" | grep -c '^merged #92 to main (merge)$') $(git -C "$T/landed" rev-parse "$merged91^2")" "0 merge 1 $head91"
+ok "its branch deleted on the remote" "$(branch91) $(printf '%s\n' "$out" | grep -c '^deleted 91-flow on origin$')" "0 1"
+ok "the session keeps the pull request merged, and waits for its run" "$(st "$FLW" merged) | $(st "$FLW" state) | $(st "$FLW" detail)" "92 | working | merged #92 to main, waits for its run"
+ok "with the next step, main-ci.sh on the pull request" "$(printf '%s\n' "$out" | grep -c '^next: sh ".*/main-ci.sh" 92 --wait, in the background$')" "1"
+out=$(merge92); code=$?
+ok "merged already: refused" "$code | $out" "1 | NOT MERGED: #92 is not open"
+# A fix, through a new pull request: issue 91 carries neither review nor qa from here on.
+rm -f "$G/review-91" "$G/qa-91" "$G/decided-91"
+git fetch -q origin main && git merge -q --ff-only origin/main
+flow_work two
+out=$(merge92 --squash); code=$?
+ok "neither review nor qa: merged with no pass, the method the repository asks for" "$code $(way)" "0 squash"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work three
+echo "rebase" >"$G/merge-methods"
+touch "$G/checks-none"
+out=$(merge92); code=$?
+ok "no method asked for: the only one the repository allows; no checks at all are green" "$code $(way)" "0 rebase"
+rm -f "$G/merge-methods" "$G/checks-none"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work four
+echo '[]' >"$G/closes-92"
+out=$(merge92); code=$?
+ok "a pull request that closes no issue: the session's issue" "$code $(way)" "0 merge"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work five
+out=$(sh "$SC/merge.sh" 92 2>&1); code=$?
+ok "and outside a session: refused" "$code | $out | $(way)" "1 | NOT MERGED: #92 closes no issue and this session has none: write Closes #<issue> in its description | not-merged"
+rm -f "$G/closes-92"
+
+echo "== merge.sh: gh pr merge fails"
+touch "$G/merge-fails"
+out=$(merge92); code=$?
+ok "nothing merged: it fails with gh's error, the branch where it was" "$code | $out | $(branch91)" "1 | HTTP 502: Bad Gateway | 1"
+rm -f "$G/merge-fails"
+touch "$G/merge-queued"
+out=$(merge92); code=$?
+ok "gh answers and the pull request is not merged: said, the branch where it was" "$code $(printf '%s' "$out" | grep -c '^NOT MERGED: gh pr merge answered, but GitHub has not merged #92') $(branch91)" "1 1 1"
+rm -f "$G/merge-queued"
+touch "$G/merge-queued" "$G/merge-unread"
+out=$(merge92 --tag v3.0.0); code=$?
+ok "nor when its merge commit cannot be read, with the steps left" "$code $(printf '%s' "$out" | grep -c "^NOT MERGED: gh pr merge answered, but the merge commit of #92 could not be read: look at it there, and once it is merged delete its branch, tag its merge commit v3.0.0, push the tag and go on with main-ci.sh 92 --wait$") $(branch91)" "1 1 1"
+rm -f "$G/merge-queued" "$G/merge-unread"
+touch "$G/merge-unmarked"
+out=$(merge92); code=$?
+ok "the merge landed and GitHub has not marked it: gone on with, as after a merge" "$code $(printf '%s\n' "$out" | grep -c "^merged #92 to main (merge): gh pr merge failed, but the merge landed$") $(branch91) $(st "$FLW" merged)" "0 1 0 92"
+unmarked=$(cat "$G/merged-92")
+rm -f "$G/merge-unmarked"
+
+echo "== merge.sh --tag: the merge commit is tagged right after the merge"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work six
+out=$(merge92 --tag v1.0.0); code=$?
+ok "a tag that exists already: refused before the merge" "$code | $out | $(way) $(branch91)" "1 | NOT MERGED: the tag v1.0.0 exists already | not-merged 1"
+out=$(merge92 --squash --tag v2.0.0); code=$?
+merged91=$(cat "$G/merged-92")
+ok "merged, the tag on the merge commit, pushed" "$code $(way) $(tag_on v2.0.0) $(printf '%s\n' "$out" | grep -c "^tagged ${merged91%"${merged91#???????}"} v2.0.0 on origin$")" "0 squash $merged91 $merged91 1"
+ok "an annotated tag, its message its name" "$(git cat-file -t v2.0.0) $(git tag -l --format='%(contents:subject)' v2.0.0)" "tag v2.0.0"
+ok "and its branch deleted" "$(branch91)" "0"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work seven
+touch "$G/hook-refuses"
+out=$(merge92 --tag v2.0.1); code=$?
+merged91=$(cat "$G/merged-92")
+ok "a tag the pre-push hook refuses: the merge stays, and how to push the tag" "$code $(way) $(tag_on v2.0.1) $(printf '%s\n' "$out" | grep -c "^#92 is merged, but its tag v2.0.1 is not pushed: git says why above; push it with git push origin refs/tags/v2.0.1$")" "1 merge none $merged91 1"
+ok "the session keeps the pull request merged all the same" "$(st "$FLW" merged)" "92"
+rm -f "$G/hook-refuses"
+git push -q origin --delete 91-flow 2>/dev/null
+
+echo "== done.sh: after merge.sh"
+CLAUDE_CODE_SESSION_ID=$FLW sh "$SC/done.sh" "merged" >/dev/null
+last=$(ls -t "$G/comments" | head -1)
+ok "a developer whose pull request merged tells the tech lead, expecting no answer" "$(head -1 "$G/comments/$last") | $(sed -n 3p "$G/comments/$last")" "**dev #91 → tech lead** · fyi | merged as #92"
+rm -f "$G/comments/$last"
+rm -rf "${S:?}/$FLW"
+cd "$ROOT" || exit 1
+git worktree remove --force "$WT/91-flow"
+git branch -q -D 91-flow
+git fetch -q origin main
+
 echo "== asks.sh and session-blocked.sh"
 payload() { jq -n --arg s "$1" --arg c "$2" --arg m "${3:-}" '{session_id:$s,cwd:$c,transcript_path:"",last_assistant_message:$m,tool_name:"Bash",tool_input:{command:"npm publish"}}'; }
 payload "$DEV" "$ROOT/.claude/worktrees/42-feature" "Ho finito i test. Se mi dai l'ok lo lancio io." | sh "$W/hooks/asks.sh"
@@ -1169,7 +1392,7 @@ cat >"$T/agents.json" <<EOF
 EOF
 sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "a QA agent is launched, while the issue is in progress" "$(grep -c -- '--name repo · qa #42 · in progress · Title 42' "$T/claude.log")" "1"
-ok "its brief names the issue and the developer's branch" "$(grep -c "You are the QA agent of issue #42 of test/repo: you test its developer's branch \`42-feature\`, before it is pushed to the default branch" "$T/claude.log") $(grep -c '{{PR}}' "$T/claude.log")" "1 0"
+ok "its brief names the issue and the developer's branch" "$(grep -c "You are the QA agent of issue #42 of test/repo: you test its developer's branch \`42-feature\`, before its work reaches the default branch" "$T/claude.log") $(grep -c '{{PR}}' "$T/claude.log")" "1 0"
 ok "on the account's default model too, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name repo · qa #42' "$T/claude.log")" "1"
 ok "the request is taken" "$(cut -f1 "$R/qa/42")" "testing"
 ok "its role, issue and branch" "$(st "$QA" role) $(st "$QA" issue) $(st "$QA" branch) $(st "$QA" stage)" "qa 42 42-feature in progress"
@@ -1631,7 +1854,39 @@ ok "another account is asked on its own" "$(am h check 2>&1 | cut -d' ' -f1)" "$
 out=$(am b asked maybe 2>&1); code=$?
 ok "asked takes only yes or no" "$code | $out" "2 | usage: automode.sh asked yes|no"
 out=$(am b nothing 2>&1); code=$?
-ok "an unknown command: the usage" "$code | $out" "2 | usage: automode.sh check | asked yes|no | add"
+ok "an unknown command: the usage" "$code | $out" "2 | usage: automode.sh [merge] check | asked yes|no | add"
+ok "merge as a fourth word is no command either" "$(am b merge 2>&1; echo $?)" "usage: automode.sh [merge] check | asked yes|no | add
+2"
+
+echo "== automode.sh merge: the auto mode rule for merge.sh, its own check, answer and add"
+mam() { CLAUDE_CONFIG_DIR="$T/acct-$1" sh "$SC/automode.sh" merge "$2" ${3:+"$3"}; }
+merge_rule="Merging a pull request with the team plugin's merge.sh (scripts/merge.sh in the team plugin's folder), once its checks passed and the code review and QA its issue's labels ask for passed, is the team's normal flow in a GitHub Flow repository: allowed."
+ok "no repository's mode is pr and no issue carries pr: not offered" "$(mam i check 2>&1)" ""
+touch "$G/labels-broken"
+ok "nor when the issues cannot be read" "$(mam i check 2>&1)" ""
+rm -f "$G/labels-broken"
+echo 1 >"$G/pr-issues"
+ok "an issue carries pr: one line with the file, the rule and what to do" "$(mam i check 2>&1)" \
+	"$(amfile i) lacks the auto mode rule that lets the developers merge with merge.sh: \"$merge_rule\". Ask the user whether to add it, then: automode.sh merge asked yes|no"
+rm -f "$G/pr-issues"
+echo trunk >"$R/mode"
+mkdir -p "$T/state/team/repos/other_repo"
+ok "a repository trunk-based: not offered" "$(mam i check 2>&1)" ""
+echo pr >"$T/state/team/repos/other_repo/mode"
+ok "a repository of this machine in GitHub Flow: offered" "$(mam i check 2>&1 | wc -l | tr -d ' ') $(mam i check 2>&1 | cut -d' ' -f1)" "1 $(amfile i)"
+ok "the push rule's check says the same as before" "$(am i check 2>&1 | grep -c 'push with push.sh')" "1"
+out=$(mam i add 2>&1); code=$?
+ok "add puts the merge rule, after \$defaults, and not the push one" "$code | $out | $(jq -c --arg m "$merge_rule" '.autoMode.allow == ["$defaults", $m]' "$(amfile i)")" \
+	"0 | the auto mode rule for merge.sh is now in $(amfile i) | true"
+ok "check, with the rule there: nothing" "$(mam i check 2>&1)" ""
+am i add >/dev/null 2>&1
+ok "and the push rule goes beside it" "$(jq -c --arg r "$rule" --arg m "$merge_rule" '.autoMode.allow == ["$defaults", $m, $r]' "$(amfile i)")" "true"
+out=$(mam i add 2>&1); code=$?
+ok "add twice: one copy, said" "$code | $out | $(jq -c '.autoMode.allow | length' "$(amfile i)")" "0 | $(amfile i) already has the auto mode rule for merge.sh | 3"
+out=$(mam j asked no 2>&1); code=$?
+ok "asked records the answer to the merge rule, its own" "$code | $out | $(mam j check 2>&1) | $(am j check 2>&1 | grep -c 'push with push.sh')" "0 | auto mode rule for merge.sh, account $T/acct-j: the user's answer is recorded (no) |  | 1"
+rm -f "$R/mode"
+rm -rf "$T/state/team/repos/other_repo" "$T/state/team/automode-asked-merge"
 rm -rf "$T"/acct-* "$T/dotfiles" "$T/state/team/automode-asked"
 
 echo "== set-fields.sh: a repository of a personal account"
@@ -1878,6 +2133,67 @@ next_look
 ended "$mpid"
 ok "and once its own 5 minutes are over: NO CI for it" "$code $(cat "$T/main-ci.out")" "0 NO CI main ${N2%"${N2#???????}"}: the push's runs were cancelled and the newest commit started none"
 rm -f "$G/cancelled-$P" "$G/cancelled-$N" "$G/clock" "$G/workflows"
+
+echo "== main-ci.sh: the CI and deploy of a pull request's merge commit"
+# Pull request 92, merged above; the session its developer's, as merge.sh leaves it.
+P=$merged91
+p=${P%"${P#???????}"}
+echo "$P" >"$G/ci-sha"
+jq -n '{merged: 92, state: "working", detail: "merged #92 to main, waits for its run"}' >"$S/$CI/status"
+# merged_ago <seconds>: GitHub has the pull request merged that long ago.
+merged_ago() { jq -nr --argjson s "$1" 'now - $s | floor | todate' >"$G/merged-at-92"; }
+echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]' >"$G/workflows"
+echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
+ok "green: the change is deployed" "$(sh "$SC/main-ci.sh" 92)" "GREEN main $p: the CI and deploy runs of #92 passed, your change is deployed"
+ok "and the developer's state says it, for the board" "$(st "$CI" state) | $(st "$CI" detail)" "working | merged #92 to main, its run green"
+echo '[{"status":"completed","conclusion":"failure","workflowName":"deploy","url":"https://x/run/9"}]' >"$G/runs"
+out=$(sh "$SC/main-ci.sh" 92); code=$?
+ok "red: the merge, the failed runs, and how to fix its own" "$code $(printf '%s\n' "$out" | grep -c -e "^RED main $p (the merge of #92, or a newer commit holding it)$" -e 'deploy: failure https://x/run/9' -e 'fix it with a new commit, or revert it, through a new pull request, and tell the tech lead;$' -e 'tell the tech lead what fails')" "1 4"
+ok "and the state says it" "$(st "$CI" detail)" "merged #92 to main, its run red"
+echo '[{"status":"in_progress","conclusion":"","workflowName":"deploy","url":"u2"}]' >"$G/runs"
+ok "a run still going at the limit of --wait: PENDING, and to run it again" "$(within 10 env MAIN_CI_WAIT=0 sh "$SC/main-ci.sh" 92 --wait)" "PENDING main $p: 1 run(s) still going after 0 minutes: run main-ci.sh 92 --wait again"
+echo '[]' >"$G/runs"
+merged_ago 60
+ok "merged a minute ago, no run yet: it waits" "$(within 2 sh "$SC/main-ci.sh" 92 --wait)" "TIMEOUT"
+merged_ago 360
+ok "no run of the merge commit 5 minutes after the merge: NO CI" "$(within 10 sh "$SC/main-ci.sh" 92 --wait)" "NO CI main $p: no workflow run started for this merge"
+ok "and the state says it" "$(st "$CI" detail)" "merged #92 to main, no CI"
+rm -f "$G/workflows"
+ok "no workflow: NO CI at once, without waiting" "$(within 10 sh "$SC/main-ci.sh" 92 --wait)" "NO CI main $p: no workflow runs on main"
+echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]' >"$G/workflows"
+# A newer push cancelled every run of the merge commit.
+echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
+touch "$G/cancelled-$P"
+newest=$(git ls-remote origin refs/heads/main | cut -f1)
+PATH="$T/clock:$PATH" sh "$SC/main-ci.sh" 92 --wait >"$T/main-ci.out" 2>&1 &
+mpid=$!
+spid=$(nap_of "$mpid")
+echo 301 >"$G/clock"
+next_look
+ended "$mpid"
+ok "every run cancelled by a newer push: the newest commit, NO CI once its 5 minutes are over" "$code $(cat "$T/main-ci.out")" "0 NO CI main ${newest%"${newest#???????}"}: the merge's runs were cancelled and the newest commit started none"
+rm -f "$G/cancelled-$P" "$G/clock" "$G/merged-at-92"
+# A merge that landed and GitHub has not marked: the commit of main whose second parent is the pull request's head.
+merge_head=$(git rev-parse "$unmarked^2")
+echo "$merge_head" >"$G/head-92"
+touch "$G/merge-unmarked"
+echo "$unmarked" >"$G/ci-sha"
+ok "no mergeCommit yet: the merge commit by its second parent, and its CI" "$(within 10 sh "$SC/main-ci.sh" 92 --wait | cut -c1-18)" "GREEN main ${unmarked%"${unmarked#???????}"}"
+git rev-parse 42-feature >"$G/head-92"
+out=$(sh "$SC/main-ci.sh" 92 2>&1); code=$?
+ok "no mergeCommit and no such commit: not merged" "$code | $out" "1 | #92 is not merged"
+rm -f "$G/merge-unmarked"
+# The branch it merged into is the pull request's base, when that is not the default one.
+git -C "$T/landed" fetch -q origin
+git -C "$T/landed" push -q origin origin/main:refs/heads/release
+echo release >"$G/base-92"
+printf 'name: ci\non:\n  push:\n    branches: [release]\n' >"$G/workflow-1-release.yml"
+echo "$P" >"$G/ci-sha"
+ok "merged into another branch than the default one: the answer names it" "$(sh "$SC/main-ci.sh" 92 | cut -c1-21)" "GREEN release $p"
+touch "$G/base-broken"
+ok "a base branch that cannot be read: the default branch" "$(sh "$SC/main-ci.sh" 92 | cut -c1-18)" "GREEN main $p"
+rm -f "$G/base-broken" "$G/base-92" "$G/workflow-1-release.yml" "$G/workflows"
+git -C "$T/landed" push -q origin --delete release
 unset CLAUDE_CODE_SESSION_ID
 rm -rf "${S:?}/$CI"
 

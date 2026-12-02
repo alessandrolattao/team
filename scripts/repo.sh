@@ -172,6 +172,69 @@ alive() {
 	[ $(($(date +%s) - at)) -le 180 ]
 }
 
+# merge_method [--merge|--rebase|--squash]: the method a merge in this repository uses (merge.sh). The one asked
+# for, which the repository's own instructions name; without one, a merge commit when the repository allows it,
+# else the method it allows. Fails on anything else.
+merge_method() {
+	case "${1:-}" in
+	--merge | --rebase | --squash) echo "${1#--}" ;;
+	"")
+		allowed=$(gh api "repos/$repo_full" --jq '[if .allow_merge_commit then "merge" else empty end,
+			if .allow_rebase_merge then "rebase" else empty end, if .allow_squash_merge then "squash" else empty end] | join(" ")' 2>/dev/null || true)
+		case " $allowed " in
+		*" merge "* | "  ") echo merge ;;
+		*) echo "${allowed%% *}" ;;
+		esac
+		;;
+	*) return 1 ;;
+	esac
+}
+
+# checks_not_green <pr>: the pull request's checks that are not green, as "<name>: <state>, ...", nothing when every
+# one is or it has none. When they cannot be read it prints why and fails.
+checks_not_green() {
+	# gh exits non-zero for pending or failing checks too: only an answer that is not a list, other than "no
+	# checks reported", is a failure to read them.
+	err=$(mktemp)
+	checks=$(gh pr checks "$1" --json state,name 2>"$err") || true
+	if ! printf '%s' "$checks" | jq -e 'type == "array"' >/dev/null 2>&1; then
+		if grep -qi 'no checks reported' "$err"; then
+			checks='[]'
+		else
+			head -1 "$err"
+			rm -f "$err"
+			return 1
+		fi
+	fi
+	rm -f "$err"
+	printf '%s' "$checks" | jq -r '[.[] | select(.state != "SUCCESS" and .state != "SKIPPED" and .state != "NEUTRAL") | "\(.name): \(.state)"] | join(", ")'
+}
+
+# merge_commit_of <pr> <base> [head]: the commit a pull request was merged as, nothing while it is not merged. The
+# one GitHub has; while GitHub has not marked a merge that landed (merge.sh), the commit of the branch it merges
+# into whose second parent is the pull request's head: a squash or a rebase leaves none until GitHub marks it.
+merge_commit_of() {
+	_sha=$(gh pr view "$1" --json mergeCommit --jq '.mergeCommit.oid // empty') || return 1
+	if [ -z "$_sha" ]; then
+		_head=${3:-$(gh pr view "$1" --json headRefOid --jq .headRefOid 2>/dev/null || true)}
+		if [ -n "$_head" ] && in_base "$_head" "$2"; then
+			_sha=$(git rev-list --merges --parents "$_head..$(repo_remote)/$2" | awk -v h="$_head" '$3 == h { print $1 }' | tail -n 1)
+		fi
+	fi
+	printf '%s' "$_sha"
+}
+
+# delete_branch <remote> <branch>: deletes an issue's branch on the remote, done with once its work is on the
+# default branch; its code review and its QA read it there.
+delete_branch() {
+	[ -n "$(git ls-remote "$1" "refs/heads/$2" 2>/dev/null)" ] || return 0
+	if git push -q "$1" --delete "$2"; then
+		echo "deleted $2 on $1"
+	else
+		echo "could not delete $2 on $1: delete it with git push $1 --delete $2" >&2
+	fi
+}
+
 # inbox_dir <owner/name>: the inbox of another repository's tech leads, for what belongs on none of its issues.
 inbox_dir() { printf '%s/inbox/%s' "$team_data" "$(printf '%s' "${1:-$repo_full}" | tr '/' '_')"; }
 

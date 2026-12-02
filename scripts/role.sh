@@ -62,7 +62,7 @@ dev | review | qa)
 	issue=${arg:?issue number}
 	title=$(gh issue view "$issue" --json title --jq .title 2>/dev/null || true)
 	# A developer starts on an issue its machine just took, a reviewer and a QA agent on its developer's branch
-	# before it is pushed to the default branch: the issue is in progress for all of them.
+	# before its work reaches the default branch: the issue is in progress for all of them.
 	stage="in progress"
 	case "$role" in
 	dev) name=$(dev_name "$issue" "$title" "$stage") ;;

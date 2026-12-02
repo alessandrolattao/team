@@ -1,5 +1,5 @@
 import type { On } from 'claude-code'
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 import type { Board } from '../types'
 
@@ -28,6 +28,7 @@ const BOARD: Board = {
   ],
   summary: { checkout: 'dev #318', developers: '2 at work', queue: '0 ready · 5 backlog', ci: 'green', usage5h: { text: '93% · runs out 12:45', alt: '93% · resets 14:00', tone: 'alert' }, usage7d: { text: '11% · lasts', alt: '', tone: 'ok' } },
   dispatcher: { running: false, version: '' },
+  mode: 'pr',
   updated: 0,
 }
 
@@ -37,7 +38,7 @@ function stored(on: On, newer = '', data: Board = BOARD): void {
   on('state.get', (_$, e) => ({
     value:
       e.key === 'board'
-        ? { value: { shape: 'board-4', value: data }, version: 1 }
+        ? { value: { shape: 'board-5', value: data }, version: 1 }
         : { value: e.key === 'model' ? 'claude-fable-5-2' : e.key === 'effort' ? 'xhigh' : newer, version: 1 },
   }))
 }
@@ -79,6 +80,8 @@ test('the board groups the agents by state, names on the color of their state', 
   const stopped = await ui.find({ type: 'Text', text: /^stopped · click to start$/ })
   expect(stopped?.props.color).toBe('red')
   expect(await ui.find({ type: 'Button' })).toBeTruthy()
+  // How the repository's issues reach its default branch, as /team:mode recorded it.
+  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +GitHub Flow +║▓$/)
   // The tech lead's model, by its name, and its effort.
   expect((await ui.find({ type: 'Text', text: /model +Fable 5\.2/ }))?.text).toMatch(/model +Fable 5\.2 \(xhigh\)/)
   // At the foot, the plugin's version centered in the 48 columns.
@@ -90,7 +93,7 @@ test('the board groups the agents by state, names on the color of their state', 
 
 test('in a session not registered as a tech lead the board says it does not know the repository and how to register', async ($, on) => {
   // The board as it starts: no refresh ever wrote a repository.
-  stored(on, '', { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, updated: 0 })
+  stored(on, '', { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, mode: '', updated: 0 })
   on('clock.now', () => ({ value: 120000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
 
@@ -102,6 +105,66 @@ test('in a session not registered as a tech lead the board says it does not know
   expect(await ui.find({ type: 'Text', text: /stopped/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /No agents at work/ })).toBeFalsy()
   expect(await ui.find({ type: 'Button' })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('the mode line names Trunk-based, and says how to choose one when none is recorded', async ($, on) => {
+  let mode = 'trunk'
+  on('state.get', (_$, e) => ({
+    value: e.key === 'board' ? { value: { shape: 'board-5', value: { ...BOARD, mode } }, version: 1 } : { value: '', version: 1 },
+  }))
+  on('clock.now', () => ({ value: 120000 }))
+  on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
+  // Wide enough for the name on one line.
+  const wide = { ...PANE, props: { ...PANE.props, bodyColumns: 80 } }
+
+  let ui = await $.ui.mount({ ...wide, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +Trunk-based with short-lived branches +║▓$/)
+  await ui.unmount()
+
+  mode = ''
+  ui = await $.ui.mount({ ...wide, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +not chosen · \/team:mode +║▓$/)
+  await ui.unmount()
+})
+
+test("a tech lead's board reads the mode its repository recorded, before the dispatcher wrote a summary too", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  mock.env(on, { HOME: '/home/u' })
+  const state = '/home/u/.local/state/team'
+  const files = new Map<string, string>([
+    ['sessions/abc-123/role', 'tech-lead'],
+    ['sessions/abc-123/status', JSON.stringify({ role: 'tech-lead', repo: 'acme/widgets', state: 'idle', detail: 'waiting for work' })],
+    ['repos/acme_widgets/mode', 'pr\n'],
+  ])
+  on('session.id', () => ({ value: 'abc-123' }))
+  on('fs.read', (_$, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
+      return { value: '{"name":"team","version":"9.9.9"}' }
+    }
+    const text = files.get(e.path.slice(state.length + 1))
+    if (!e.path.startsWith(`${state}/`) || text === undefined) {
+      throw new Error(`ENOENT: ${e.path}`)
+    }
+    return { value: text }
+  })
+  on('fs.write', () => ({ value: undefined }))
+  on('fs.list', () => ({ value: [] }))
+  on('session.start', () => ({ cwd: '/repo' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('command.register', () => ({ value: { command: 'team' } }))
+  on('command.run', () => ({ text: '' }))
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+
+  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
+  await clock.advance(4000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +GitHub Flow +║▓$/)
+  expect(await ui.find({ type: 'Text', text: /the dispatcher has not/ })).toBeTruthy()
   await ui.unmount()
 })
 

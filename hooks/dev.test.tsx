@@ -24,6 +24,15 @@ const PANE = {
 const PUSHED = 'f00dfeed1234567890'
 const RUNS = { sha: PUSHED, total: 3, failed: 0, pending: 0 }
 
+// The pull request of an issue with the label pr, as the module keeps it.
+const PR = {
+  number: 50,
+  title: 'Checkout page with saved cards',
+  url: 'https://github.com/acme/shop/pull/50',
+  state: 'OPEN',
+  checks: { total: 3, failed: 0, pending: 0 },
+}
+
 // This developer's status, as the scripts write it.
 const STATUS = {
   role: 'dev',
@@ -196,16 +205,17 @@ test('GitHub is read at most every 5 minutes, and the runs of a push made since 
   const files = seeded(on)
   let listed = '[]'
   // The branch was never pushed.
-  const { asked } = engine(on, argv => (argv[1] === 'api' ? '{"status":"In progress","review":false,"qa":false}' : listed), [], '')
+  const { asked } = engine(on, argv => (argv[1] === 'api' ? '{"status":"In progress","review":false,"qa":false,"pr":false}' : listed), [], '')
 
   await $.session.start(START)
   await clock.advance(2000)
   // One issue query, from the worktree; no runs to read before a push.
   expect(asked.length).toBe(1)
   expect(asked[0]).toMatch(new RegExp(`^${WORKTREE}: gh api graphql .*status \\{ name \\} labels.* -F o=acme -F n=shop -F i=42 `))
-  // The issue query reads the labels review and qa.
+  // The issue query reads the labels review, qa and pr; no pull request to list for an issue without pr.
   expect(asked[0]).toContain('review: ([.labels.nodes[].name] | index("review") != null)')
-  expect(JSON.parse(files.get('sessions/abc-123/github') ?? '{}')).toEqual({ at: NOW / 1000 + 2, status: 'In progress', review: false, qa: false, runs: null })
+  expect(asked[0]).toContain('pr: ([.labels.nodes[].name] | index("pr") != null)')
+  expect(JSON.parse(files.get('sessions/abc-123/github') ?? '{}')).toEqual({ at: NOW / 1000 + 2, status: 'In progress', review: false, qa: false, byPr: false, pr: null, runs: null })
   await clock.advance(4000)
 
   let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -255,6 +265,81 @@ test('the runs of another commit than the one pushed do not show', async ($, on)
   await clock.advance(2000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /^runs / }))?.text).toBe('runs ...')
+  await ui.unmount()
+})
+
+// The same six minutes as above, for an issue with the label pr.
+test("an issue with the label pr shows its branch's pull request with its state and checks, and no push", { timeoutMs: 30000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  const files = seeded(on)
+  let listed = '[]'
+  const { asked } = engine(on, argv => (argv[1] === 'api' ? '{"status":"In review","review":true,"qa":false,"pr":true}' : listed))
+
+  await $.session.start(START)
+  await clock.advance(2000)
+  // One issue query, then the branch's newest pull request, in any state, from the worktree.
+  expect(asked.length).toBe(2)
+  expect(asked[1]).toBe(`${WORKTREE}: gh pr list --repo acme/shop --head 42-checkout-page --state all --limit 1 --json number,title,url,state,statusCheckRollup`)
+  expect(JSON.parse(files.get('sessions/abc-123/github') ?? '{}')).toEqual({ at: NOW / 1000 + 2, status: 'In review', review: true, qa: false, byPr: true, pr: null, runs: null })
+  await clock.advance(4000)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^PR / }))?.text).toBe('PR      none yet')
+  expect(await ui.find({ type: 'Text', text: /^PUSH / })).toBeFalsy()
+  await ui.unmount()
+
+  // The developer opens it: it shows once GitHub is read again, 5 minutes on.
+  listed = JSON.stringify([
+    {
+      number: 50,
+      title: 'Checkout page',
+      url: 'https://github.com/acme/shop/pull/50',
+      state: 'OPEN',
+      statusCheckRollup: [
+        { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'FAILURE' },
+        { __typename: 'CheckRun', status: 'IN_PROGRESS', conclusion: '' },
+        { __typename: 'StatusContext', state: 'SUCCESS' },
+      ],
+    },
+  ])
+  await clock.advance(60000)
+  expect(asked.length).toBe(2)
+  await clock.advance(5 * 60000)
+  expect(asked.length).toBe(4)
+  await clock.advance(4000)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Link', text: /\/pull\/50/ }))?.children).toEqual(['#50 Checkout page'])
+  const checks = await ui.find({ type: 'Text', text: /^checks failed/ })
+  expect(checks?.text).toBe('checks failed: 1 of 3')
+  expect(checks?.props.color).toBe('red')
+  await ui.unmount()
+})
+
+test("a pull request's checks: green, going, none; its state as GitHub has it", async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  const read = (pr: object) => JSON.stringify({ at: NOW / 1000, status: 'In review', review: false, qa: false, byPr: true, pr, runs: null })
+  const files = seeded(on, { 'sessions/abc-123/github': read(PR) })
+  engine(on)
+
+  await $.session.start(START)
+  await clock.advance(2000)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Link', text: /\/pull\/50/ }))?.children).toEqual(['#50 Checkout page with saved cards'])
+  expect((await ui.find({ type: 'Text', text: /open · checks green/ }))?.text).toBe('        open · checks green')
+  expect((await ui.find({ type: 'Text', text: /^checks green$/ }))?.props.color).toBe('green')
+  await ui.unmount()
+
+  files.set('sessions/abc-123/github', read({ ...PR, checks: { total: 3, failed: 0, pending: 2 } }))
+  await clock.advance(4000)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /checks running/ }))?.text).toContain('checks running: 2 of 3')
+  await ui.unmount()
+
+  files.set('sessions/abc-123/github', read({ ...PR, state: 'MERGED', checks: { total: 0, failed: 0, pending: 0 } }))
+  await clock.advance(4000)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /merged · no checks/ }))?.text).toBe('        merged · no checks')
   await ui.unmount()
 })
 

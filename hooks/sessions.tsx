@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { ApiContentBlock, ElementTable, EngineInterface, Register } from 'claude-code'
 
-import type { Board, BoardRow, Dev, DevRuns, DevWork } from '../types'
+import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 
 // Every team session's look, a tech lead's board and a developer's pane.
 //
@@ -42,13 +42,14 @@ import type { Board, BoardRow, Dev, DevRuns, DevWork } from '../types'
 //     session is left as it is.
 //   - in a tech lead it draws the board (/team opens it): the agents of the repository by state, and a
 //     summary with the dispatcher, a process of its own (scripts/dispatcher.sh), which a click on its row
-//     starts when it is stopped. In a session not registered as a tech lead the board says it does not know
+//     starts when it is stopped, and the repository's mode (scripts/mode.sh). In a session not registered as a tech lead the board says it does not know
 //     the repository, and how to register.
 //   - in a developer it draws the developer's pane (/team opens it), in the board's look: its issue and the
 //     issue's own GitHub status, its branch with its pushed head, its push to the default branch (push.sh) with
-//     the runs of the commit pushed, its work (git in its worktree, at every refresh), its state, and a summary
-//     with the checkout, the reviews, the default branch's CI and its model. The status and the runs come from
-//     GitHub at most every 5 minutes, cached in the session's folder (`github`). A reviewer, a QA agent or a
+//     the runs of the commit pushed, or its pull request (merge.sh) with its checks for an issue with the label
+//     pr, its work (git in its worktree, at every refresh), its state, and a summary
+//     with the checkout, the reviews, the default branch's CI and its model. The status, the runs and the pull
+//     request come from GitHub at most every 5 minutes, cached in the session's folder (`github`). A reviewer, a QA agent or a
 //     spike has none.
 //   - a tech lead looks every 30 minutes for a newer version of the plugin, published on its repository's
 //     default branch; the board's foot offers it, and a click runs /team:update (scripts/update.sh).
@@ -75,11 +76,13 @@ const INBOX_PAUSE_S = 15 * 60
 const EXPECT_MS = 15000
 const PANE = 'team-board'
 const DEV_PANE = 'team-dev'
-// A developer reads the issue's status and the runs of its push from GitHub at most this often: every machine
+// A developer reads the issue's status and its push's runs, or its pull request, from GitHub at most this often: every machine
 // shares one account and its hourly API allowance.
 const GITHUB_EVERY_S = 5 * 60
 const GITHUB_TIMEOUT_MS = 30000
 const GIT_TIMEOUT_MS = 10000
+// The modes of a repository, as scripts/mode.sh names them.
+const MODES: Record<string, string> = { trunk: 'Trunk-based with short-lived branches', pr: 'GitHub Flow' }
 const COLORS: Record<string, string> = { working: 'cyan', others: 'purple', you: 'yellow', stuck: 'red', idle: 'green', done: 'default' }
 const IDLE_DETAIL = 'waiting for work'
 // The board of a session that is no tech lead.
@@ -104,15 +107,15 @@ const ORDER: Record<string, number> = { 'tech-lead': 0, dev: 1, review: 2, qa: 3
 // What the board writes before how long an agent has been in its state: "waiting 9m", "idle 1h20m".
 const VERBS: Record<string, string> = { you: 'waiting', others: 'waiting', working: 'working', stuck: 'stuck', idle: 'idle' }
 
-const board = atom({ plugin: 'team', key: 'board' } as const, { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, updated: 0 }, {
-  shape: 'board-4',
+const board = atom({ plugin: 'team', key: 'board' } as const, { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, mode: '', updated: 0 }, {
+  shape: 'board-5',
 })
 
 // A developer's pane, refreshed with the board's rhythm.
 const dev = atom(
   { plugin: 'team', key: 'dev' } as const,
-  { repo: '', issue: 0, title: '', branch: '', head: '', status: '', push: null, read: 0, work: null, state: '', detail: '', since: 0, checkout: '', review: '', ci: '', updated: 0 },
-  { shape: 'dev-2' },
+  { repo: '', issue: 0, title: '', branch: '', head: '', status: '', push: null, byPr: false, pr: null, read: 0, work: null, state: '', detail: '', since: 0, checkout: '', review: '', ci: '', updated: 0 },
+  { shape: 'dev-3' },
 )
 
 // The plugin's newest published version, when newer than the one running: the board's foot offers it.
@@ -595,7 +598,8 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
     running: now - lastCycle <= DISPATCHER_ALIVE_S,
     version: await readText($, `${root}/repos/${key}/dispatcher.version`),
   }
-  await update($, board, () => ({ repo, rows, summary, dispatcher, updated: now }))
+  const mode = await readText($, `${root}/repos/${key}/mode`)
+  await update($, board, () => ({ repo, rows, summary, dispatcher, mode, updated: now }))
 }
 
 // How comments name a session, as scripts/repo.sh address_of does: "tech lead", "dev #<n>", "review #<n>",
@@ -657,9 +661,18 @@ async function workOf($: EngineInterface, cwd: string, remote: string, base: str
 }
 
 // What a developer last read from GitHub, kept in its session's folder (`github`): when, the issue's own
-// status, whether the issue carries the labels review and qa (each null before the first read that has it),
-// and the runs of the commit it pushed to the default branch, with that commit (null before a read found it).
-type GithubRead = { at: number; status: string; review: boolean | null; qa: boolean | null; runs: (DevRuns & { sha: string }) | null }
+// status, whether the issue carries the labels review, qa and pr (each null before the first read that has it),
+// the branch's newest pull request, for an issue with pr (null while it has none), and the runs of the commit it
+// pushed to the default branch, with that commit (null before a read found it).
+type GithubRead = {
+  at: number
+  status: string
+  review: boolean | null
+  qa: boolean | null
+  byPr: boolean | null
+  pr: DevPr | null
+  runs: (DevRuns & { sha: string }) | null
+}
 
 async function githubOf($: EngineInterface, folder: string): Promise<GithubRead> {
   try {
@@ -669,10 +682,12 @@ async function githubOf($: EngineInterface, folder: string): Promise<GithubRead>
       status: known.status ?? '',
       review: known.review ?? null,
       qa: known.qa ?? null,
+      byPr: known.byPr ?? null,
+      pr: known.pr ?? null,
       runs: known.runs ?? null,
     }
   } catch {
-    return { at: 0, status: '', review: null, qa: null, runs: null }
+    return { at: 0, status: '', review: null, qa: null, byPr: null, pr: null, runs: null }
   }
 }
 
@@ -697,32 +712,72 @@ function runsOf(list: readonly Run[]): DevRuns {
   return { total: list.length, failed, pending }
 }
 
+// One check of a pull request's head: a check run (status, conclusion) or a commit status (state).
+type Check = { __typename?: string; status?: string; conclusion?: string; state?: string }
+
+// The checks of a pull request's head, judged as merge.sh does: a check run passes when it completed with
+// success, skipped or neutral, a commit status when it is a success; one not finished yet is running.
+function checksOf(rollup: readonly Check[]): DevPr['checks'] {
+  let failed = 0
+  let pending = 0
+  for (const check of rollup) {
+    if (check.__typename === 'StatusContext') {
+      if (check.state === 'PENDING' || check.state === 'EXPECTED') {
+        pending++
+      } else if (check.state !== 'SUCCESS') {
+        failed++
+      }
+    } else if (check.status !== 'COMPLETED') {
+      pending++
+    } else if (!['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(check.conclusion ?? '')) {
+      failed++
+    }
+  }
+  return { total: rollup.length, failed, pending }
+}
+
 let isReadingGithub = false
 
-// Reads from GitHub, in two calls, the issue's own status with its labels and, once the work is pushed to the
-// default branch, the runs of the commit pushed, and keeps them in the session's folder with when. Whatever
-// the outcome GitHub is not asked again for 5 minutes; a call that fails keeps what the last read found.
-async function readGithub($: EngineInterface, folder: string, cwd: string, repo: string, issue: number, pushed: string, now: number): Promise<void> {
+// Reads from GitHub, in two calls, the issue's own status with its labels, then, for an issue with the label pr,
+// its branch's newest pull request in any state, else, once the work is pushed to the default branch, the runs of
+// the commit pushed, and keeps them in the session's folder with when. Whatever the outcome GitHub is not asked
+// again for 5 minutes; a call that fails keeps what the last read found.
+async function readGithub($: EngineInterface, folder: string, cwd: string, repo: string, issue: number, branch: string, pushed: string, now: number): Promise<void> {
   if (isReadingGithub) {
     return
   }
   isReadingGithub = true
   const known = await githubOf($, folder)
-  let { status, review, qa, runs } = known
+  let { status, review, qa, byPr, pr, runs } = known
   try {
     const [owner = '', name = ''] = repo.split('/')
     const asked = await $.process.run(
       ['gh', 'api', 'graphql', '-f', `query=${ISSUE_QUERY}`, '-F', `o=${owner}`, '-F', `n=${name}`, '-F', `i=${issue}`,
-        '--jq', '.data.repository.issue | {status: (.status.name // ""), review: ([.labels.nodes[].name] | index("review") != null), qa: ([.labels.nodes[].name] | index("qa") != null)}'],
+        '--jq', '.data.repository.issue | {status: (.status.name // ""), review: ([.labels.nodes[].name] | index("review") != null), qa: ([.labels.nodes[].name] | index("qa") != null), pr: ([.labels.nodes[].name] | index("pr") != null)}'],
       { cwd, timeoutMs: GITHUB_TIMEOUT_MS },
     )
     if (asked.exitCode === 0) {
-      const answer = JSON.parse(asked.stdout) as { status?: string; review?: boolean; qa?: boolean }
+      const answer = JSON.parse(asked.stdout) as { status?: string; review?: boolean; qa?: boolean; pr?: boolean }
       status = answer.status ?? ''
       review = answer.review ?? null
       qa = answer.qa ?? null
+      byPr = answer.pr ?? null
     }
-    if (pushed !== '') {
+    if (byPr === true) {
+      if (branch !== '') {
+        const listed = await $.process.run(
+          ['gh', 'pr', 'list', '--repo', repo, '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number,title,url,state,statusCheckRollup'],
+          { cwd, timeoutMs: GITHUB_TIMEOUT_MS },
+        )
+        if (listed.exitCode === 0) {
+          const [newest] = JSON.parse(listed.stdout) as { number: number; title: string; url: string; state: string; statusCheckRollup?: Check[] }[]
+          pr =
+            newest === undefined
+              ? null
+              : { number: newest.number, title: newest.title, url: newest.url, state: newest.state, checks: checksOf(newest.statusCheckRollup ?? []) }
+        }
+      }
+    } else if (pushed !== '') {
       const listed = await $.process.run(
         ['gh', 'run', 'list', '--repo', repo, '--commit', pushed, '--limit', '50', '--json', 'status,conclusion'],
         { cwd, timeoutMs: GITHUB_TIMEOUT_MS },
@@ -735,7 +790,7 @@ async function readGithub($: EngineInterface, folder: string, cwd: string, repo:
     $.ui.log(`team: github: ${String(err)}`)
   } finally {
     try {
-      await $.fs.write(`${folder}/github`, `${JSON.stringify({ at: now, status, review, qa, runs })}\n`)
+      await $.fs.write(`${folder}/github`, `${JSON.stringify({ at: now, status, review, qa, byPr, pr, runs })}\n`)
     } catch (err) {
       $.ui.log(`team: github: ${String(err)}`)
     }
@@ -744,7 +799,7 @@ async function readGithub($: EngineInterface, folder: string, cwd: string, repo:
 }
 
 // The reviews of the branch (review.sh, qa.sh), keyed by the issue: each outcome counts only for the
-// worktree's HEAD, as push.sh wants it for the head it pushes. "code review
+// worktree's HEAD, as push.sh and merge.sh want it for the head they bring to the default branch. "code review
 // passed · QA needed"; "no code review" for an issue without the label review, as "no QA" without qa.
 async function reviewOf($: EngineInterface, dir: string, cwd: string, issue: number, review: boolean | null, qa: boolean | null): Promise<string> {
   const head = (await gitOf($, cwd, ['rev-parse', 'HEAD'])) ?? ''
@@ -782,7 +837,7 @@ async function refreshDev($: EngineInterface, folder: string, status: Status, no
   const pushed = status.pushed ?? ''
   const github = await githubOf($, folder)
   if (repo !== '' && status.issue !== undefined && now - github.at >= GITHUB_EVERY_S) {
-    void readGithub($, folder, cwd, repo, status.issue, pushed, now)
+    void readGithub($, folder, cwd, repo, status.issue, branch, pushed, now)
   }
   const remote = await readText($, `${dir}/remote`)
   const base = await readText($, `${dir}/base`)
@@ -804,6 +859,8 @@ async function refreshDev($: EngineInterface, folder: string, status: Status, no
       pushed === ''
         ? null
         : { sha: pushed, base, url: repo === '' ? '' : `https://github.com/${repo}/commit/${pushed}`, runs: github.runs?.sha === pushed ? { total: github.runs.total, failed: github.runs.failed, pending: github.runs.pending } : null },
+    byPr: github.byPr === true,
+    pr: github.byPr === true ? github.pr : null,
     read: github.at,
     work,
     state: status.state ?? 'working',
@@ -1846,11 +1903,13 @@ export const register: Register = on => {
     const dispatcher: Item = data.dispatcher.running
       ? { label: 'dispatcher', value: `running${data.dispatcher.version ? ` · team ${data.dispatcher.version}` : ''}`, look: 'ok' }
       : { label: 'dispatcher', value: 'stopped · click to start', look: 'alert', press: 'start-dispatcher' }
+    const mode: Item = { label: 'mode', value: MODES[data.mode] ?? 'not chosen · /team:mode' }
     const items: Item[] =
       summary === null
-        ? [dispatcher, { label: '', value: 'the dispatcher has not written its summary yet' }]
+        ? [dispatcher, mode, { label: '', value: 'the dispatcher has not written its summary yet' }]
         : [
             dispatcher,
+            mode,
             { label: 'checkout', value: summary.checkout },
             { label: 'developers', value: summary.developers },
             { label: 'queue', value: summary.queue },
@@ -1977,6 +2036,17 @@ export const register: Register = on => {
               : push.runs.pending > 0
                 ? { text: `runs going: ${push.runs.pending} of ${push.runs.total}`, look: 'text' as Look }
                 : { text: 'runs green', look: 'ok' as Look }
+    const pr = data.pr
+    const checks =
+      pr === null
+        ? { text: '', look: 'text' as Look }
+        : pr.checks.total === 0
+          ? { text: 'no checks', look: 'text' as Look }
+          : pr.checks.failed > 0
+            ? { text: `checks failed: ${pr.checks.failed} of ${pr.checks.total}`, look: 'alert' as Look }
+            : pr.checks.pending > 0
+              ? { text: `checks running: ${pr.checks.pending} of ${pr.checks.total}`, look: 'text' as Look }
+              : { text: 'checks green', look: 'ok' as Look }
     const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
     const work = data.work === null ? '?' : `${many(data.work.commits, 'commit')} · ${many(data.work.files, 'file')} · +${data.work.added} -${data.work.removed}`
     const look = BACKGROUNDS[data.state] ?? { bg: 'gray', fg: 'white' }
@@ -1999,7 +2069,22 @@ export const register: Register = on => {
           </Text>
           {lines('STATUS', data.status || (unread ? '...' : '?'))}
           {lines('BRANCH', `${data.branch || '?'} · ${data.head === '' ? 'not pushed' : `pushed ${short(data.head)}`}`)}
-          {push === null ? (
+          {data.byPr ? (
+            pr === null ? (
+              lines('PR', 'none yet')
+            ) : (
+              <Box flexDirection="column">
+                <Text>
+                  {label('PR')}
+                  <Link href={pr.url}>{cut(`#${pr.number} ${pr.title}`, room)}</Link>
+                </Text>
+                <Text>
+                  {label('')}
+                  {pr.state.toLowerCase()} · <Text {...LOOKS[checks.look]}>{checks.text}</Text>
+                </Text>
+              </Box>
+            )
+          ) : push === null ? (
             lines('PUSH', 'none yet')
           ) : (
             <Box flexDirection="column">

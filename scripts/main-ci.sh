@@ -1,52 +1,80 @@
 #!/bin/sh
-# After a developer pushes (push.sh): follows the CI and deploy runs of the commit it pushed to the default
-# branch until they finish, so it knows whether its change is deployed. It opens nothing and stops nobody: the
-# default branch goes red for many reasons, most of them someone else's. When it is red the developer reads the
-# failed runs: its own failure it fixes with a new commit, or reverts, and tells the tech lead; anyone else's it
-# tells the tech lead, and its work is over.
+# After a developer pushes (push.sh) or merges (merge.sh): follows the CI and deploy runs of the commit it pushed
+# to the default branch, or of its pull request's merge commit, until they finish, so it knows whether its change is
+# deployed. It opens nothing and stops nobody: the default branch goes red for many reasons, most of them someone
+# else's. When it is red the developer reads the failed runs: its own failure it fixes with a new commit, or
+# reverts, and tells the tech lead; anyone else's it tells the tech lead, and its work is over.
 #   main-ci.sh <sha> [--wait]   the runs of the pushed commit; --wait: until they all end (45 min)
+#   main-ci.sh <pr> [--wait]    the runs of the pull request's merge commit, the same way. A number of up to 6
+#                               digits is a pull request, anything else a commit
 # Its answer: GREEN or NO CI (exit 0), RED (exit 1); without --wait, PENDING while runs still go (exit 0).
 # With --wait, exit 0 comes only with an answer that ends the developer's wait. When it stops before the runs
 # end it says so, and the developer runs it again: PENDING at its time limit (exit 3), INTERRUPTED when a
 # signal stops it, as a restart of the session or a kill (exit 4).
-# Every answer names the default branch, and everything below is about it. In the developer's session it also
-# goes into its state, which the board shows ("pushed abc1234 to main, its run green"); an INTERRUPTED one does
-# not.
+# Every answer names the branch, and everything below is about it: the default branch, or the one the pull request
+# merged into (the default branch when it cannot be read). In the developer's session it also goes into its state,
+# which the board shows ("pushed abc1234 to main, its run green", "merged #50 to main, its run green"); an
+# INTERRUPTED one does not.
 # Every workflow that runs on the commit counts; a cancelled one (superseded by a newer push) does not, and
 # when all of them were, the newest commit of the branch, which holds the change, is followed instead.
 # A repository with no workflow that runs on a push gets NO CI at once, without waiting: the work ends with the
-# push, as with GREEN. With --wait, so does a pushed commit with no run 5 minutes after the push, whatever the
-# workflow files say (a push trigger whose filters leave this push out): none will start. The same holds for the
-# newest commit it follows once every run of the pushed commit was cancelled, 5 minutes after it started
-# following it, even when that is near or past the end of the wait: each switch moves the end to 5 minutes after
-# it when that is later.
+# push or the merge, as with GREEN. With --wait, so does a commit with no run 5 minutes after the push or the
+# merge, whatever the workflow files say (a push trigger whose filters leave this push out): none will start. The
+# same holds for the newest commit it follows once every run of the commit was cancelled, 5 minutes after it
+# started following it, even when that is near or past the end of the wait: each switch moves the end to 5 minutes
+# after it when that is later.
+# While GitHub has not marked a merge that landed (merge.sh says so), the merge commit is the branch's commit
+# whose second parent is the pull request's head. A squash or a rebase leaves none: not merged, until GitHub
+# marks it.
 set -eu
 
-pushed=${1:?the pushed commit}
+what=${1:?the pushed commit, or the pull request merged}
+case "$what" in
+*[!0-9]* | ???????*) pr="" ;;
+*) pr=$what ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
 # The default branch is read from the repository's remote: with none, it stops here.
 remote=$(repo_remote) || exit 1
-base=$(base_branch)
-sha=""
-! in_base "$pushed" "$base" || sha=$(git rev-parse --verify -q "$pushed^{commit}" || true)
-[ -n "$sha" ] || {
-	echo "$pushed is not on $base"
-	exit 1
-}
-pushed=$sha
-
-short=${sha%"${sha#???????}"}
 me=${CLAUDE_CODE_SESSION_ID:-}
-# at: when the commit was pushed, in seconds, as push.sh recorded it in this session's status; now when it
-# recorded none for it, so the 5 minutes never start before the push.
-at=$(jq -r --arg s "$sha" 'select(.pushed == $s) | .pushed_at // empty' "$sessions_dir/${me:-none}/status" 2>/dev/null || true)
+# first: the commit the runs of are followed; at: when it reached the branch, in seconds, so the 5 minutes never
+# start before. way and its: how it reached it, as the answers say it.
+if [ -n "$pr" ]; then
+	base=$(gh pr view "$pr" --json baseRefName --jq '.baseRefName // empty' 2>/dev/null || true)
+	[ -n "$base" ] || base=$(base_branch)
+	first=$(merge_commit_of "$pr" "$base")
+	[ -n "$first" ] || {
+		echo "#$pr is not merged"
+		exit 1
+	}
+	# GitHub's mergedAt, or, for a merge it has not marked, the merge commit's own date; now when neither can be read.
+	at=$(gh pr view "$pr" --json mergedAt --jq '.mergedAt // empty | fromdate' 2>/dev/null || true)
+	[ -n "$at" ] || at=$(git log -1 --format=%ct "$first" 2>/dev/null || true)
+	way=merge its="#$pr" did="merged #$pr to $base" whole="$pr"
+	fix="fix it with a new commit, or revert it, through a new pull request, and tell the tech lead"
+else
+	base=$(base_branch)
+	first=""
+	! in_base "$what" "$base" || first=$(git rev-parse --verify -q "$what^{commit}" || true)
+	[ -n "$first" ] || {
+		echo "$what is not on $base"
+		exit 1
+	}
+	# As push.sh recorded it in this session's status; now when it recorded none for the commit.
+	at=$(jq -r --arg s "$first" 'select(.pushed == $s) | .pushed_at // empty' "$sessions_dir/${me:-none}/status" 2>/dev/null || true)
+	way=push its="your push" did="pushed ${first%"${first#???????}"} to $base" whole="$first"
+	fix="fix it with a new commit, or revert it, and tell the tech lead"
+fi
 case "$at" in "" | *[!0-9]*) at=$(date +%s) ;; esac
-# said <how its run went>: the developer's state says it, after the commit pushed; outside a session, nothing.
+sha=$first
+short=${sha%"${sha#???????}"}
+# said <how its run went>: the developer's state says it, after the commit pushed or the pull request merged;
+# outside a session, nothing.
 said() {
 	[ -n "$me" ] && [ -f "$sessions_dir/$me/status" ] || return 0
-	state_set "$me" working "pushed ${pushed%"${pushed#???????}"} to $base, $1"
+	state_set "$me" working "$did, $1"
 }
 
 # runs: the runs of the commit followed; [] and a failure when they cannot be read.
@@ -76,10 +104,10 @@ superseded() {
 # there are none 5 minutes after $since: none will start. Runs that cannot be read are not known to be none.
 no_run() {
 	[ -n "$seen" ] && [ "$(printf '%s' "$list" | jq length)" -eq 0 ] && [ "$(date +%s)" -ge $((since + 300)) ] || return 0
-	if [ "$sha" = "$pushed" ]; then
-		echo "NO CI $base ${sha%"${sha#???????}"}: no workflow run started for this push"
+	if [ "$sha" = "$first" ]; then
+		echo "NO CI $base ${sha%"${sha#???????}"}: no workflow run started for this $way"
 	else
-		echo "NO CI $base ${sha%"${sha#???????}"}: the push's runs were cancelled and the newest commit started none"
+		echo "NO CI $base ${sha%"${sha#???????}"}: the $way's runs were cancelled and the newest commit started none"
 	fi
 	said "no CI"
 	exit 0
@@ -95,7 +123,7 @@ pause() {
 }
 interrupted() {
 	[ -z "$nap" ] || kill "$nap" 2>/dev/null || true
-	echo "INTERRUPTED $base ${sha%"${sha#???????}"}: run main-ci.sh $pushed --wait again"
+	echo "INTERRUPTED $base ${sha%"${sha#???????}"}: run main-ci.sh $whole --wait again"
 	exit 4
 }
 [ "${2:-}" != --wait ] || trap interrupted HUP INT TERM
@@ -109,8 +137,8 @@ fi
 if [ "${2:-}" = --wait ]; then
 	minutes=${MAIN_CI_WAIT:-45}
 	end=$(($(date +%s) + minutes * 60))
-	# since: when the 5 minutes for a first run of the commit followed start: the push for the pushed commit,
-	# the moment it starts following it for a newer one.
+	# since: when the 5 minutes for a first run of the commit followed start: the push or the merge for the
+	# commit it brought, the moment it starts following it for a newer one.
 	since=$at
 	while [ "$(date +%s)" -lt "$end" ]; do
 		seen=yes
@@ -128,7 +156,7 @@ if [ "${2:-}" = --wait ]; then
 		fi
 		total=$(printf '%s' "$list" | jq length)
 		pending=$(printf '%s' "$list" | jq '[.[] | select(.status != "completed")] | length')
-		# Runs may take a moment to appear after a push; once a minute, to spare the API.
+		# Runs may take a moment to appear; once a minute, to spare the API.
 		[ "$total" -gt 0 ] && [ "$pending" -eq 0 ] && break
 		no_run
 		pause
@@ -141,9 +169,10 @@ list=$(runs) || seen=""
 short=${sha%"${sha#???????}"}
 failed=$(printf '%s' "$list" | jq -r '[.[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure", "action_required")))]')
 if [ "$(printf '%s' "$failed" | jq length)" -gt 0 ]; then
-	echo "RED $base $short (the push of ${pushed%"${pushed#???????}"}, or a newer commit holding it)"
+	if [ -n "$pr" ]; then of="#$pr"; else of=${first%"${first#???????}"}; fi
+	echo "RED $base $short (the $way of $of, or a newer commit holding it)"
 	printf '%s' "$failed" | jq -r '.[] | "  \(.workflowName): \(.conclusion) \(.url)"'
-	echo "Read the failed runs: when the failure is your change's, fix it with a new commit, or revert it, and tell the tech lead;"
+	echo "Read the failed runs: when the failure is your change's, $fix;"
 	echo "when it is not, tell the tech lead what fails (comment.sh <issue> \"tech lead\"), and your work is over."
 	said "its run red"
 	exit 1
@@ -152,11 +181,11 @@ pending=$(printf '%s' "$list" | jq '[.[] | select(.status != "completed")] | len
 if [ "$pending" -gt 0 ] || [ "$(printf '%s' "$list" | jq length)" -eq 0 ]; then
 	said "its run still going"
 	if [ "${2:-}" = --wait ]; then
-		echo "PENDING $base $short: $pending run(s) still going after $minutes minutes: run main-ci.sh $pushed --wait again"
+		echo "PENDING $base $short: $pending run(s) still going after $minutes minutes: run main-ci.sh $whole --wait again"
 		exit 3
 	fi
 	echo "PENDING $base $short: $pending run(s) still going"
 	exit 0
 fi
-echo "GREEN $base $short: the CI and deploy runs of your push passed, your change is deployed"
+echo "GREEN $base $short: the CI and deploy runs of $its passed, your change is deployed"
 said "its run green"

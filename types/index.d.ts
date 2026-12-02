@@ -39,6 +39,9 @@ export type Board = {
   repo: string
   rows: BoardRow[]
   summary: BoardSummary | null
+  // How the repository's issues reach its default branch by default (scripts/mode.sh): trunk, pr, or '' while
+  // none was chosen.
+  mode: string
   updated: number
 }
 
@@ -54,11 +57,22 @@ export type DevPush = {
   runs: DevRuns | null
 }
 
+// The pull request of a developer whose issue carries the label pr, as GitHub listed it for its branch.
+export type DevPr = {
+  number: number
+  title: string
+  url: string
+  // As GitHub writes it: OPEN, MERGED, CLOSED.
+  state: string
+  // The checks of its head: how many, how many failed, how many still running.
+  checks: { total: number; failed: number; pending: number }
+}
+
 // The developer's branch against the default branch, from git in its worktree.
 export type DevWork = { commits: number; files: number; added: number; removed: number }
 
 // What a developer's pane shows: its issue, branch and pushed head, its push to the default branch and its
-// run, its work and state, and its summary.
+// run, or its pull request and its checks for an issue with the label pr, its work and state, and its summary.
 export type Dev = {
   repo: string
   issue: number
@@ -71,7 +85,11 @@ export type Dev = {
   status: string
   // null before the work is pushed to the default branch.
   push: DevPush | null
-  // When GitHub was last read for the status and the runs, 0 before the first read.
+  // The issue carries the label pr: it reaches the default branch through its pull request.
+  byPr: boolean
+  // null when the branch has no pull request yet, or the issue does not carry the label pr.
+  pr: DevPr | null
+  // When GitHub was last read for the status, the runs and the pull request, 0 before the first read.
   read: number
   // null when git could not tell.
   work: DevWork | null
