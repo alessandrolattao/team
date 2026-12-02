@@ -33,11 +33,11 @@ const BOARD: Board = {
 
 // The values the module keeps, as the atoms store them: the board with its shape tag, and the newest version
 // published ('' when the running one is the newest).
-function stored(on: On, newer = ''): void {
+function stored(on: On, newer = '', data: Board = BOARD): void {
   on('state.get', (_$, e) => ({
     value:
       e.key === 'board'
-        ? { value: { shape: 'board-4', value: BOARD }, version: 1 }
+        ? { value: { shape: 'board-4', value: data }, version: 1 }
         : { value: e.key === 'model' ? 'claude-fable-5-2' : e.key === 'effort' ? 'xhigh' : newer, version: 1 },
   }))
 }
@@ -85,6 +85,23 @@ test('the board groups the agents by state, names on the color of their state', 
   const foot = (await ui.find({ type: 'Text', text: /team 9\.9\.9/ }))?.text ?? ''
   expect(foot.trim()).toBe('team 9.9.9')
   expect(foot.length - foot.trimStart().length).toBe(Math.floor((48 - 'team 9.9.9'.length) / 2))
+  await ui.unmount()
+})
+
+test('in a session not registered as a tech lead the board says it does not know the repository and how to register', async ($, on) => {
+  // The board as it starts: no refresh ever wrote a repository.
+  stored(on, '', { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, updated: 0 })
+  on('clock.now', () => ({ value: 120000 }))
+  on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /does not know/ }))?.text).toBe(
+    'This session is not registered as a repository\'s tech lead, so the board does not know its repository. To register it, run /team:tech-lead.',
+  )
+  expect(await ui.find({ type: 'Text', text: /\.\.\./ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /stopped/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /No agents at work/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Button' })).toBeFalsy()
   await ui.unmount()
 })
 

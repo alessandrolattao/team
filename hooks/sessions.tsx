@@ -42,7 +42,8 @@ import type { Board, BoardRow, Dev, DevRuns, DevWork } from '../types'
 //     session is left as it is.
 //   - in a tech lead it draws the board (/team opens it): the agents of the repository by state, and a
 //     summary with the dispatcher, a process of its own (scripts/dispatcher.sh), which a click on its row
-//     starts when it is stopped.
+//     starts when it is stopped. In a session not registered as a tech lead the board says it does not know
+//     the repository, and how to register.
 //   - in a developer it draws the developer's pane (/team opens it), in the board's look: its issue and the
 //     issue's own GitHub status, its branch with its pushed head, its push to the default branch (push.sh) with
 //     the runs of the commit pushed, its work (git in its worktree, at every refresh), its state, and a summary
@@ -81,6 +82,8 @@ const GITHUB_TIMEOUT_MS = 30000
 const GIT_TIMEOUT_MS = 10000
 const COLORS: Record<string, string> = { working: 'cyan', others: 'purple', you: 'yellow', stuck: 'red', idle: 'green', done: 'default' }
 const IDLE_DETAIL = 'waiting for work'
+// The board of a session that is no tech lead.
+const UNREGISTERED = "This session is not registered as a repository's tech lead, so the board does not know its repository. To register it, run /team:tech-lead."
 // The board: the agents grouped by state, in this order, each name on the background of its state.
 const GROUPS: { state: string; title: string }[] = [
   { state: 'you', title: 'WAITING ON YOU' },
@@ -1818,6 +1821,15 @@ export const register: Register = on => {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
     const data: Board = await read($, board)
+    // No repository: only a session registered as a tech lead (role.sh) refreshes the board with its own. Any
+    // other knows neither the agents nor the dispatcher, so it says that instead of showing them empty and stopped.
+    if (data.repo === '') {
+      return (
+        <Box flexDirection="column" paddingLeft={1} paddingRight={1}>
+          <Text wrap="wrap">{UNREGISTERED}</Text>
+        </Box>
+      )
+    }
     const now = Math.floor((await $.clock.now()) / 1000)
     // Every agent is drawn: the pane's body scrolls (the wheel, or the keys while the pane has the focus).
     const groups = GROUPS.map(group => {
