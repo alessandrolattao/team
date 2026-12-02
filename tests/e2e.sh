@@ -756,6 +756,22 @@ CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take >/dev/null
 ok "a take after it holds without as-is" "$(jq -r '.checkout.holder' "$R/board.json") $(cd "$ROOT" && sh "$SC/checkout.sh" who | head -1 | sed 's/ since [^,]*,/,/')" "dev #43 held by dev #43, on 43-other"
 CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" give >/dev/null
 
+echo "== checkout.sh take: git's index.lock in the main checkout"
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+# Another git command, a give still finishing, holds the index for two seconds.
+touch "$ROOT/.git/index.lock"
+(sleep 2 && rm -f "$ROOT/.git/index.lock") &
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take >/dev/null 2>&1; code=$?
+wait $!
+ok "take waits for the lock to go and takes the checkout" "$code $(sed -n 1p "$R/checkout" 2>/dev/null)" "0 $DEV"
+ok "and the main checkout is on its branch, detached" "$(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD)" "HEAD $(git -C "$ROOT" rev-parse origin/42-feature)"
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" give >/dev/null
+# One that stays.
+touch "$ROOT/.git/index.lock"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take 2>&1); code=$?
+ok "a lock that stays fails the take, with git's reason, and nobody holds the checkout" "$code $(printf '%s\n' "$out" | grep -c 'index.lock') $(held)" "1 1 free"
+rm -f "$ROOT/.git/index.lock"
+
 echo "== code review, QA and push: on the pushed branch, before the push to the default branch"
 stamp='^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$'
 # The repository's pre-push hook, which the main checkout and its worktrees share: each push to main it sees

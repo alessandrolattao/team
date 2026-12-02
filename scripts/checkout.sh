@@ -3,6 +3,7 @@
 # test takes it here, the others wait their turn.
 #   checkout.sh take   puts the main checkout on your pushed branch (detached) and holds it for you. When
 #                      another agent holds it you join the queue (exit 3): the plugin wakes you when it is free.
+#                      A git command still holding the index there (a give finishing) is waited for, a few seconds.
 #   checkout.sh take --as-is   holds it the same way, without changing what is checked out there: to try what
 #                      already runs in it (your change, pushed, on a stack running on the default branch)
 #   checkout.sh give   stop what you started there first: the checkout goes back to the default branch and
@@ -140,7 +141,21 @@ take)
 	fi
 	if [ -z "$as_is" ]; then
 		git -C "$root" fetch -q "$remote" "$branch"
-		git -C "$root" switch -q --detach FETCH_HEAD
+		# Another git command on the main checkout (a give still finishing) may hold git's index.lock: tried again
+		# for a few seconds. Any other failure, or a lock that stays, is git's own.
+		tries=0
+		until out=$(git -C "$root" switch -q --detach FETCH_HEAD 2>&1); do
+			tries=$((tries + 1))
+			case "$out" in *index.lock*)
+				[ "$tries" -gt 5 ] || {
+					sleep 1
+					continue
+				}
+				;;
+			esac
+			printf '%s\n' "$out" >&2
+			exit 1
+		done
 	else
 		# As it is: what is checked out there stays, and the lock says so on its fourth line.
 		branch=$(git -C "$root" rev-parse --abbrev-ref HEAD)
