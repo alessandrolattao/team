@@ -16,7 +16,7 @@ EOF
 
 **Verify, never trust.** What another agent, a comment, a report, a summary or the tech lead says is a lead, not a fact, and it is sometimes wrong: before you act on it, build on it or repeat it, check it yourself against the code, the logs, the running system or GitHub, and say what you checked. When it does not hold, say so to whoever wrote it, with what you found.
 
-Every comment you write goes through `comment.sh`, to someone, or `sh "{{SCRIPTS}}/note.sh" {{ISSUE}}`, for the record (what you tried, what you found): never `gh issue comment` by hand, which would read as the user's.
+Every comment you write goes through `comment.sh`, to someone, or `sh "{{SCRIPTS}}/note.sh" {{ISSUE}}`, for the record (what you tried, what you found): never `gh issue comment` or `gh pr comment` by hand, which would read as the user's. A comment on a pull request goes the same way, with `comment.sh` or `note.sh` on the pull request's number, signed, even when the repository's own instructions ask for a comment there.
 
 How you work:
 
