@@ -12,6 +12,8 @@
 # machine. One never seen is always listed, whatever was written to its asker since; one older than the first
 # line of `seen`, written before anything was recorded, is answered by any later write to its asker on its
 # thread.
+# A comment on a thread that is closed (its issue, or a pull request that closes none, closed or merged) is not
+# listed: its work is over and nobody waits for the answer. One whose thread's state cannot be read is.
 #   mentions.sh [days]    (default 7; from a tech lead session)
 # On a repository with issues disabled it says so and exits 1.
 set -eu
@@ -58,6 +60,12 @@ waiting=$(printf '%s\n' "$comments" | jq -c --arg me "$mine" --argjson thread "$
 			if $at != null then [$writes[] | select((.created | fromdateiso8601) > $at)] | length == 0
 			elif $seen.first != null and ($c.created | fromdateiso8601) >= $seen.first then true
 			else [$writes[] | select(.created > $c.created)] | length == 0 end)]')
+
+# The threads that are closed, among those of the comments left.
+closed=$(printf '%s\n' "$waiting" | jq -r '.[].thread' | sort -u | while read -r n; do
+	case "$(gh issue view "$n" --json state --jq .state 2>/dev/null || true)" in CLOSED | MERGED) echo "$n" ;; esac
+done | jq -Rn '[inputs]')
+waiting=$(printf '%s\n' "$waiting" | jq -c --argjson closed "$closed" '[.[] | select(.thread | IN($closed[]) | not)]')
 
 if [ "$(printf '%s\n' "$waiting" | jq length)" = 0 ]; then
 	echo "nothing waits for $mine"

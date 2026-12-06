@@ -1699,6 +1699,14 @@ ok "nor one by another account" "$(printf '%s\n' "$out" | grep -c 'finta')" "0"
 ok "nor news that owes no answer" "$(printf '%s\n' "$out" | grep -c '#45')" "0"
 ok "what it lists has reached the tech lead: recorded in seen" "$(cut -f2 "$R/seen" | sort | tr '\n' ' ')" "https://x/42#7 https://x/pull/50#8 "
 ok "with when it was listed" "$(cut -f1 "$R/seen" | grep -c -E '^[0-9]{10}$')" "2"
+# Issue 42 closed: the questions on it and on pull request 50, which closes it, wait for nobody.
+touch "$G/closed-42"
+out=$(CLAUDE_CODE_SESSION_ID=$TL1 sh "$SC/mentions.sh" 2>&1)
+ok "a question on a closed issue, or on a pull request that closes it, is not listed" "$out" "nothing waits for tech lead"
+touch "$G/state-broken"
+out=$(CLAUDE_CODE_SESSION_ID=$TL1 sh "$SC/mentions.sh" 2>&1)
+ok "one whose issue's state cannot be read is" "$(printf '%s\n' "$out" | grep -c -e 'Posso mergiare?' -e 'Quale branch?')" "2"
+rm -f "$G/closed-42" "$G/state-broken"
 
 echo "== mentions.sh: a question is answered only by a write after it reached the tech lead"
 epoch() { date -u -d "$1" +%s; }
