@@ -16,7 +16,9 @@
 # which the board shows ("pushed abc1234 to main, its run green", "merged #50 to main, its run green"); an
 # INTERRUPTED one does not.
 # Every workflow that runs on the commit counts; a cancelled one (superseded by a newer push) does not, and
-# when all of them were, the newest commit of the branch, which holds the change, is followed instead.
+# when all of them were, the newest commit of the branch, which holds the change, is followed instead, with or
+# without --wait: the answer is then that commit's (PENDING while its runs go). A commit whose runs were all
+# cancelled is never GREEN.
 # A repository with no workflow that runs on a push gets NO CI at once, without waiting: the work ends with the
 # push or the merge, as with GREEN. With --wait, so does a commit with no run 5 minutes after the push or the
 # merge, whatever the workflow files say (a push trigger whose filters leave this push out): none will start. The
@@ -165,6 +167,15 @@ fi
 
 seen=yes
 list=$(runs) || seen=""
+# Without --wait, a commit whose runs were all cancelled is answered for by the newest commit of the branch, as
+# the wait follows it.
+if [ "${2:-}" != --wait ] && superseded "$list"; then
+	newest=$(git ls-remote "$remote" "refs/heads/$base" | cut -f1)
+	if [ -n "$newest" ] && [ "$newest" != "$sha" ]; then
+		sha=$newest
+		list=$(runs) || seen=""
+	fi
+fi
 [ "${2:-}" != --wait ] || no_run
 short=${sha%"${sha#???????}"}
 failed=$(printf '%s' "$list" | jq -r '[.[] | select(.status == "completed" and (.conclusion | IN("failure", "timed_out", "startup_failure", "action_required")))]')
@@ -178,7 +189,8 @@ if [ "$(printf '%s' "$failed" | jq length)" -gt 0 ]; then
 	exit 1
 fi
 pending=$(printf '%s' "$list" | jq '[.[] | select(.status != "completed")] | length')
-if [ "$pending" -gt 0 ] || [ "$(printf '%s' "$list" | jq length)" -eq 0 ]; then
+# None run, or every one cancelled: nothing passed yet.
+if [ "$pending" -gt 0 ] || [ "$(printf '%s' "$list" | jq '[.[] | select(.conclusion != "cancelled")] | length')" -eq 0 ]; then
 	said "its run still going"
 	if [ "${2:-}" = --wait ]; then
 		echo "PENDING $base $short: $pending run(s) still going after $minutes minutes: run main-ci.sh $whole --wait again"

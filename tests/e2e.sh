@@ -2140,7 +2140,19 @@ echo 301 >"$G/clock"
 next_look
 ended "$mpid"
 ok "the newest commit with no run 5 minutes after it is followed: NO CI, and why" "$code $(cat "$T/main-ci.out")" "0 NO CI main $newest: the push's runs were cancelled and the newest commit started none"
-rm -f "$G/cancelled-$P" "$G/clock"
+rm -f "$G/clock"
+# Without --wait, the newest commit answers for it too: never GREEN on the cancelled runs.
+ok "without --wait, every run cancelled: the newest commit, PENDING while it has no run" "$(sh "$SC/main-ci.sh" "$P")" "PENDING main $newest: 0 run(s) still going"
+ok "and the state says it" "$(st "$CI" detail)" "pushed $p to main, its run still going"
+echo "$N" >"$G/ci-sha"
+echo '[{"status":"in_progress","conclusion":"","workflowName":"ci","url":"u1"}]' >"$G/runs"
+ok "PENDING while its runs go" "$(sh "$SC/main-ci.sh" "$P")" "PENDING main $newest: 1 run(s) still going"
+echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
+ok "GREEN once they passed" "$(sh "$SC/main-ci.sh" "$P")" "GREEN main $newest: the CI and deploy runs of your push passed, your change is deployed"
+touch "$G/cancelled-$N"
+ok "every run cancelled and no newer commit: not GREEN either" "$(sh "$SC/main-ci.sh" "$P")" "PENDING main $newest: 0 run(s) still going"
+rm -f "$G/cancelled-$N" "$G/cancelled-$P"
+echo "$P" >"$G/ci-sha"
 pushed_ago 0
 # Every run of the commit pushed cancelled 43 minutes on: the newest commit's 5 minutes end past the 45 of the wait.
 echo '[{"status":"in_progress","conclusion":"","workflowName":"ci","url":"u1"}]' >"$G/runs"
