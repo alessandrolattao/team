@@ -10,11 +10,15 @@
 # analysis.
 #   spike.sh --wait <id> <report> [minutes]    wait again for a spike still at work
 # Run it from the main checkout. <minutes> (default 60) bounds the wait, not the spike.
+# A spike waiting on a permission prompt in its own session (blocked) has not ended: the wait stops there and says
+# so, for the user to answer the prompt in that session, and the spike is not marked done, so its session stays and
+# writes its report once the permission is granted; then wait again with --wait.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 
-# wait_for <id> <report> <minutes>: waits until the session ends, then prints its report.
+# wait_for <id> <report> <minutes>: waits until the session ends, then prints its report. A session waiting on a
+# permission prompt (blocked) stops the wait without ending the spike.
 wait_for() {
 	id=$1 report=$2 minutes=$3
 	end=$(($(date +%s) + minutes * 60))
@@ -26,7 +30,13 @@ wait_for() {
 		case "$state" in done | blocked | failed | stopped) break ;; esac
 	done
 	case "$state" in
-	done | blocked | failed | stopped) ;;
+	done | failed | stopped) ;;
+	blocked)
+		echo "spike $id waits on a permission prompt in its own session: only the user can answer it there. It is not over:"
+		echo "its session stays, and writes its report once the permission is granted; then wait again with:"
+		echo "  sh \"$here/spike.sh\" --wait $id \"$report\""
+		exit 0
+		;;
 	*)
 		echo "spike $id still at work after $minutes minutes; wait again with:"
 		echo "  sh \"$here/spike.sh\" --wait $id \"$report\""

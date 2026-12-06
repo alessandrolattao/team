@@ -1468,6 +1468,24 @@ kill "$spk" 2>/dev/null
 spk=""
 ok "on Fable when the user chose it" "$(grep -c -- '--bg --model fable --disallowedTools Agent --name' "$T/claude.log")" "1"
 rm -rf "$S/abcd1234-0000-0000-0000-000000000001"
+
+echo "== spike.sh --wait: a spike waiting on a permission prompt is not over"
+# Its looks once every 20 seconds pass at once here: a sleep that returns at once, for spike.sh alone.
+mkdir -p "$T/nosleep"
+printf '#!/bin/sh\nexit 0\n' >"$T/nosleep/sleep"
+chmod +x "$T/nosleep/sleep"
+SPB=abcd5678-0000-0000-0000-000000000002
+sh "$SC/role.sh" "$SPB" spike "blocked topic" >/dev/null
+echo '[{"id":"abcd5678","sessionId":"'"$SPB"'","state":"blocked"}]' >"$T/agents.json"
+report="$T/spike-report.md"
+out=$(PATH="$T/nosleep:$PATH" sh "$SC/spike.sh" --wait abcd5678 "$report" 1 2>&1); code=$?
+ok "blocked: it says the spike waits on a permission prompt, for the user, and how to wait again" "$code $(printf '%s\n' "$out" | grep -c -e '^spike abcd5678 waits on a permission prompt in its own session: only the user can answer it there. It is not over:$' -e "^  sh \".*/spike.sh\" --wait abcd5678 \"$report\"$")" "0 2"
+ok "and does not mark it done: its session stays" "$(st "$SPB" state)" "working"
+printf 'Il report\n' >"$report"
+echo '[{"id":"abcd5678","sessionId":"'"$SPB"'","state":"done"}]' >"$T/agents.json"
+out=$(PATH="$T/nosleep:$PATH" sh "$SC/spike.sh" --wait abcd5678 "$report" 1 2>&1); code=$?
+ok "once the permission is granted and it ends: its report, and it is done" "$code $(printf '%s\n' "$out" | tail -1) $(st "$SPB" state)" "0 Il report done"
+rm -rf "${S:?}/$SPB" "$report"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 CLAUDE_CODE_SESSION_ID=$QA sh "$SC/done.sh" "fatto" >/dev/null 2>&1; code=$?
 ok "done without an outcome is refused" "$code" "1"
