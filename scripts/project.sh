@@ -7,7 +7,8 @@
 #       prints each board linked to the repository whose Status field lacks one of the statuses the plugin
 #       sets (Todo, In Progress, In Review, Done), with what it lacks and, when the user was already asked
 #       about it, their answer: (asked: yes|no); otherwise what to do: ask the user, then project.sh asked.
-#       Nothing when every board has them or there is no board
+#       Nothing when every board has them or there is no board. When the boards cannot be read it says why and
+#       exits 1: with a GitHub token that lacks the read:project scope, in one line with the command that adds it
 #   project.sh asked <project number> yes|no
 #       records the user's answer about adding a board's missing statuses, so it is asked once
 #   project.sh add-status <project number> "<status>"
@@ -60,11 +61,23 @@ move() {
 }
 
 check() {
+	err=$(mktemp)
 	# shellcheck disable=SC2016 # GraphQL variables, not shell ones
-	gh api graphql -f query='query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
+	boards=$(gh api graphql -f query='query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
 		projectsV2(first: 50) { nodes { number title
 			field(name: "Status") { ... on ProjectV2SingleSelectField { options { name } } } } } } }' \
-		-F o="${repo_full%/*}" -F n="${repo_full#*/}" |
+		-F o="${repo_full%/*}" -F n="${repo_full#*/}" 2>"$err") || {
+		# A token without the read:project scope: gh prints GitHub's error for each field the query asks.
+		if grep -q 'read:project' "$err"; then
+			echo "the GitHub token lacks the read:project scope, so the boards cannot be read: add it with gh auth refresh -s read:project" >&2
+		else
+			cat "$err" >&2
+		fi
+		rm -f "$err"
+		exit 1
+	}
+	rm -f "$err"
+	printf '%s' "$boards" |
 		jq -r '.data.repository.projectsV2.nodes[]
 			| if .field.options == null then "\(.number)\tboard \(.number) \"\(.title)\" has no Status field\tit"
 			  else ([.field.options[].name | ascii_downcase]) as $have

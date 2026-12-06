@@ -243,7 +243,18 @@ case "$*" in
 			prev=$a
 		done
 		echo "$opt" >>"$G/card-moves"; echo '{}' ;;
-	*projectsV2*) cat "$G/boards.json" 2>/dev/null || echo '{"data":{"repository":{"projectsV2":{"nodes":[]}}}}' ;;
+	# With no-project-scope the token lacks read:project: GitHub answers an error for each field asked, which gh
+	# prints, and the answer it printed holds no boards. With boards-broken, gh fails another way.
+	*projectsV2*)
+		if [ -f "$G/no-project-scope" ]; then
+			echo '{"data":{"repository":{"projectsV2":null}},"errors":[{"type":"INSUFFICIENT_SCOPES","message":"Your token has not been granted the required scopes to execute this query."}]}'
+			for f in projectsV2 number title name; do
+				echo "gh: Your token has not been granted the required scopes to execute this query. The '$f' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['gist', 'read:org', 'repo'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens." >&2
+			done
+			exit 1
+		fi
+		[ ! -f "$G/boards-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+		cat "$G/boards.json" 2>/dev/null || echo '{"data":{"repository":{"projectsV2":{"nodes":[]}}}}' ;;
 	*"projectV2(number"*) cat "$G/board.json" 2>/dev/null || echo null ;;
 	*"issue(number"*) echo I_1 ;;
 	# A "blocked by" relationship added or taken away: the mutation and the two issues, in blocks.
@@ -1822,6 +1833,14 @@ ok "an option id all in digits (Done, for a closed issue): sent as a string, the
 rm -f "$G/items.json"
 ok "an issue on no board: its status alone" "$(sh "$SC/issue-status.sh" 42 in_review 2>&1)" "issue 42: In review"
 ok "check, with no board: nothing" "$(sh "$SC/project.sh" check 2>&1)" ""
+touch "$G/no-project-scope"
+out=$(sh "$SC/project.sh" check 2>&1); code=$?
+ok "check with a token that lacks read:project: says so in one line, with the command that adds it, and fails" "$code | $out" "1 | the GitHub token lacks the read:project scope, so the boards cannot be read: add it with gh auth refresh -s read:project"
+rm -f "$G/no-project-scope"
+touch "$G/boards-broken"
+out=$(sh "$SC/project.sh" check 2>&1); code=$?
+ok "check when gh fails another way: gh's error, and it fails" "$code | $out" "1 | HTTP 502: Bad Gateway"
+rm -f "$G/boards-broken"
 cat >"$G/boards.json" <<'EOF'
 {"data":{"repository":{"projectsV2":{"nodes":[
  {"number":3,"title":"Roadmap","field":{"options":[{"name":"Todo"},{"name":"In Progress"},{"name":"Done"}]}},
