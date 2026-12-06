@@ -135,15 +135,17 @@ case "$*" in
 "issue view 42 --json comments --jq "* | "issue view 91 --json comments --jq "*) [ ! -f "$G/comments-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; cat "$G/decided-$3" 2>/dev/null || true ;;
 # Pull request 92 of issue 91, whose branch 91-flow is: open with the branch's head as origin has it (no longer once
 # merged: closed-92), its checks in checks-92 (checks-broken, they cannot be read; with none reported, checks-none),
-# conflicting-92 and the branch it merges into, main or the one in base-92 (base-broken, it cannot be read).
-"pr view 92 --json headRefOid,headRefName,baseRefName,state,mergeable,closingIssuesReferences")
-	m=MERGEABLE s=OPEN
+# conflicting-92 and the branch it merges into, main or the one in base-92 (base-broken, it cannot be read). With
+# fork-92 it comes from a fork, whose branch has the name of ours.
+"pr view 92 --json headRefOid,headRefName,baseRefName,state,mergeable,closingIssuesReferences,isCrossRepository")
+	m=MERGEABLE s=OPEN x=false
 	[ ! -f "$G/conflicting-92" ] || m=CONFLICTING
 	[ ! -f "$G/closed-92" ] || s=MERGED
+	[ ! -f "$G/fork-92" ] || x=true
 	h=$(git -C "$TT/test/repo.git" rev-parse -q --verify refs/heads/91-flow || cat "$G/head-92")
 	echo "$h" >"$G/head-92"
-	jq -n --arg h "$h" --arg m "$m" --arg s "$s" --arg b "$(cat "$G/base-92" 2>/dev/null || echo main)" --argjson i "$(cat "$G/closes-92" 2>/dev/null || echo '[{"number":91}]')" \
-		'{headRefOid: $h, headRefName: "91-flow", baseRefName: $b, state: $s, mergeable: $m, closingIssuesReferences: $i}' ;;
+	jq -n --arg h "$h" --arg m "$m" --arg s "$s" --arg b "$(cat "$G/base-92" 2>/dev/null || echo main)" --argjson i "$(cat "$G/closes-92" 2>/dev/null || echo '[{"number":91}]')" --argjson x "$x" \
+		'{headRefOid: $h, headRefName: "91-flow", baseRefName: $b, state: $s, mergeable: $m, closingIssuesReferences: $i, isCrossRepository: $x}' ;;
 "pr checks 92 --json state,name")
 	[ ! -f "$G/checks-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	[ ! -f "$G/checks-none" ] || { echo "no checks reported on the '91-flow' branch" >&2; exit 1; }
@@ -1237,6 +1239,13 @@ flow_work five
 out=$(sh "$SC/merge.sh" 92 2>&1); code=$?
 ok "and outside a session: refused" "$code | $out | $(way)" "1 | NOT MERGED: #92 closes no issue and this session has none: write Closes #<issue> in its description | not-merged"
 rm -f "$G/closes-92"
+# A pull request from a fork whose branch has the name of ours: merged, and our branch left where it is.
+touch "$G/fork-92"
+out=$(merge92); code=$?
+ok "a pull request from a fork: merged, the branch of ours with its name not deleted" "$code $(way) $(branch91) $(printf '%s\n' "$out" | grep -c '^deleted ')" "0 merge 1 0"
+rm -f "$G/fork-92"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work five-b
 
 echo "== merge.sh: gh pr merge fails"
 touch "$G/merge-fails"

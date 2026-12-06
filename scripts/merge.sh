@@ -9,7 +9,9 @@
 # commit when the repository allows it, else the method it allows.
 # When gh pr merge fails, the merge may have landed all the same (GitHub failing to answer during an incident):
 # its merge commit says so (merge_commit_of, repo.sh), and it goes on as after a merge. With none it fails, with
-# gh's error. Once merged, the pull request's branch is deleted on the remote.
+# gh's error. Once merged, the pull request's branch is deleted on the remote, only when the pull request comes from
+# this repository (isCrossRepository false): a fork's branch is the fork's, and a branch of ours with its name is not
+# the one merged.
 # The session's status keeps the pull request merged: done.sh tells the tech lead, main-ci.sh says how its run went.
 # Then run main-ci.sh <pr> --wait in the background: it follows the CI and deploy of the merge commit.
 #   merge.sh <pr> [--merge|--rebase|--squash] [--tag <name>]
@@ -56,7 +58,7 @@ short() { printf '%s' "${1%"${1#???????}"}"; }
 remote=$(repo_remote) || exit 1
 method=$(merge_method "$asked")
 
-info=$(gh pr view "$pr" --json headRefOid,headRefName,baseRefName,state,mergeable,closingIssuesReferences)
+info=$(gh pr view "$pr" --json headRefOid,headRefName,baseRefName,state,mergeable,closingIssuesReferences,isCrossRepository)
 [ "$(printf '%s' "$info" | jq -r .state)" = OPEN ] || refuse "#$pr is not open"
 head=$(printf '%s' "$info" | jq -r .headRefOid)
 branch=$(printf '%s' "$info" | jq -r .headRefName)
@@ -112,6 +114,6 @@ if [ -n "$tag" ]; then
 		code=1
 	fi
 fi
-delete_branch "$remote" "$branch"
+[ "$(printf '%s' "$info" | jq -r .isCrossRepository)" != false ] || delete_branch "$remote" "$branch"
 echo "next: sh \"$here/main-ci.sh\" $pr --wait, in the background"
 exit "$code"
