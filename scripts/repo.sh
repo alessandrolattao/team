@@ -191,7 +191,8 @@ merge_method() {
 }
 
 # checks_not_green <pr>: the pull request's checks that are not green, as "<name>: <state>, ...", nothing when every
-# one is or it has none. When they cannot be read it prints why and fails.
+# one is. With none reported (none started yet, or none at all) it prints nothing and returns 2. When they cannot
+# be read it prints why and fails.
 checks_not_green() {
 	# gh exits non-zero for pending or failing checks too: only an answer that is not a list, other than "no
 	# checks reported", is a failure to read them.
@@ -199,14 +200,15 @@ checks_not_green() {
 	checks=$(gh pr checks "$1" --json state,name 2>"$err") || true
 	if ! printf '%s' "$checks" | jq -e 'type == "array"' >/dev/null 2>&1; then
 		if grep -qi 'no checks reported' "$err"; then
-			checks='[]'
-		else
-			head -1 "$err"
 			rm -f "$err"
-			return 1
+			return 2
 		fi
+		head -1 "$err"
+		rm -f "$err"
+		return 1
 	fi
 	rm -f "$err"
+	[ "$(printf '%s' "$checks" | jq length)" -gt 0 ] || return 2
 	printf '%s' "$checks" | jq -r '[.[] | select(.state != "SUCCESS" and .state != "SKIPPED" and .state != "NEUTRAL") | "\(.name): \(.state)"] | join(", ")'
 }
 

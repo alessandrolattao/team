@@ -3,7 +3,10 @@
 # current head:
 #   - the code review and the QA its issue's labels ask for passed it, neither recorded before the issue's latest
 #     `## Technical decisions` (check_passes, passes.sh);
-#   - every check of the pull request is green.
+#   - every check of the pull request is green. Checks take a moment to start: with none reported yet it waits for
+#     them, looking again every 10 seconds for up to 5 minutes (MERGE_CHECKS_WAIT, in minutes), and only a pull
+#     request on which no check starts by then counts as having none, so a merge in its first seconds never skips
+#     them.
 # An issue without the label pr is refused: it is pushed to the default branch (push.sh).
 # The method is the one the repository's own instructions ask for (--rebase, --squash); without one, a merge
 # commit when the repository allows it, else the method it allows.
@@ -75,10 +78,25 @@ esac
 check_passes "$issue" "$head"
 [ "$(printf '%s' "$info" | jq -r .mergeable)" != CONFLICTING ] ||
 	refuse "#$pr conflicts with $base: bring $base into your branch the way the repository's instructions say (a merge when they say nothing, a rebase with a force push of your own branch only where they ask for it), push, and start over: the new head needs its code review and its QA again, where the issue carries them"
-bad=$(checks_not_green "$pr") || refuse "could not read the checks of #$pr: ${bad:-no answer}"
-[ -z "$bad" ] || refuse "checks not green: $bad"
 [ -z "$tag" ] || [ -z "$(git ls-remote "$remote" "refs/tags/$tag" 2>/dev/null)$(git tag -l "$tag")" ] ||
 	refuse "the tag $tag exists already"
+# With no check reported yet, they may not have started: looked at again until some are, for up to 5 minutes.
+minutes=${MERGE_CHECKS_WAIT:-5}
+end=$(($(date +%s) + minutes * 60))
+told=""
+while :; do
+	got=0
+	bad=$(checks_not_green "$pr") || got=$?
+	[ "$got" -eq 2 ] && [ "$(date +%s)" -lt "$end" ] || break
+	[ -n "$told" ] || echo "no checks reported on #$pr yet: waiting for them to start, up to $minutes minutes"
+	told=1
+	sleep 10 || true
+done
+case "$got" in
+0) [ -z "$bad" ] || refuse "checks not green: $bad" ;;
+2) echo "no check started on #$pr in $minutes minutes: it has none" ;;
+*) refuse "could not read the checks of #$pr: ${bad:-no answer}" ;;
+esac
 
 # Only the head that was reviewed and checked: a push in between makes GitHub refuse the merge.
 failed=0

@@ -1224,10 +1224,47 @@ out=$(merge92 --squash); code=$?
 ok "neither review nor qa: merged with no pass, the method the repository asks for" "$code $(way)" "0 squash"
 git fetch -q origin main && git reset -q --hard origin/main
 flow_work three
+# No check reported yet: it waits for them, and decides on them once they start.
+touch "$G/checks-none"
+CLAUDE_CODE_SESSION_ID=$FLW sh "$SC/merge.sh" 92 >"$T/merge.out" 2>&1 &
+mpid=$!
+# merge_nap [<pause>]: the pause merge.sh $mpid takes between two looks at the checks, once it takes one other than
+# <pause>; empty when it ends first.
+merge_nap() {
+	n=0
+	np=""
+	while [ -z "$np" ] && kill -0 "$mpid" 2>/dev/null && [ "$n" -lt 100 ]; do
+		np=$(pgrep -P "$mpid" -x sleep 2>/dev/null | grep -vx "${1:-}" | head -1)
+		[ -n "$np" ] || sleep 0.1
+		n=$((n + 1))
+	done
+	echo "$np"
+}
+nap=$(merge_nap)
+ok "no checks reported yet: it waits for them to start, not merged" "$([ -n "$nap" ] && echo waiting) $(way) | $(cat "$T/merge.out")" "waiting not-merged | no checks reported on #92 yet: waiting for them to start, up to 5 minutes"
+[ -z "$nap" ] || kill "$nap" 2>/dev/null
+nap=$(merge_nap "$nap")
+ok "still none at its next look: it waits on" "$([ -n "$nap" ] && echo waiting) $(way) $(grep -c 'waiting for them to start' "$T/merge.out")" "waiting not-merged 1"
+rm -f "$G/checks-none"
+echo '[{"name":"build","state":"IN_PROGRESS"}]' >"$G/checks-92"
+[ -z "$nap" ] || kill "$nap" 2>/dev/null
+wait "$mpid"; code=$?
+ok "they start: refused while they are not green, naming them" "$code $(way) | $(tail -1 "$T/merge.out")" "1 not-merged | NOT MERGED: checks not green: build: IN_PROGRESS"
+rm -f "$G/checks-92"
+touch "$G/checks-none"
+CLAUDE_CODE_SESSION_ID=$FLW sh "$SC/merge.sh" 92 >"$T/merge.out" 2>&1 &
+mpid=$!
+nap=$(merge_nap)
+rm -f "$G/checks-none"
+[ -z "$nap" ] || kill "$nap" 2>/dev/null
+wait "$mpid"; code=$?
+ok "they start and pass: merged" "$code $(way) $(grep -c '^merged #92 to main (merge)$' "$T/merge.out")" "0 merge 1"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work three-b
 echo "rebase" >"$G/merge-methods"
 touch "$G/checks-none"
-out=$(merge92); code=$?
-ok "no method asked for: the only one the repository allows; no checks at all are green" "$code $(way)" "0 rebase"
+out=$(MERGE_CHECKS_WAIT=0 merge92); code=$?
+ok "no method asked for: the only one the repository allows; no check started in its wait: it has none" "$code $(way) $(printf '%s\n' "$out" | grep -c '^no check started on #92 in 0 minutes: it has none$')" "0 rebase 1"
 rm -f "$G/merge-methods" "$G/checks-none"
 git fetch -q origin main && git reset -q --hard origin/main
 flow_work four
