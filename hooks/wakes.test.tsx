@@ -114,6 +114,51 @@ test('a team session is woken between turns with what was written to it, once', 
   expect(seen.length).toBe(1)
 })
 
+test('the main checkout freed for a session is delivered only while it is free and the session waits in its queue', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  const free = `${NOW / 1000}\tcheckout\tthe main checkout is free: take it now with checkout.sh take\t\n`
+  // A QA agent that took the checkout itself before the wake reached it: it holds it.
+  const files = folder(on, {
+    role: 'qa',
+    status: JSON.stringify({ role: 'qa', repo: 'acme/shop', issue: 42, state: 'working', detail: 'testing in the checkout' }),
+    checkout: `abc-123\n${NOW / 1000}\n42-feature\n`,
+    'checkout.queue': '',
+    wake: free,
+  })
+  const seen = prompts(on)
+  const logs: string[] = []
+  engine(on, logs)
+
+  await $.session.start(START)
+  await clock.advance(6000)
+  expect(logs).toEqual([])
+  expect(seen).toEqual([])
+  expect(files.get('wake-read')).toBe('1\n')
+  // Another session took it before this one: it waits in the queue again, and the line is dropped.
+  files.set('checkout', `other-456\n${NOW / 1000}\n43-other\n`)
+  files.set('checkout.queue', 'abc-123\n')
+  files.set('wake', `${files.get('wake')}${free}`)
+  await clock.advance(6000)
+  expect(seen).toEqual([])
+  expect(files.get('wake-read')).toBe('2\n')
+  // Free, and the session no longer in the queue: dropped too.
+  files.delete('checkout')
+  files.set('checkout.queue', 'other-456\n')
+  files.set('wake', `${files.get('wake')}${free}`)
+  await clock.advance(6000)
+  expect(seen).toEqual([])
+  expect(files.get('wake-read')).toBe('3\n')
+  // Free, with the session in the queue: delivered.
+  files.set('checkout.queue', 'abc-123\nother-456\n')
+  files.set('wake', `${files.get('wake')}${free}`)
+  await clock.advance(6000)
+  expect(logs).toEqual([])
+  expect(seen).toEqual(['for you on GitHub: checkout: the main checkout is free: take it now with checkout.sh take'])
+  expect(files.get('wake-read')).toBe('4\n')
+})
+
 test('a session outside the team is never woken and runs nothing', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
@@ -365,6 +410,8 @@ test('an agent\'s comment is answered only by a later comment to that agent; the
       `${at}\tcheckout\tthe main checkout is free: take it now with checkout.sh take\t`,
       '',
     ].join('\n'),
+    // The main checkout is free, and the session waits in its queue.
+    'checkout.queue': 'abc-123\n',
     // Both agents' comments had reached the tech lead (mentions.sh listed them) before its comments below.
     seen: `${at + 5}\thttps://x/42#c301\n${at + 5}\thttps://x/50#c302\n`,
     commented: [
@@ -645,6 +692,7 @@ test('a question to a tech lead holding for the user goes into its conversation 
     role: 'tech-lead',
     status: JSON.stringify({ role: 'tech-lead', repo: 'acme/shop', state: 'you', detail: 'Come lo chiamiamo?' }),
     wake: [`${at}\tdev #42 on #42\tQuale tabella?\t${link(301)}`, `${at + 10}\tcheckout\tthe main checkout is free: take it now with checkout.sh take\t`, ''].join('\n'),
+    'checkout.queue': 'abc-123\n',
     'dispatcher.alive': String(NOW / 1000),
     'plugin.json': MANIFEST,
   }, ['m1'])

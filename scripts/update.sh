@@ -97,6 +97,10 @@ holding() {
 	lock="$team_state/repos/$(jq -r '.repo // ""' "$sessions_dir/$1/status" 2>/dev/null | tr '/' '_')/checkout"
 	[ "$(sed -n 1p "$lock" 2>/dev/null)" = "$1" ]
 }
+# queued <session id>: it waits in its repository's queue for the main checkout (scripts/checkout.sh).
+queued() {
+	grep -qx "$1" "$team_state/repos/$(jq -r '.repo // ""' "$sessions_dir/$1/status" 2>/dev/null | tr '/' '_')/checkout.queue" 2>/dev/null
+}
 running() { [ "$(as "$1" claude agents --json </dev/null 2>/dev/null | jq --arg s "$2" '[.[] | select(.sessionId == $s and .status != null)] | length')" != 0 ]; }
 gone() {
 	roster=$(jq --arg s "$2" '[.workers[]? | select(.sessionId == $s)] | length' "$(home_of "$1")/daemon/roster.json" 2>/dev/null || echo 0)
@@ -184,6 +188,8 @@ look() {
 		waiting="If you are waiting for something (another agent, the checkout, CI), declare it with sh \"$plugin/scripts/status.sh\" <others|working> \"<what you wait for>\" [--for <minutes>] and end your turn."
 		;;
 	esac
+	# Waiting in the queue for the main checkout, which may have been freed for it around the restart.
+	! queued "$id" || waiting="$waiting You are in the queue for the main checkout: run checkout.sh take now (TAKEN when it is free, QUEUED otherwise)."
 	prompt="The team plugin was updated to $(basename "$plugin") and this session was restarted to load it. Its scripts are now in $plugin/scripts: use this path from now on. Your role's rules may have changed: read $told again now, whole, and follow it from here on (its {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. Commands you started in the background before the restart (a \`main-ci.sh --wait\`, a spike's wait) keep running and their end still reaches you: do not start them again. $waiting"
 	out=$( (cd "$dir" && as "$cfg" claude --bg --resume "$id" "$prompt") </dev/null 2>&1 | head -1)
 	echo "$name: $out"

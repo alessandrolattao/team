@@ -25,7 +25,8 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 //   - between turns it wakes the session, with a prompt of its own, for what was written to it: a GitHub
 //     comment (the dispatcher appends it to `wake`) it has not answered yet on GitHub (the tech lead's always
 //     reach the other sessions, answered or not) and GitHub still has,
-//     the main checkout freed for it, and in a tech lead the messages other repositories left in its inbox
+//     the main checkout freed for it (while it is still free and the session still waits in its queue), and in
+//     a tech lead the messages other repositories left in its inbox
 //     (tell.sh). A session outside the team runs nothing. In a tech lead it records each comment it delivered
 //     in the repository's `seen`, as scripts/mentions.sh does for each one it lists: a write to the asker
 //     answers a question only once the question has reached the tech lead. A done session is never woken: the
@@ -1033,6 +1034,23 @@ async function installedOf($: EngineInterface, folder: string): Promise<{ versio
 // The version this module reloaded the session to, or fell back to a restart for: once per version.
 let reloadedTo = ''
 
+// The from of the wake line scripts/checkout.sh writes when the main checkout is free for the session.
+const CHECKOUT = 'checkout'
+
+// Whether the main checkout is free and this session still waits in its queue (scripts/checkout.sh: the lock's
+// first line names its holder, the queue holds one waiting session per line): only then is its "the main
+// checkout is free" line delivered. With no repository known it cannot tell: the line is delivered.
+async function waitsForCheckout($: EngineInterface, repo: string): Promise<boolean> {
+  if (repo === '') {
+    return true
+  }
+  const dir = `${await rootOf($)}/repos/${repo.replace('/', '_')}`
+  if ((await readText($, `${dir}/checkout`)).split('\n')[0] !== '') {
+    return false
+  }
+  return (await readText($, `${dir}/checkout.queue`)).split('\n').includes(await $.session.id())
+}
+
 // This session holds its repository's main checkout: the lock's first line is its id (scripts/checkout.sh).
 async function holdsCheckout($: EngineInterface, repo: string): Promise<boolean> {
   if (repo === '') {
@@ -1530,8 +1548,9 @@ async function readCarried($: EngineInterface, folder: string, isReload: boolean
 }
 
 // Wakes the session, between turns, with what was written to it since: a GitHub comment the dispatcher
-// appended to `wake` (one line each: time, from, what, link), the main checkout freed for it, and for a tech
-// lead the messages other repositories left in its inbox. Once the model has been stopped a few seconds; a
+// appended to `wake` (one line each: time, from, what, link), the main checkout freed for it (only while it is
+// still free and the session still waits in its queue, waitsForCheckout), and for a tech lead the messages other
+// repositories left in its inbox. Once the model has been stopped a few seconds; a
 // tech lead whose last message asked the user something in its chat holds for the user, who is talking to
 // it, until the user writes to it on GitHub: that is the user talking too, and every fresh line goes with it.
 // While it holds, the agents' comments go into its conversation as a note (carry); the rest waits.
@@ -1559,8 +1578,11 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
   const said = fresh.length > 0 ? await saidOf($, folder) : []
   const repo = role === 'tech-lead' ? (status.repo ?? '') : ''
   const seen = fresh.length > 0 && repo !== '' ? await seenOf($, repo) : new Map<string, number>()
+  // The main checkout freed for the session, only while it is still free and the session still waits for it:
+  // once it holds it, someone else took it, or it left the queue, the line is dropped, read with the rest.
+  const isCheckoutFree = fresh.some(line => line.from === CHECKOUT) ? await waitsForCheckout($, status.repo ?? '') : true
   // First what needs no call to GitHub: the comments answered, and those already found deleted.
-  let kept = fresh.filter(line => !isAnswered(line, said, role, seen) && !gone.has(line.link))
+  let kept = fresh.filter(line => (line.from !== CHECKOUT || isCheckoutFree) && !isAnswered(line, said, role, seen) && !gone.has(line.link))
   const isHolding = () => isInChat && !kept.some(line => commentOf(line.from)?.author === USER)
   if (isHolding()) {
     const agents = kept.filter(isCarriable)

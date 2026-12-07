@@ -764,6 +764,15 @@ EOF
 (cd "$ROOT" && sh "$SC/resume-agents.sh" >/dev/null 2>&1)
 ok "an agent that died between turns, waiting on someone, is resumed" "$(grep -c -- "--bg --resume $DEV2 " "$T/claude.log")" "1"
 ok "and works again" "$(st "$DEV2" state) $(st "$DEV2" detail)" "working resumed after an interruption"
+ok "not in the queue for the main checkout, it is not told to take it" "$(grep -c 'You are in the queue for the main checkout' "$T/claude.log")" "0"
+# Dead again, while it waits in the queue for the main checkout.
+: >"$T/claude.log"
+echo 1 >"$S/$DEV2/alive"
+cp "$R/checkout.queue" "$T/queue.saved" 2>/dev/null || : >"$T/queue.saved"
+echo "$DEV2" >"$R/checkout.queue"
+(cd "$ROOT" && sh "$SC/resume-agents.sh" >/dev/null 2>&1)
+ok "one waiting in the queue for the main checkout is told to take it" "$(grep -- "--bg --resume $DEV2 " "$T/claude.log" | grep -cF 'go on with your work from where you stopped. You are in the queue for the main checkout: run checkout.sh take now (TAKEN when it is free, QUEUED otherwise).')" "1"
+mv "$T/queue.saved" "$R/checkout.queue"
 : >"$T/claude.log"
 echo 1 >"$S/$DEV2/alive"
 cat >"$T/agents.json" <<EOF
@@ -2435,6 +2444,9 @@ touch -d '1 hour ago' "$T/config/projects/repo/$DEV2.jsonl"
 : >"$S/$DEV2/idle"
 echo $(($(date +%s) - 60)) >"$S/$NEW/idle"
 rm -f "$S/$TL1/idle"
+# The second one waits in the queue for the main checkout.
+cp "$R/checkout.queue" "$T/queue.saved" 2>/dev/null || : >"$T/queue.saved"
+echo "$NEW" >"$R/checkout.queue"
 : >"$T/update.out"
 (
 	n=0
@@ -2476,6 +2488,8 @@ ok "a live session resumes on the new version" "$(grep -c -- "--bg --resume $TL1
 ok "it is told its background commands keep running" "$(grep -- "--bg --resume $TL1 " "$T/claude.log" | grep -cF 'Then go on from where you were. Commands you started in the background before the restart (a `main-ci.sh --wait`, a spike'"'"'s wait) keep running and their end still reaches you: do not start them again.')" "1"
 ok "and that its subagents may have been stopped, to start again when their hand-back does not come" "$(grep -- "--bg --resume $TL1 " "$T/claude.log" | grep -cF 'do not start them again. Subagents you started with the Agent tool before the restart may have been stopped: if a hand-back you wait for does not come, start that subagent again.')" "1"
 ok "with no flags, which would start a copy" "$(grep -- '--resume' "$T/claude.log" | grep -c -- '--name')" "0"
+ok "the one waiting in the queue for the main checkout is told to take it, no other" "$(grep -- "--bg --resume $NEW " "$T/claude.log" | grep -cF 'and end your turn. You are in the queue for the main checkout: run checkout.sh take now (TAKEN when it is free, QUEUED otherwise).') $(grep -c 'You are in the queue for the main checkout' "$T/claude.log")" "1 1"
+mv "$T/queue.saved" "$R/checkout.queue"
 new_pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
 ok "a running dispatcher restarts" "$([ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ] && echo yes || echo no) $(grep -c '^dispatcher test_repo: the dispatcher of test/repo runs' "$T/update.out")" "yes 1"
 ok "before any session" "$(grep -e '^dispatcher ' -e ': backgrounded' "$T/update.out" | head -1 | cut -d: -f1)" "dispatcher test_repo"
