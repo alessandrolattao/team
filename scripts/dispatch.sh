@@ -8,8 +8,8 @@
 #   2. turns a question an agent left in its own chat, unanswered for 5 minutes, into a comment to the
 #      repository's tech lead;
 #   3. marks dead sessions stuck (red, in the agent list too), or done when they are developers, reviewers or
-#      QA agents whose issue is closed, and removes finished ones with their worktree, unless a live session is
-#      in it;
+#      QA agents whose issue is closed, and removes finished ones with their worktree and its Compose project,
+#      unless a live session is in it;
 #   4. resumes dead developers, reviewers and QA agents, and starts the reviewers and QA agents asked for;
 #   5. starts a developer for the next workable issue (no cap: the user decides what is ready);
 #   6. writes the board's summary: checkout, queue, main CI, how long the plan usage lasts.
@@ -269,6 +269,12 @@ for f in "$sessions_dir"/*/status; do
 		# the issue's worktree when its folder is there): neither goes while a live session is in it.
 		if [ "$(jq -r .role "$f")" = dev ] && is_worktree "$dir" && ! in_use "$dir" "$id"; then
 			branch=$(jq -r '.branch // ""' "$f")
+			# Its Compose project goes first, named after the worktree's folder as docker compose run there names it
+			# (briefs/dev.md): from /, so that no Compose file is loaded and Compose removes every container, network
+			# and volume labelled with that project. On a project that does not exist it removes nothing.
+			if command -v docker >/dev/null 2>&1; then
+				(cd / && docker compose -p "$(basename "$dir")" down -v) >/dev/null 2>&1 || true
+			fi
 			# Neither goes with work that was not pushed: remove refuses a dirty worktree, -d a branch ahead
 			# of what was pushed.
 			git -C "$root" worktree remove "$dir" >/dev/null 2>&1 || true

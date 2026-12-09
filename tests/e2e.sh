@@ -1,5 +1,5 @@
 #!/bin/sh
-# End-to-end checks of the team plugin with `gh`, `claude` and `clessidra` stubbed, a real local git
+# End-to-end checks of the team plugin with `gh`, `claude`, `clessidra` and `docker` stubbed, a real local git
 # repository, and every state folder redirected into a temporary folder, removed when the run ends.
 #   sh tests/e2e.sh    (from anywhere; prints its checks, ends with passed=<n> failed=<n>, non-zero on a failure)
 set -u
@@ -337,7 +337,31 @@ cat <<JSON
 ]}
 JSON
 EOF
-chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/clessidra"
+# A fake docker: each call in docker.log, "<folder it runs in> | <arguments> | worktree there|gone", whether the
+# worktree beside the main checkout named by -p is still there. The machine's own docker is never reached.
+cat >"$T/bin/docker" <<'EOF'
+#!/bin/sh
+p=$(prev=""; for a in "$@"; do [ "$prev" != -p ] || printf '%s' "$a"; prev=$a; done)
+w=gone
+[ -z "$p" ] || [ ! -d "$TT/repo.worktrees/$p" ] || w=there
+echo "$(pwd) | $* | worktree $w" >>"$TT/docker.log"
+EOF
+chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/clessidra" "$T/bin/docker"
+# nodocker_path: $PATH with each folder that holds a docker replaced by a copy of it without one.
+nodocker_path() {
+	np="" i=0
+	for d in $(printf '%s' "$PATH" | tr ':' ' '); do
+		if [ -e "$d/docker" ]; then
+			i=$((i + 1))
+			mkdir -p "$T/nodocker/$i"
+			ln -s "$d"/* "$T/nodocker/$i/" 2>/dev/null
+			rm -f "$T/nodocker/$i/docker"
+			d="$T/nodocker/$i"
+		fi
+		np="$np${np:+:}$d"
+	done
+	printf '%s' "$np"
+}
 
 # A real repository with an origin, a branch for issue 42 and its worktree. Its URL ends in test/repo, the
 # repository gh resolves. 42 and 43 have theirs where older developers had them, under the main checkout's
@@ -779,15 +803,32 @@ out=$(CLAUDE_CODE_SESSION_ID=$DEV60 sh "$SC/status.sh" working "one more look")
 ok "nor does status.sh move it: it says the state it stays in" "$out $(st "$DEV60" state)" "state: done done"
 date +%s >"$S/$DEV60/alive"
 : >"$T/claude.log"
+: >"$T/docker.log"
 cat >"$T/agents.json" <<EOF
 [{"id":"donejob1","sessionId":"$DEV60","cwd":"$WT/60-done","status":"idle","state":"done"},{"id":"deadjob1","sessionId":"$DEV2","status":null,"state":"blocked"}]
 EOF
 sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "within 2 minutes of done.sh it stays, to end its turn" "$(grep -c 'donejob1' "$T/claude.log") $([ -d "$S/$DEV60" ] && echo yes || echo no)" "0 yes"
+ok "and so does its Compose project" "$(cat "$T/docker.log")" ""
 jq ".since = $(($(date +%s) - 121))" "$S/$DEV60/status" >"$S/$DEV60/status.t" && mv "$S/$DEV60/status.t" "$S/$DEV60/status"
 sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "after 2 minutes it is stopped and removed" "$(grep -c -x -e 'stop donejob1' -e 'rm donejob1' "$T/claude.log") $([ -d "$S/$DEV60" ] && echo yes || echo no)" "2 no"
 ok "with its clean worktree and its pushed branch" "$([ -d "$WT/60-done" ] && echo yes || echo no) $(git -C "$ROOT" branch --list 60-done | wc -l | tr -d ' ')" "no 0"
+ok "its Compose project, named after the worktree's folder, is taken down first, from / so no Compose file is loaded" "$(cat "$T/docker.log")" "/ | compose -p 60-done down -v | worktree there"
+
+echo "== dispatch.sh: with no docker on the machine, a done developer goes with its worktree, and nothing of Compose runs"
+git -C "$ROOT" branch -q 62-nodocker
+git -C "$ROOT" push -q origin 62-nodocker
+git -C "$ROOT" worktree add -q "$WT/62-nodocker" 62-nodocker
+DEV62=22222222-0000-0000-0000-000000000062
+(cd "$WT/62-nodocker" && sh "$SC/role.sh" "$DEV62" dev 62 62-nodocker >/dev/null && CLAUDE_CODE_SESSION_ID=$DEV62 sh "$SC/done.sh" "pushed" >/dev/null)
+jq ".since = $(($(date +%s) - 121))" "$S/$DEV62/status" >"$S/$DEV62/status.t" && mv "$S/$DEV62/status.t" "$S/$DEV62/status"
+nd=$(nodocker_path)
+ok "that PATH has no docker" "$(PATH=$nd command -v docker || echo none)" "none"
+: >"$T/docker.log"
+PATH=$nd sh "$SC/dispatch.sh" >/dev/null 2>&1
+ok "the developer goes, with its worktree and its branch, and no docker runs" "$([ -d "$S/$DEV62" ] && echo yes || echo no) $([ -d "$WT/62-nodocker" ] && echo yes || echo no) $(git -C "$ROOT" branch --list 62-nodocker | wc -l | tr -d ' ') [$(cat "$T/docker.log")]" "no no 0 []"
+git -C "$ROOT" push -q origin --delete 62-nodocker
 
 echo "== dispatch.sh: a done developer's worktree and branch stay while another live session is in them"
 # The issue was paused, then made ready again: a new developer started in its worktree (start-dev.sh reuses it)
@@ -808,8 +849,10 @@ ended
 (cd "$WT/61-again" && sh "$SC/role.sh" "$NEW61" dev 61 61-again >/dev/null)
 date +%s >"$S/$NEW61/alive"
 echo '[{"id":"deadjob1","sessionId":"'"$DEV2"'","status":null,"state":"blocked"}]' >"$T/agents.json"
+: >"$T/docker.log"
 sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "the done developer goes; its worktree and branch stay, the new developer alive in them" "$(kept)" "no yes 1"
+ok "and so does their Compose project" "$(grep -c '61-again' "$T/docker.log")" "0"
 ended
 echo 1 >"$S/$NEW61/alive"
 echo '[{"id":"new61job","sessionId":"'"$NEW61"'","cwd":"'"$WT/61-again"'","status":"idle","state":"blocked"},{"id":"deadjob1","sessionId":"'"$DEV2"'","status":null,"state":"blocked"}]' >"$T/agents.json"
@@ -1550,6 +1593,7 @@ ok "the session starts there" "$(cat "$S/$NEW/cwd" 2>/dev/null)" "$WT/44-new-thi
 ok "nothing of it under the main checkout's tree" "$(find "$ROOT" -path "$ROOT/.git" -prune -o -name '44-new-thing*' -print | wc -l | tr -d ' ')" "0"
 ok "the brief names the issue" "$(grep -c 'You are the developer of issue #44 of test/repo' "$T/claude.log")" "1"
 ok "and that worktree" "$(grep -c "in the worktree \`$WT/44-new-thing\`" "$T/claude.log")" "1"
+ok "the brief sends the developer to its own Compose project, never to the main checkout: no checkout.sh" "$(grep -c 'docker compose port <service> <port>' "$T/claude.log") $(grep -c 'checkout\.sh' "$W/briefs/dev.md")" "1 0"
 sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "the next minute it is not started again" "$(grep -c -- '--name repo · dev #44' "$T/claude.log")" "1"
 CLAUDE_CODE_SESSION_ID=$NEW sh "$SC/issue-status.sh" 44 in_review >/dev/null
