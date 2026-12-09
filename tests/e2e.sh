@@ -3089,6 +3089,13 @@ rm -f "$H/fails-e2e"
 echo "== no write through GitHub's GraphQL API where REST has an endpoint"
 ok "no gh issue comment, issue create, issue edit or label create" "$(cat "$G/unhandled" 2>/dev/null | grep -c -E '^(issue (comment|create|edit)|label create) ')" "0"
 
+echo "== hooks/sessions.tsx writes every file in one step, through writeText"
+# A plain $.fs.write is not one step: a reader can find the file empty or part written. The module holds one, in
+# writeText, which writes a temporary file and moves it onto the file; the top-level function each call is in.
+ok "one \$.fs.write( in the module, writeText's" "$(grep -o -F '$.fs.write(' "$W/hooks/sessions.tsx" | grep -c '') $(awk '
+	/^(export )?(async )?function / { match($0, /function [A-Za-z0-9_]+/); f = substr($0, RSTART + 9, RLENGTH - 9) }
+	index($0, "$.fs.write(") { print f }' "$W/hooks/sessions.tsx")" "1 writeText"
+
 echo
 [ ! -f "$G/unhandled" ] || { echo "unhandled gh calls:"; sort -u "$G/unhandled"; }
 echo "passed=$pass failed=$fail"
