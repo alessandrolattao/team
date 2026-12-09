@@ -1001,6 +1001,88 @@ test('a note still waiting for its request when the plugin reloads in place is c
   expect(files.get('carried')).toBe('')
 })
 
+// The agents other than a tech lead, by role, with the issue they work on.
+for (const role of ['dev', 'review', 'qa', 'spike'] as const) {
+  test(`a comment to a ${role} busy in a turn, the user's too, goes into its conversation, and the turn's end wakes nobody for it`, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.env(on, { HOME: '/home/u' })
+    on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+    const files = folder(on, {
+      role,
+      status: JSON.stringify({ role, repo: 'acme/shop', issue: 42, state: 'working', detail: 'at work' }),
+      // A developer's pane read GitHub a moment ago: not again in this test.
+      github: JSON.stringify({ at: NOW / 1000 }),
+    })
+    const session = mock.session(on)
+    const seen = prompts(on)
+    const logs: string[] = []
+    const runs = engine(on, logs, '9.9.9', [], github([]))
+    turns(on)
+    requests(on)
+
+    await $.session.start(START)
+    await $.turn.start({ text: 'go on', turnId: 't1' })
+    await request($)
+    // The tech lead and the user write to it while the turn runs.
+    files.set('wake', [`${NOW / 1000}\ttech lead on #42\tFermati\t${link(301)}`, `${NOW / 1000 + 1}\tthe user on #42\tAspetta il rilascio\t${link(302)}`, ''].join('\n'))
+    await clock.advance(2000)
+    expect(notes(session)).toEqual([`for you on GitHub: tech lead on #42: Fermati (${link(301)}); the user on #42: Aspetta il rilascio (${link(302)})`])
+    expect([...lookups(runs)].sort()).toEqual([301, 302].map(id => `gh api repos/acme/shop/issues/comments/${id} --silent`))
+    await clock.advance(4000)
+    expect(notes(session).length).toBe(1)
+    // The turn's next request carries it.
+    await request($, 't1', 1)
+    await clock.settle()
+    await $.turn.complete({ answer: 'fermo', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+
+    await clock.advance(10000)
+    expect(logs).toEqual([])
+    expect(seen).toEqual([])
+    expect(files.get('wake-read')).toBe('2\n')
+    expect(files.get('carried')).toBe('')
+    // The repository's `seen` is its tech lead's alone.
+    expect(files.has('seen')).toBe(false)
+    expect(notes(session).length).toBe(1)
+  })
+}
+
+for (const [from, isAnswer] of [['tech lead', true], ['qa #42', false]] as const) {
+  test(`a developer that asked the tech lead in a turn ${isAnswer ? "stops waiting once the tech lead's answer is carried" : 'still waits after a note from someone else'}`, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.env(on, { HOME: '/home/u' })
+    on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+    const files = folder(on, { role: 'dev', status: JSON.stringify({ role: 'dev', issue: 42, state: 'working', detail: 'at work' }) })
+    const session = mock.session(on)
+    const seen = prompts(on)
+    const logs: string[] = []
+    engine(on, logs, '9.9.9', [], github([]))
+    turns(on)
+    requests(on)
+
+    await $.session.start(START)
+    await $.turn.start({ text: 'go on', turnId: 't1' })
+    await request($)
+    // comment.sh asks the tech lead a minute in; the comment comes after the question.
+    const asked = NOW / 1000 + 60
+    files.set('status', JSON.stringify({ role: 'dev', issue: 42, state: 'others', detail: 'waits for tech lead: which table?', since: asked, waits_on: 'tech lead' }))
+    files.set('wake', `${asked + 30}\t${from} on #42\tla tabella users\t${link(301)}\n`)
+    await clock.advance(2000)
+    expect(notes(session).length).toBe(1)
+    await request($, 't1', 1)
+    await clock.settle()
+    let status = statusOf(files)
+    expect(`${status.state} · ${status.detail} · ${status.waits_on}`).toBe(isAnswer ? 'working · answered by tech lead · undefined' : 'others · waits for tech lead: which table? · tech lead')
+    await $.turn.complete({ answer: 'fatto', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+
+    await clock.advance(10000)
+    expect(logs).toEqual([])
+    expect(seen).toEqual([])
+    status = statusOf(files)
+    expect(status.resume_to).toBe(undefined)
+    expect(`${status.state} · ${status.waits_on}`).toBe(isAnswer ? 'working · undefined' : 'others · tech lead')
+  })
+}
+
 test('the user writing to a team session ends its wait; the plugin\'s own prompts do not', async ($, on) => {
   mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
@@ -1447,4 +1529,33 @@ test('a done session stays done when a turn of its fails, the user writes to it 
   expect(state()).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
   await clock.advance(25 * 60 * 1000)
   expect(state()).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
+})
+
+test('a done session busy in a turn gets no note: what is written to it is dropped, as between turns', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  const files = folder(on, { role: 'dev', status: JSON.stringify(DONE) })
+  const session = mock.session(on)
+  const seen = prompts(on)
+  const logs: string[] = []
+  const runs = engine(on, logs, '9.9.9', [], github([]))
+  turns(on)
+  requests(on)
+
+  await $.session.start(START)
+  // The turn that ran done.sh is still writing its last answer.
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  await request($)
+  files.set('wake', `${NOW / 1000}\ttech lead on #42\tGrazie\t${link(301)}\n`)
+  await clock.advance(6000)
+  expect(notes(session)).toEqual([])
+  expect(lookups(runs)).toEqual([])
+  await $.turn.complete({ answer: 'fatto', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+
+  await clock.advance(10000)
+  expect(logs).toEqual([])
+  expect(seen).toEqual([])
+  expect(files.get('wake-read')).toBe('1\n')
+  expect(statusOf(files).state).toBe('done')
 })

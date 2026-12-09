@@ -33,9 +33,10 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 //     lines that wait for it are dropped.
 //   - in a tech lead that holds for the user in its chat, or is busy in a turn, the agents' comments written to
 //     it go into the conversation as a note instead ($.session.append), which the model reads at its next
-//     request: no new turn. One counts as delivered, and `seen`, once a request of the main loop carries it. A
-//     note still waiting for its request when the process ends goes with it: the new process reads it back as
-//     not carried, and a wake delivers its comment.
+//     request: no new turn. So do, in any other session busy in a turn (not done), the comments written to it,
+//     the user's too. One counts as delivered, and in a tech lead `seen`, once a request of the main loop
+//     carries it. A note still waiting for its request when the process ends goes with it: the new process
+//     reads it back as not carried, and a wake delivers its comment.
 //   - a session whose turn ended on an API error, the usage limit among them, is alive and waits: it wakes it
 //     once the limit has reset, at the reset time the dispatcher reads for the board's usage line, the first
 //     one found after the stop and kept for it, or 5 hours after the stop while none is found; once per stop,
@@ -1270,10 +1271,11 @@ async function tick($: EngineInterface): Promise<void> {
       }
       await apply($, 'name', 'rename', await readText($, `${folder}/name`), nowMs)
       await apply($, 'color', 'color', COLORS[status.state ?? ''] ?? '', nowMs)
-    } else if (role === 'tech-lead') {
-      // In a turn, a tech lead reads what the agents write to it at its next request, as a note.
+    } else if (role === 'tech-lead' || status.state !== 'done') {
+      // In a turn, a session reads what is written to it at its next request, as a note: a tech lead what the
+      // agents write, any other session the user's comments too. A done one, nothing: its lines are dropped.
       try {
-        await carryInTurn($, folder, status)
+        await carryInTurn($, folder, role, status)
       } catch (err) {
         $.ui.log(`team: note: ${String(err)}`)
       }
@@ -1434,24 +1436,25 @@ async function withoutDeleted($: EngineInterface, folder: string, lines: WakeLin
   return lines.filter((_, i) => !deleted[i])
 }
 
-// An agent's comment in a tech lead's `wake`, carried in a note, by link: from whom (a wake line's from) and when
-// the main loop's request that carried it started, 0 while it waits for one. One line of the session's `carried`
-// each, <time> <from> <link>, until a wake has read every line of `wake` up to it.
-type Carried = { at: number; from: string; link: string }
+// A comment in a session's `wake`, carried in a note, by link: from whom (a wake line's from), when the main
+// loop's request that carried it started, 0 while it waits for one, and when it was written (a wake line's
+// time, 0 when unknown), which decides whether it ends a wait as a wake would (answered). One line of the
+// session's `carried` each, <at> <from> <link> <time>, until a wake has read every line of `wake` up to it.
+type Carried = { at: number; from: string; link: string; time: number }
 
 async function carriedOf($: EngineInterface, folder: string): Promise<Carried[]> {
   return (await readText($, `${folder}/carried`))
     .split('\n')
     .filter(line => line !== '')
     .map(line => {
-      const [at = '', from = '', link = ''] = line.split('\t')
-      return { at: Number(at) || 0, from, link }
+      const [at = '', from = '', link = '', time = ''] = line.split('\t')
+      return { at: Number(at) || 0, from, link, time: Number(time) || 0 }
     })
     .filter(note => note.link !== '')
 }
 
 async function writeCarried($: EngineInterface, folder: string, notes: Carried[]): Promise<void> {
-  await writeText($, `${folder}/carried`, notes.map(note => `${note.at}\t${note.from}\t${note.link}\n`).join(''))
+  await writeText($, `${folder}/carried`, notes.map(note => `${note.at}\t${note.from}\t${note.link}\t${note.time}\n`).join(''))
 }
 
 // `carried` is written between turns and at a request of the turn: one write after the other.
@@ -1468,18 +1471,18 @@ let pending: Carried[] = []
 // The links whose note the engine refused, or failed to append: a wake delivers them, as before notes.
 const refused = new Set<string>()
 
-// A comment of an agent (a developer, a reviewer, a QA agent, a spike, another repository's tech lead), not the
-// user's, whose note the engine did not refuse.
-function isCarriable(line: WakeLine): boolean {
+// A GitHub comment whose note the engine did not refuse: in a tech lead, an agent's (a developer, a reviewer, a
+// QA agent, a spike, another repository's tech lead), not the user's; in any other session, anyone's.
+function isCarriable(line: WakeLine, role: string): boolean {
   const comment = commentOf(line.from)
-  return comment !== null && comment.author !== USER && line.link !== '' && !refused.has(line.link)
+  return comment !== null && (role !== 'tech-lead' || comment.author !== USER) && line.link !== '' && !refused.has(line.link)
 }
 
-// Appends lines a wake has checked (isAnswered, isGone) to a tech lead's conversation as one note, which the
+// Appends lines a wake has checked (isAnswered, isGone) to the session's conversation as one note, which the
 // model reads at the next request of its main loop, its next turn's first when none runs: who wrote, on which
 // issue, the first line and the link, as a wake says them. They wait in `carried` for that request.
-async function carry($: EngineInterface, folder: string, lines: WakeLine[]): Promise<void> {
-  const fresh = lines.filter(isCarriable)
+async function carry($: EngineInterface, folder: string, role: string, lines: WakeLine[]): Promise<void> {
+  const fresh = lines.filter(line => isCarriable(line, role))
   if (fresh.length === 0) {
     return
   }
@@ -1490,7 +1493,7 @@ async function carry($: EngineInterface, folder: string, lines: WakeLine[]): Pro
     if (lines.length === 0) {
       return
     }
-    const added = lines.map(line => ({ at: 0, from: line.from, link: line.link }))
+    const added = lines.map(line => ({ at: 0, from: line.from, link: line.link, time: line.time > 0 ? line.time : 0 }))
     const text = `for you on GitHub: ${lines.map(line => line.text).join('; ')}`
     let reason: string | undefined
     try {
@@ -1511,13 +1514,14 @@ async function carry($: EngineInterface, folder: string, lines: WakeLine[]): Pro
   })
 }
 
-// A tech lead busy in a turn: the agents' lines that arrived, not carried yet, are checked as a wake checks
-// them and appended as a note.
-async function carryInTurn($: EngineInterface, folder: string, status: Status): Promise<void> {
+// A session busy in a turn: the lines that arrived, not carried yet, that it may carry (isCarriable) are checked
+// as a wake checks them and appended as a note.
+async function carryInTurn($: EngineInterface, folder: string, role: string, status: Status): Promise<void> {
+  const isTechLead = role === 'tech-lead'
   const repo = status.repo ?? ''
   const { unread } = await unreadOf($, folder)
-  let lines = unread.filter(line => isCarriable(line) && !gone.has(line.link))
-  if (repo === '' || lines.length === 0) {
+  let lines = unread.filter(line => isCarriable(line, role) && !gone.has(line.link))
+  if ((isTechLead && repo === '') || lines.length === 0) {
     return
   }
   const known = new Set((await carriedOf($, folder)).map(note => note.link))
@@ -1526,15 +1530,16 @@ async function carryInTurn($: EngineInterface, folder: string, status: Status): 
     return
   }
   const said = await saidOf($, folder)
-  const seen = await seenOf($, repo)
-  lines = lines.filter(line => !isAnswered(line, said, 'tech-lead', seen))
+  const seen = isTechLead ? await seenOf($, repo) : new Map<string, number>()
+  lines = lines.filter(line => !isAnswered(line, said, role, seen))
   if (lines.length > 0) {
-    await carry($, folder, await withoutDeleted($, folder, lines))
+    await carry($, folder, role, await withoutDeleted($, folder, lines))
   }
 }
 
-// A request of the main loop carried the notes appended before it started: their lines have reached the tech
-// lead now, recorded in the repository's `seen`, and a line from the one it waits on ends that wait (answered).
+// A request of the main loop carried the notes appended before it started: their lines have reached the session
+// now, in a tech lead recorded in the repository's `seen`, and a line from the one it waits on ends that wait
+// (answered).
 async function carriedNow($: EngineInterface, notes: Carried[]): Promise<void> {
   const folder = await folderOf($)
   const now = Math.floor((await $.clock.now()) / 1000)
@@ -1543,11 +1548,12 @@ async function carriedNow($: EngineInterface, notes: Carried[]): Promise<void> {
     const all = await carriedOf($, folder)
     await writeCarried($, folder, all.map(note => (note.at === 0 && links.has(note.link) ? { ...note, at: now } : note)))
   })
+  const role = await readText($, `${folder}/role`)
   const status = await readStatus($, folder)
-  if (status.repo) {
+  if (role === 'tech-lead' && status.repo) {
     await noteSeen($, status.repo, [...links])
   }
-  await answered($, folder, 'tech-lead', notes, now)
+  await answered($, folder, role, notes, now)
 }
 
 // A wake read every line of `wake`: the notes of the lines it read itself are dropped, as are those a request
@@ -1615,7 +1621,7 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
   const isInChat = role === 'tech-lead' && status.state === 'you' && (status.asked_on ?? null) === null
   const parts: string[] = []
   const { count, unread: arrived } = await unreadOf($, folder)
-  const notes = role === 'tech-lead' && arrived.length > 0 ? await carriedOf($, folder) : []
+  const notes = arrived.length > 0 ? await carriedOf($, folder) : []
   const noted = new Map(notes.map(note => [note.link, note.at]))
   const fresh = arrived.filter(line => {
     const at = noted.get(line.link)
@@ -1631,9 +1637,9 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
   let kept = fresh.filter(line => (line.from !== CHECKOUT || isCheckoutFree) && !isAnswered(line, said, role, seen) && !gone.has(line.link))
   const isHolding = () => isInChat && !kept.some(line => commentOf(line.from)?.author === USER)
   if (isHolding()) {
-    const agents = kept.filter(isCarriable)
+    const agents = kept.filter(line => isCarriable(line, role))
     if (repo !== '' && agents.length > 0) {
-      await carry($, folder, await withoutDeleted($, folder, agents))
+      await carry($, folder, role, await withoutDeleted($, folder, agents))
     }
     return
   }
@@ -1645,7 +1651,7 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
     }
     if (isHolding()) {
       if (repo !== '') {
-        await carry($, folder, kept)
+        await carry($, folder, role, kept)
       }
       return
     }
@@ -1860,7 +1866,7 @@ export const register: Register = on => {
       await reloadedPrompt($, folder, role)
     }
     // The notes appended before a reload or a restart, still waiting for their request.
-    if (role === 'tech-lead') {
+    if (role !== '') {
       await readCarried($, folder, isReload)
     }
     await $.command.register({ name: 'team', description: 'Open the team pane: the project, its agents by state, the summary' })
