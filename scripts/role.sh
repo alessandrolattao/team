@@ -9,6 +9,7 @@
 # started: when the script that started a developer, a reviewer or a QA agent launched it (epoch seconds), recorded once
 # and never overwritten, so a resume keeps it: the agent read the issue with all its comments after it, so the
 # dispatcher wakes it for none written before (dispatch.sh).
+# It makes the session's folder: status_set and state_set never do (session-dir.sh).
 # From then on the hooks module keeps the session's heartbeat and color, and wakes it between turns when there
 # is something for it, and hooks/revive.sh resumes a tech lead after the machine restarts.
 set -eu
@@ -51,6 +52,7 @@ tech-lead)
 		fi
 	done
 	name=$(tech_lead_name)
+	mkdir -p "$sessions_dir/$id"
 	status_set "$id" --arg r tech-lead --arg repo "$repo_full" --arg n "$name" --arg p "$place" \
 		'.role = $r | .repo = $repo | .name = $n | .place = $p | del(.issue) | del(.topic)'
 	state_set "$id" working "with you"
@@ -69,6 +71,7 @@ dev | review | qa)
 	review) name=$(review_name "$issue" "$title" "$stage") ;;
 	*) name=$(qa_name "$issue" "$title" "$stage") ;;
 	esac
+	mkdir -p "$sessions_dir/$id"
 	status_set "$id" --arg r "$role" --arg repo "$repo_full" --arg n "$name" --argjson i "$issue" --arg t "$title" \
 		--arg p "$place" --arg b "$branch" --arg s "$stage" --arg st "$started" \
 		'.role = $r | .repo = $repo | .name = $n | .issue = $i | .title = $t | .place = $p | .branch = $b | .stage = $s
@@ -77,6 +80,7 @@ dev | review | qa)
 	;;
 spike)
 	name=$(spike_name "${arg:?topic}")
+	mkdir -p "$sessions_dir/$id"
 	status_set "$id" --arg r spike --arg repo "$repo_full" --arg n "$name" --arg t "$arg" --arg p "$place" \
 		'.role = $r | .repo = $repo | .name = $n | .topic = $t | .place = $p'
 	state_set "$id" working "analyzing"

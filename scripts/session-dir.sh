@@ -38,12 +38,13 @@ want() {
 	mv "$sessions_dir/$1/$2.tmp" "$sessions_dir/$1/$2"
 }
 
-# status_set <session-id> <jq filter> [jq args...]: changes a session's status in one step.
+# status_set <session-id> <jq filter> [jq args...]: changes a session's status in one step, where its folder is: it
+# never makes one (role.sh does), so a session already removed, or one outside the team, gets none.
 status_set() {
 	id=$1
 	shift
 	file="$sessions_dir/$id/status"
-	mkdir -p "$sessions_dir/$id"
+	[ -d "$sessions_dir/$id" ] || return 0
 	tmp="$file.$$.tmp"
 	{ cat "$file" 2>/dev/null || echo '{}'; } | jq -c "$@" >"$tmp" 2>/dev/null && mv "$tmp" "$file" || rm -f "$tmp"
 }

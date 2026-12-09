@@ -388,6 +388,16 @@ date +%s >"$S/$DEV2/alive"
 cd "$ROOT" || exit 1
 sh "$SC/role.sh" "$SPK" spike "flaky ci" >/dev/null
 
+echo "== status_set and state_set: never the folder of a session that is not there"
+# A session already removed, or one outside the team: what a script sets for it leaves nothing behind, and only
+# role.sh makes a session's folder.
+GHOST=99999999-0000-0000-0000-000000000099
+out=$(CLAUDE_CODE_SESSION_ID=$GHOST sh "$SC/status.sh" working "one more look" 2>/dev/null); code=$?
+ok "status.sh for a session with no folder: no folder" "$code $([ -e "$S/$GHOST" ] && echo folder || echo none)" "0 none"
+sh -c '. "$1/session-dir.sh"; state_set "$2" stuck "session stopped"; status_set "$2" ".waits_on = \"tech lead\""' _ "$SC" "$GHOST"; code=$?
+ok "state_set and status_set for one removed meanwhile: no folder" "$code $([ -e "$S/$GHOST" ] && echo folder || echo none)" "0 none"
+ok "role.sh makes the folder it registers" "$(st "$SPK" role) $(cat "$S/$SPK/role" 2>/dev/null)" "spike spike"
+
 echo "== comment.sh"
 tab=$(printf '\t')
 : >"$G/rest.log"
@@ -1620,6 +1630,11 @@ printf 'Il report\n' >"$report"
 echo '[{"id":"abcd5678","sessionId":"'"$SPB"'","state":"done"}]' >"$T/agents.json"
 out=$(PATH="$T/nosleep:$PATH" sh "$SC/spike.sh" --wait abcd5678 "$report" 1 2>&1); code=$?
 ok "once the permission is granted and it ends: its report, and it is done" "$code $(printf '%s\n' "$out" | tail -1) $(st "$SPB" state)" "0 Il report done"
+# A spike whose session was removed before the wait ended: done, with no folder left behind to mark so.
+SPG=abcd9999-0000-0000-0000-000000000003
+echo '[{"id":"abcd9999","sessionId":"'"$SPG"'","state":"done"}]' >"$T/agents.json"
+out=$(PATH="$T/nosleep:$PATH" sh "$SC/spike.sh" --wait abcd9999 "$report" 1 2>&1); code=$?
+ok "a spike already removed: its report, and no folder made for it" "$code $(printf '%s\n' "$out" | tail -1) $([ -e "$S/$SPG" ] && echo folder || echo none)" "0 Il report none"
 rm -rf "${S:?}/$SPB" "$report"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 CLAUDE_CODE_SESSION_ID=$QA sh "$SC/done.sh" "fatto" >/dev/null 2>&1; code=$?
