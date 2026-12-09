@@ -112,10 +112,12 @@ case "$*" in
 	if [ -f "$G/race-$n" ] && [ "$all" != "[]" ]; then all=$(printf '%s' "$all" | jq --arg n "$n" '[{id: 0.5, user: {login: "tester"}, body: "**dispatcher · other-9999** takes #\($n)"}] + .'); fi
 	printf '%s\n' "$all" ;;
 "api -X DELETE repos/test/repo/issues/comments/"*) rm -f "$G/comments/"*".${4##*/}" ;;
-# A branch deleted through the REST API: gone from origin. GitHub decodes the percent-encoding of its name.
+# A branch deleted through the REST API: gone from origin. GitHub decodes the percent-encoding of its name: here,
+# the branch of origin whose name, each part percent-encoded, is the one in the URL; none, nothing is deleted.
 "api -X DELETE repos/test/repo/git/refs/heads/"*)
-	b=$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "${4#repos/test/repo/git/refs/heads/}")
-	git -C "$TT/test/repo.git" update-ref -d "refs/heads/$b" ;;
+	b=$(git -C "$TT/test/repo.git" for-each-ref --format='%(refname:lstrip=2)' refs/heads |
+		jq -Rr --arg e "${4#repos/test/repo/git/refs/heads/}" 'select(split("/") | map(@uri) | join("/") == $e)')
+	[ -z "$b" ] || git -C "$TT/test/repo.git" update-ref -d "refs/heads/$b" ;;
 # An issue closed through the REST API: closed-<n>, which its state then says. With close-fails, GitHub refuses.
 "api -X PATCH repos/test/repo/issues/"*" -f state=closed "*)
 	[ ! -f "$G/close-fails" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
