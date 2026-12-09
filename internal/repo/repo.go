@@ -1,0 +1,624 @@
+// Package repo is the repository a command runs in (its main checkout or a worktree), the names of its
+// sessions, and a few counts.
+package repo
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/alessandrolattao/team/internal/fsx"
+	"github.com/alessandrolattao/team/internal/gh"
+	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/proc"
+	"github.com/alessandrolattao/team/internal/run"
+	"github.com/alessandrolattao/team/internal/state"
+)
+
+// Repo is the repository a command runs in.
+type Repo struct {
+	IO        run.IO
+	Full      string // <owner>/<name>, as gh resolves it here
+	Short     string // <name>
+	Key       string // <owner>_<name>
+	Dir       string // its state folder, <team state>/repos/<key>
+	Root      string // the main checkout, from any worktree of it
+	Worktrees string // the developers' worktrees: <main checkout>.worktrees
+
+	listing     []*ojson.Object
+	listingRead bool
+}
+
+// Resolve is the repository of io.Cwd. When gh cannot resolve it (no network, no login, not a repository), it
+// says so and fails before any state is read or written: with no repository its key would be empty, and every
+// path of its state folder repos//... prog names the command in that line ("team comment").
+func Resolve(io run.IO, prog string) (*Repo, error) {
+	r := gh.Run(io.Cwd, "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+	io.ErrRaw(r.Stderr)
+	full := ""
+	if r.OK() {
+		full = r.Out()
+	}
+	if full == "" {
+		return nil, io.Fail(1, prog+": the GitHub repository of "+io.Cwd+" cannot be resolved (gh repo view failed): stopped before reading or writing any state")
+	}
+	_, short, _ := strings.Cut(full, "/")
+	rp := &Repo{IO: io, Full: full, Short: short, Key: state.Key(full)}
+	rp.Dir = state.RepoDir(rp.Key)
+	common := proc.Run(io.Cwd, "git", "rev-parse", "--git-common-dir")
+	io.ErrRaw(common.Stderr)
+	c := common.Out()
+	if !filepath.IsAbs(c) {
+		c = filepath.Join(io.Cwd, c)
+	}
+	rp.Root = filepath.Clean(filepath.Join(c, ".."))
+	rp.Worktrees = rp.Root + ".worktrees"
+	if err := os.MkdirAll(rp.Dir, 0o755); err != nil {
+		return nil, io.Fail(1, err.Error())
+	}
+	return rp, nil
+}
+
+// Path is a file of the repository's state folder.
+func (r *Repo) Path(name ...string) string { return filepath.Join(append([]string{r.Dir}, name...)...) }
+
+// IsWorktree tells whether the folder is a developer's worktree, beside the main checkout or an older one under
+// it (<main checkout>/.claude/worktrees/).
+func (r *Repo) IsWorktree(dir string) bool {
+	return strings.HasPrefix(dir, r.Worktrees+"/") || strings.HasPrefix(dir, r.Root+"/.claude/worktrees/")
+}
+
+// AgentsHere is the agent list (claude agents --json --all) of the sessions started in the main checkout, an
+// older worktree under it included, or in a worktree beside it. --cwd takes one folder, and the CLI matches a
+// session in <main checkout>/.claude/worktrees/<x> by the main checkout but any other by its own cwd: the main
+// checkout's listing has the older worktrees' sessions, and only the second one has those beside it.
+func (r *Repo) AgentsHere() []*ojson.Object {
+	var all []*ojson.Object
+	for _, dir := range []string{r.Root, r.Worktrees} {
+		res := proc.Run(r.IO.Cwd, "claude", "agents", "--json", "--all", "--cwd", dir)
+		text := "[]"
+		if res.OK() {
+			text = res.Stdout
+		}
+		list, ok := Agents(text)
+		if !ok {
+			return nil
+		}
+		all = append(all, list...)
+	}
+	return all
+}
+
+// Agents reads an agent list, and whether it is one.
+func Agents(text string) ([]*ojson.Object, bool) {
+	v, err := ojson.ParseValue([]byte(text))
+	if err != nil {
+		return nil, false
+	}
+	if v == nil {
+		return nil, true
+	}
+	list, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	var out []*ojson.Object
+	for _, e := range list {
+		if o, ok := e.(*ojson.Object); ok {
+			out = append(out, o)
+		}
+	}
+	return out, true
+}
+
+// Listing is the agent list (AgentsHere), read once per command, the first time it is needed.
+func (r *Repo) Listing() []*ojson.Object {
+	if !r.listingRead {
+		r.listing = r.AgentsHere()
+		r.listingRead = true
+	}
+	return r.listing
+}
+
+// SetListing is the agent list to use from now on.
+func (r *Repo) SetListing(l []*ojson.Object) {
+	r.listing = l
+	r.listingRead = true
+}
+
+// BaseBranch is the default branch, asked once.
+func (r *Repo) BaseBranch() string {
+	f := r.Path("base")
+	if !fsx.NonEmpty(f) {
+		res := gh.Run(r.IO.Cwd, "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
+		r.IO.ErrRaw(res.Stderr)
+		_ = os.WriteFile(f, []byte(res.Stdout), 0o644) // as the shell's redirect: what gh printed, or nothing
+	}
+	return fsx.Read(f)
+}
+
+var (
+	trailingSlashes = regexp.MustCompile(`/*$`)
+	dotGit          = regexp.MustCompile(`\.git$`)
+	ownerName       = regexp.MustCompile(`^.*[:/]([^:/]*/[^:/]*)$`)
+)
+
+// OfURL is the <owner>/<name> a git remote's URL names, in its SSH (git@<host>:<owner>/<name>,
+// ssh://git@<host>/<owner>/<name>) or HTTPS (https://<host>/<owner>/<name>) form, with or without .git.
+func OfURL(url string) string {
+	s := trailingSlashes.ReplaceAllString(url, "")
+	s = dotGit.ReplaceAllString(s, "")
+	return ownerName.ReplaceAllString(s, "$1")
+}
+
+// Remote is the name of the git remote whose fetch URL is the repository gh resolves here (its default, gh repo
+// set-default), whatever it is called: every fetch, pull and remote branch the CLI, the briefs and the hooks
+// module read goes through it. The URL matches on <owner>/<name> alone, so a host from ~/.ssh/config does too;
+// the first such remote, when several are. Written in the repository's state folder, `remote`, for the hooks
+// module. With none it says which repository and how to add the remote, and fails.
+func (r *Repo) Remote() (string, bool) {
+	names := proc.Run(r.IO.Cwd, "git", "-C", r.Root, "remote")
+	for name := range strings.FieldsSeq(names.Stdout) {
+		url := proc.Run(r.IO.Cwd, "git", "-C", r.Root, "remote", "get-url", name)
+		if !url.OK() {
+			continue
+		}
+		if !strings.EqualFold(OfURL(url.Out()), r.Full) {
+			continue
+		}
+		f := r.Path("remote")
+		if fsx.Read(f) != name {
+			_ = fsx.WriteAtomic(f, f+"."+strconv.Itoa(os.Getpid()), name+"\n") // the hooks module's copy: the answer stands without it
+		}
+		return name, true
+	}
+	_ = os.Remove(r.Path("remote")) // none to remove is fine
+	web := "https://github.com/" + r.Full
+	if w := gh.Run(r.IO.Cwd, "repo", "view", "--json", "url", "--jq", ".url"); w.OK() {
+		web = w.Out()
+	}
+	owner, _, _ := strings.Cut(r.Full, "/")
+	r.IO.Errln("no git remote of " + r.Root + " points to " + r.Full + ", the repository gh works on here: add it with git -C " + r.Root + " remote add " + owner + " " + web + ".git, then run this again")
+	return "", false
+}
+
+// InBase tells whether the commit is in the branch (the default branch when empty), as the repository's remote
+// has it now: <remote>/<branch>, fetched first. It fails when it is not, or when the fetch fails. With no such
+// remote it says why, and ok is false: the command ends there.
+func (r *Repo) InBase(commit, branch string) (in, ok bool) {
+	if branch == "" {
+		branch = r.BaseBranch()
+	}
+	remote, ok := r.Remote()
+	if !ok {
+		return false, false
+	}
+	if !proc.Run(r.IO.Cwd, "git", "fetch", "-q", remote, branch).OK() {
+		return false, true
+	}
+	return proc.Run(r.IO.Cwd, "git", "merge-base", "--is-ancestor", commit, remote+"/"+branch).OK(), true
+}
+
+// ReadOnly is the line that says the user cannot write on the repository (gh's viewerPermission is not ADMIN,
+// MAINTAIN or WRITE), so nothing of the team's flow (labels, claims, pushes) goes through there; "" when they
+// can.
+func (r *Repo) ReadOnly() string {
+	res := gh.Run(r.IO.Cwd, "repo", "view", "--json", "viewerPermission", "--jq", ".viewerPermission")
+	if !res.OK() {
+		return ""
+	}
+	switch res.Out() {
+	case "ADMIN", "MAINTAIN", "WRITE":
+		return ""
+	}
+	return "the user can only read " + r.Full + " here, so the plugin's flow cannot run"
+}
+
+// The names of the sessions, without counters, so an address never goes stale. Every name is "<repo> · <role>
+// · <detail>", so the agent list keeps a project's sessions together; a developer's, a reviewer's and a QA
+// agent's also say where the issue stands (its stage: in progress, in review).
+
+// TechLeadName is the tech lead's name.
+func (r *Repo) TechLeadName() string { return r.Short + " · tech lead" }
+
+// DevName is a developer's name.
+func (r *Repo) DevName(issue, title, stage string) string {
+	return r.agentName("dev", issue, title, stage)
+}
+
+// QAName is a QA agent's name.
+func (r *Repo) QAName(issue, title, stage string) string {
+	return r.agentName("qa", issue, title, stage)
+}
+
+// ReviewName is a reviewer's name.
+func (r *Repo) ReviewName(issue, title, stage string) string {
+	return r.agentName("review", issue, title, stage)
+}
+
+// SpikeName is a spike's name.
+func (r *Repo) SpikeName(topic string) string { return r.Short + " · spike · " + topic }
+
+func (r *Repo) agentName(role, issue, title, stage string) string {
+	s := ""
+	if stage != "" {
+		s = stage + " · "
+	}
+	return r.Short + " · " + role + " #" + issue + " · " + s + ShortTitle(title)
+}
+
+// ShortTitle is an issue title cut to about 40 characters at a word, without Markdown marks.
+func ShortTitle(title string) string {
+	t, _, _ := strings.Cut(title, "\n")
+	t = strings.Map(func(c rune) rune {
+		if c == '`' || c == '*' || c == '_' {
+			return -1
+		}
+		return c
+	}, t)
+	if utf8.RuneCountInString(t) <= 40 {
+		return t
+	}
+	s := string([]rune(t)[:40])
+	if i := strings.LastIndex(s, " "); i >= 0 {
+		s = s[:i]
+	}
+	return s + "…"
+}
+
+// AddressOf is how comments name the session: "tech lead", "dev #<n>", "review #<n>", "qa #<n>", "spike
+// <topic>", "team" for one outside the team.
+func AddressOf(id string) string {
+	o, ok := state.ReadStatus(id)
+	if !ok {
+		return "team"
+	}
+	return AddressOfStatus(o)
+}
+
+// AddressOfStatus is AddressOf of a status.
+func AddressOfStatus(o *ojson.Object) string {
+	role, _ := o.Get("role").(string)
+	switch role {
+	case "tech-lead":
+		return "tech lead"
+	case "dev", "review", "qa":
+		return role + " #" + ToString(o.Get("issue"))
+	case "spike":
+		return "spike " + o.String("topic")
+	}
+	return "team"
+}
+
+// ToString is a value as jq's tostring makes it: a string as it is, anything else as JSON ("null" for null).
+func ToString(v any) string {
+	if v == nil {
+		return "null"
+	}
+	return ojson.Text(v)
+}
+
+// The main checkout's files (team checkout-scheduler), in the repository's state folder:
+//
+//	checkout              the lock: holder, since, branch, as-is (an empty line when taken otherwise), its minutes
+//	checkout.queue        the waiting ones, one id per line, in the scheduler's order
+//	checkout.queue.times  <id> TAB <when it joined> TAB <its minutes>, one line per waiting id
+//	checkout.woken        the one the free checkout is kept for, and when it was woken
+
+// KeptS is how long the free checkout is kept for the one the scheduler chose: 5 minutes.
+const KeptS = 300
+
+// Clock is the time of day the checkout's lines show, 14:05.
+func Clock(epoch int64) string { return time.Unix(epoch, 0).Format("15:04") }
+
+// HolderShown is the main checkout's holder as `team checkout-scheduler checkout-status` and the board show it,
+// "dev #42 as-is (30m) since 14:05": as-is after its name when it got the checkout as it is, then its minutes
+// (none in a lock of an older version). "" when the checkout is free.
+func (r *Repo) HolderShown() string {
+	lock := r.Path("checkout")
+	id := fsx.Line(lock, 1)
+	if id == "" {
+		return ""
+	}
+	shown := AddressOf(id)
+	if fsx.Line(lock, 4) == "as-is" {
+		shown += " as-is"
+	}
+	if m := fsx.Line(lock, 5); m != "" {
+		shown += " (" + m + "m)"
+	}
+	return shown + " since " + clockOf(fsx.Line(lock, 2))
+}
+
+// clockOf is Clock of an epoch written as text, the text itself when it is none.
+func clockOf(t string) string {
+	n, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+	if err != nil {
+		return t
+	}
+	return Clock(n)
+}
+
+// WaitingShown is one waiting in the queue for the main checkout, with its minutes, "qa #3 (5m)"; without them
+// for one an older version queued.
+func (r *Repo) WaitingShown(id string) string {
+	for _, l := range fsx.Lines(r.Path("checkout.queue.times")) {
+		f := strings.Split(l, "\t")
+		if f[0] == id {
+			if len(f) > 2 && f[2] != "" {
+				return AddressOf(id) + " (" + f[2] + "m)"
+			}
+			break
+		}
+	}
+	return AddressOf(id)
+}
+
+// KeptShown is "qa #3 until 14:10", while the free main checkout is kept for the one the scheduler chose; ""
+// otherwise. As the scheduler left it at its last run.
+func (r *Repo) KeptShown() string {
+	if fsx.Line(r.Path("checkout"), 1) != "" {
+		return ""
+	}
+	id := fsx.Line(r.Path("checkout.woken"), 1)
+	at, ok := fsx.Digits(fsx.Line(r.Path("checkout.woken"), 2))
+	if !ok || id == "" {
+		return ""
+	}
+	return AddressOf(id) + " until " + Clock(at+KeptS)
+}
+
+// SessionsOf are the ids of this repository's sessions with that role (and issue, unless empty), from their
+// status files, alive or not.
+func (r *Repo) SessionsOf(role, issue string) []string {
+	var ids []string
+	for _, f := range fsx.Glob(filepath.Join(state.SessionsDir(), "*", "status")) {
+		if !fsx.IsFile(f) {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		o, err := ojson.Parse(b)
+		if err != nil {
+			continue
+		}
+		if o.String("role") != role || o.Get("role") == nil {
+			continue
+		}
+		if repo, ok := o.Get("repo").(string); !ok || repo != r.Full {
+			continue
+		}
+		if issue != "" && ToString(o.Get("issue")) != issue {
+			continue
+		}
+		ids = append(ids, filepath.Base(filepath.Dir(f)))
+	}
+	return ids
+}
+
+// IssueOf is the issue a comment belongs to. A comment on a pull request carries the pull request's number: the
+// issue is the one it closes (remembered).
+func (r *Repo) IssueOf(number, link string) string {
+	if !strings.Contains(link, "/pull/") {
+		return number
+	}
+	known := r.Path("pr-issue", number)
+	if !fsx.NonEmpty(known) {
+		_ = os.MkdirAll(r.Path("pr-issue"), 0o755) // the answer stands without the memory
+		res := gh.Run(r.IO.Cwd, "pr", "view", number, "--json", "closingIssuesReferences", "--jq", ".closingIssuesReferences[0].number // empty")
+		if n, ok := fsx.Digits(res.Out()); ok && res.OK() {
+			_ = os.WriteFile(known, []byte(strconv.FormatInt(n, 10)+"\n"), 0o644) // the answer stands without the memory
+		}
+	}
+	if fsx.IsFile(known) {
+		return fsx.Read(known)
+	}
+	return number
+}
+
+// ThreadOf is the issue a number belongs to: the number itself, or the issue a pull request closes.
+func (r *Repo) ThreadOf(n string) string {
+	if gh.Run(r.IO.Cwd, "pr", "view", n, "--json", "number").OK() {
+		res := gh.Run(r.IO.Cwd, "pr", "view", n, "--json", "closingIssuesReferences", "--jq", ".closingIssuesReferences[0].number // empty")
+		if res.OK() && res.Out() != "" {
+			return res.Out()
+		}
+	}
+	return n
+}
+
+// Running tells whether the agent list (Listing) shows a process behind the session, idle between turns too.
+func (r *Repo) Running(id string) bool {
+	return RunningIn(r.Listing(), id)
+}
+
+// RunningIn tells whether that agent list shows a process behind the session.
+func RunningIn(list []*ojson.Object, id string) bool {
+	for _, a := range list {
+		if a.String("sessionId") == id && a.Get("sessionId") != nil && a.Get("status") != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Live tells whether the session is live as the dispatcher counts it: its heartbeat (state.Alive), which an
+// idle session can let pass 3 minutes, or a process behind it (Running); and it is not done.
+func (r *Repo) Live(id string) bool {
+	return (state.Alive(id) || r.Running(id)) && state.Field(id, "state") != "done"
+}
+
+// MergeMethod is the method a merge in this repository uses (team merge): the one asked for (--merge, --rebase,
+// --squash), which the repository's own instructions name; without one, a merge commit when the repository
+// allows it, else the method it allows. ok is false for anything else.
+func (r *Repo) MergeMethod(asked string) (string, bool) {
+	switch asked {
+	case "--merge", "--rebase", "--squash":
+		return strings.TrimPrefix(asked, "--"), true
+	case "":
+		res := gh.Run(r.IO.Cwd, "api", "repos/"+r.Full, "--jq", `[if .allow_merge_commit then "merge" else empty end, if .allow_rebase_merge then "rebase" else empty end, if .allow_squash_merge then "squash" else empty end] | join(" ")`)
+		allowed := ""
+		if res.OK() {
+			allowed = res.Out()
+		}
+		if strings.Contains(" "+allowed+" ", " merge ") || " "+allowed+" " == "  " {
+			return "merge", true
+		}
+		first, _, _ := strings.Cut(allowed, " ")
+		return first, true
+	}
+	return "", false
+}
+
+// ChecksNotGreen are the pull request's checks that are not green, as "<name>: <state>, ...", "" when every one
+// is (code 0). With none reported (none started yet, or none at all) code is 2. When they cannot be read, code
+// is 1 and the text says why.
+func (r *Repo) ChecksNotGreen(pr string) (string, int) {
+	// gh exits non-zero for pending or failing checks too: only an answer that is not a list, other than "no
+	// checks reported", is a failure to read them.
+	res := gh.Run(r.IO.Cwd, "pr", "checks", pr, "--json", "state,name")
+	v, err := ojson.ParseValue([]byte(res.Stdout))
+	list, isList := v.([]any)
+	if err != nil || !isList {
+		if strings.Contains(strings.ToLower(res.Stderr), "no checks reported") {
+			return "", 2
+		}
+		first, _, _ := strings.Cut(res.Stderr, "\n")
+		return first, 1
+	}
+	if len(list) == 0 {
+		return "", 2
+	}
+	var bad []string
+	for _, e := range list {
+		c, ok := e.(*ojson.Object)
+		if !ok {
+			continue
+		}
+		s := c.String("state")
+		if s != "SUCCESS" && s != "SKIPPED" && s != "NEUTRAL" {
+			bad = append(bad, c.String("name")+": "+s)
+		}
+	}
+	return strings.Join(bad, ", "), 0
+}
+
+// MergeCommitOf is the commit a pull request was merged as, "" while it is not merged. The one GitHub has; while
+// GitHub has not marked a merge that landed (team merge), the commit of the branch it merges into whose second
+// parent is the pull request's head: a squash or a rebase leaves none until GitHub marks it. ok is false when
+// GitHub cannot be read.
+func (r *Repo) MergeCommitOf(pr, base, head string) (string, bool) {
+	res := gh.Run(r.IO.Cwd, "pr", "view", pr, "--json", "mergeCommit", "--jq", ".mergeCommit.oid // empty")
+	r.IO.ErrRaw(res.Stderr)
+	if !res.OK() {
+		return "", false
+	}
+	sha := res.Out()
+	if sha != "" {
+		return sha, true
+	}
+	if head == "" {
+		h := gh.Run(r.IO.Cwd, "pr", "view", pr, "--json", "headRefOid", "--jq", ".headRefOid")
+		if h.OK() {
+			head = h.Out()
+		}
+	}
+	if head == "" {
+		return "", true
+	}
+	// With no remote, InBase says so, and the pull request counts as not merged yet.
+	if in, _ := r.InBase(head, base); !in {
+		return "", true
+	}
+	remote, _ := r.Remote()
+	list := proc.Run(r.IO.Cwd, "git", "rev-list", "--merges", "--parents", head+".."+remote+"/"+base)
+	sc := bufio.NewScanner(strings.NewReader(list.Stdout))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) >= 3 && f[2] == head {
+			sha = f[0]
+		}
+	}
+	return sha, true
+}
+
+// URI is the text percent-encoded as jq's @uri does: every byte but A-Z, a-z, 0-9, -, _, . and ~.
+func URI(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+// BranchRef is the REST path of a branch: its name in the URL's path each part percent-encoded, its / kept, so
+// a # or a % in it (fix#12) never names another ref (fix).
+func (r *Repo) BranchRef(branch string) string {
+	parts := strings.Split(branch, "/")
+	for i, p := range parts {
+		parts[i] = URI(p)
+	}
+	return "repos/" + r.Full + "/git/refs/heads/" + strings.Join(parts, "/")
+}
+
+// DeleteBranch deletes an issue's branch on the remote, done with once its work is on into (the default branch,
+// or the branch a pull request merged into) at commit (pushed, or merged); its code review and its QA read it
+// there. Through GitHub's REST API, not a second git push, so the repository's pre-push hook runs once. When the
+// deletion fails, one line says the work is on into at commit, why it failed, and how to delete the branch.
+func (r *Repo) DeleteBranch(remote, branch, commit, into string) {
+	if proc.Run(r.IO.Cwd, "git", "ls-remote", remote, "refs/heads/"+branch).Out() == "" {
+		return
+	}
+	ref := r.BranchRef(branch)
+	res := gh.Rest(r.IO.Cwd, "-X", "DELETE", ref)
+	if res.OK() {
+		r.IO.Println("deleted " + branch + " on " + remote)
+		return
+	}
+	first, _, _ := strings.Cut(res.Stderr, "\n")
+	r.IO.Errln("the work is on " + into + " at " + run.Short(commit) + ", but " + branch + " could not be deleted on " + remote + " (" + first + "): delete it with gh api -X DELETE " + ref)
+}
+
+// InboxDir is the inbox of a repository's tech leads, for what belongs on none of its issues.
+func InboxDir(full string) string {
+	return filepath.Join(state.TeamData(), "inbox", strings.ReplaceAll(full, "/", "_"))
+}
+
+var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// IsRepoName tells whether the text names a repository as <owner>/<name> and nothing more (the CLI writes under
+// repos/<owner>/<name>/issues).
+func IsRepoName(s string) bool { return repoName.MatchString(s) }
+
+// SignerElsewhere is how a tech lead signs what it writes on another repository, `<!-- team · tech lead of <this
+// repository> -->`, so that repository's dispatcher wakes its own tech lead with it. On another repository a
+// tech lead reads and writes issues and comments, never its code (the tech lead skill).
+func (r *Repo) SignerElsewhere() string { return "tech lead of " + r.Full }
+
+// MayWriteElsewhere fails with status 2, saying why, unless the session is a tech lead and the repository is
+// another one, named <owner>/<name> and nothing more (IsRepoName).
+func (r *Repo) MayWriteElsewhere(id, other string) error {
+	if !IsRepoName(other) {
+		return r.IO.Fail(2, "--repo takes a repository as <owner>/<name>, not '"+other+"'")
+	}
+	if state.Field(id, "role") != "tech-lead" {
+		return r.IO.Fail(2, `only a tech lead writes on another repository: write to your tech lead on the issue (team comment <n> "tech lead")`)
+	}
+	if strings.EqualFold(other, r.Full) {
+		return r.IO.Fail(2, "--repo names another repository: inside "+r.Full+" write without it")
+	}
+	return nil
+}

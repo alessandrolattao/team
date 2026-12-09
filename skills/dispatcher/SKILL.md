@@ -5,6 +5,6 @@ argument-hint: "[start|stop|status]"
 disable-model-invocation: true
 ---
 
-!`sh "${CLAUDE_PLUGIN_ROOT}/scripts/dispatcher.sh" "$ARGUMENTS"`
+!`team dispatcher "$ARGUMENTS"`
 
 Tell the user, in one line, what the line above says. There is nothing else to do: the dispatcher runs on its own, also after this session ends, until it is stopped; after a restart of the machine the tech lead starts it again, unless it was stopped here.

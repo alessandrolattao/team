@@ -5,7 +5,7 @@ const NOW = 1_800_000_000_000
 const START = { cwd: '/repo', surface: null, isInteractive: false } as const
 const FOLDER = '/home/u/.local/state/team/sessions/abc-123'
 
-// The session's folder as the scripts leave it and the plugin's manifest, by file name; every write is
+// The session's folder as the `team` commands leave it and the plugin's manifest, by file name; every write is
 // recorded with its path, in order: its temporary file's, then the file's it is moved onto.
 function files(on: On, seed: Record<string, string>): { files: Map<string, string>; writes: string[] } {
   const all = new Map(Object.entries(seed))
@@ -77,7 +77,7 @@ test('a session outside the team writes nothing, and no folder is made for it', 
   expect(writes).toEqual([])
 })
 
-test('a new session gets its version at the first tick that finds the role role.sh wrote, the one loaded at start', async ($, on) => {
+test('a new session gets its version at the first tick that finds the role team role wrote, the one loaded at start', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   const { files: all, writes } = files(on, { 'plugin.json': manifest('1.2.3') })
@@ -86,7 +86,7 @@ test('a new session gets its version at the first tick that finds the role role.
   await $.session.start(START)
   await clock.advance(2000)
   expect(all.has('version')).toBe(false)
-  // role.sh records the session after it started; the plugin on disk has moved on since.
+  // team role records the session after it started; the plugin on disk has moved on since.
   all.set('role', 'dev')
   all.set('status', JSON.stringify({ role: 'dev', state: 'working', detail: 'starting' }))
   all.set('plugin.json', manifest('9.9.9'))

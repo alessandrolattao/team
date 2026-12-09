@@ -4,6 +4,6 @@ description: "Updates the team plugin on this machine and moves the team onto th
 disable-model-invocation: true
 ---
 
-!`sh "${CLAUDE_PLUGIN_ROOT}/scripts/update.sh" start`
+!`team update start`
 
 Tell the user, in one line, what the line above says. There is nothing else to do: the update goes on by itself, and this session reloads the new version too, between turns, unless it already runs it.

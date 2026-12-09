@@ -20,7 +20,7 @@ const PANE = {
   },
 } as const
 
-// The commit push.sh pushed to the default branch, and its runs as the module last read them.
+// The commit team push pushed to the default branch, and its runs as the module last read them.
 const PUSHED = 'f00dfeed1234567890'
 const RUNS = { sha: PUSHED, total: 3, failed: 0, pending: 0 }
 
@@ -33,7 +33,7 @@ const PR = {
   checks: { total: 3, failed: 0, pending: 0 },
 }
 
-// This developer's status, as the scripts write it.
+// This developer's status, as the `team` commands write it.
 const STATUS = {
   role: 'dev',
   repo: 'acme/shop',
@@ -45,7 +45,7 @@ const STATUS = {
   since: NOW / 1000 - 540,
 }
 
-// The team's state as the scripts leave it, by path under its folder: this developer's session (abc-123),
+// The team's state as the `team` commands leave it, by path under its folder: this developer's session (abc-123),
 // another one holding the checkout, and the repository's records. What the module writes lands in it too.
 function seeded(on: On, extra: Record<string, string> = {}): Map<string, string> {
   const files = new Map<string, string>(
@@ -55,7 +55,7 @@ function seeded(on: On, extra: Record<string, string> = {}): Map<string, string>
       'sessions/abc-123/status': JSON.stringify(STATUS),
       'sessions/other-1/status': JSON.stringify({ role: 'dev', repo: 'acme/shop', issue: 7, state: 'working' }),
       'repos/acme_shop/base': 'main',
-      // The repository's remote, as repo.sh found it: not origin, in a fork's checkout.
+      // The repository's remote, as the team commands found it: not origin, in a fork's checkout.
       'repos/acme_shop/remote': 'fork',
       'repos/acme_shop/ci': 'green',
       'repos/acme_shop/checkout': `other-1\n${NOW / 1000 - 600}\n7-search\n`,
@@ -232,7 +232,7 @@ test('GitHub is read at most every 5 minutes, and the runs of a push made since 
   expect((await ui.find({ type: 'Text', text: /║ checkout/ }))?.text).toMatch(/║ checkout +held by dev #7 · you are 2 of 2 in the queue +║▓$/)
   await ui.unmount()
 
-  // The developer pushes (push.sh): the push shows at once, its runs once GitHub is read again, 5 minutes on.
+  // The developer pushes (team push): the push shows at once, its runs once GitHub is read again, 5 minutes on.
   files.set('sessions/abc-123/status', JSON.stringify({ ...STATUS, pushed: PUSHED }))
   listed = JSON.stringify([
     { status: 'completed', conclusion: 'failure' },
@@ -376,7 +376,7 @@ test('a checkout taken as it is shows as-is after its holder', async ($, on) => 
 test('you are N of M in the queue gives the order checkout.queue has, as the scheduler wrote it', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
-  // Five waiting, this session third: checkout-scheduler.sh writes them in the order it would choose them now.
+  // Five waiting, this session third: team checkout-scheduler writes them in the order it would choose them now.
   const files = seeded(on, {
     'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: false, runs: null }),
     'repos/acme_shop/checkout.queue': 'qa-70\ndev-30\nabc-123\ndev-60\nqa-2\n',

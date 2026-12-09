@@ -48,6 +48,9 @@ check() {
 		failed=1
 	fi
 }
+check "go vet ./..." go vet ./...
+check "go test ./..." go test ./...
+check "golangci-lint run" golangci-lint run
 check "sh tests/e2e.sh" sh tests/e2e.sh
 check "claude plugin test ." claude plugin test .
 check "claude plugin validate ." claude plugin validate .

@@ -5,30 +5,30 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 
 // Every team session's look, a tech lead's board and a developer's pane.
 //
-// The scripts and hooks write each session's status in its own folder,
-// <state>/team/sessions/<session id>/status (scripts/session-dir.sh). This module runs inside every session:
+// The `team` commands and hooks write each session's status in its own folder,
+// <state>/team/sessions/<session id>/status (internal/state). This module runs inside every session:
 //   - between turns it gives the session the color of its state, with /color through the engine, so nothing
 //     reaches the prompt box: cyan working, purple waiting on another agent, yellow waiting on the user,
-//     red stuck, none when done; and the name role.sh asked for, with /rename. Their rows are hidden.
+//     red stuck, none when done; and the name team role asked for, with /rename. Their rows are hidden.
 //   - a turn that starts means working; one that ends on an error, or a session silent for 20 minutes
 //     while it should be working, means stuck. A done session is left as it is: done is final.
-//   - it writes `alive` every minute (the heartbeat the scripts and hooks/revive.sh read) and `idle`, when
+//   - it writes `alive` every minute (the heartbeat the `team` commands and team hook revive read) and `idle`, when
 //     the last turn ended, empty during a turn.
 //   - it writes `version`, the plugin version it loaded at session start, once the session's folder has a
-//     `role`: at session start, or at the first tick that finds the one role.sh wrote. scripts/update.sh
+//     `role`: at session start, or at the first tick that finds the one team role wrote. team update
 //     waits for it to reach the newest version installed.
 //   - between turns, when a newer version of the plugin is installed on the session's account than the one
 //     it runs, it reloads the plugin in place (/reload-plugins), once per version, and does nothing more
 //     between those turns; the new version's module then has the session read its role's rules again, and
-//     wakes it. A reload that fails restarts the session instead (scripts/update.sh restart). A session that
+//     wakes it. A reload that fails restarts the session instead (team update restart). A session that
 //     holds the main checkout reloads once it has given it back; a done session neither reloads nor restarts.
 //   - between turns it wakes the session, with a prompt of its own, for what was written to it: a GitHub
 //     comment (the dispatcher appends it to `wake`) it has not answered yet on GitHub (the tech lead's always
 //     reach the other sessions, answered or not) and GitHub still has,
 //     the main checkout freed for it (while it is still free and the session still waits in its queue), and in
 //     a tech lead the messages other repositories left in its inbox
-//     (tell.sh). A session outside the team runs nothing. In a tech lead it records each comment it delivered
-//     in the repository's `seen`, as scripts/mentions.sh does for each one it lists: a write to the asker
+//     (team tell). A session outside the team runs nothing. In a tech lead it records each comment it delivered
+//     in the repository's `seen`, as team mentions does for each one it lists: a write to the asker
 //     answers a question only once the question has reached the tech lead. A done session is never woken: the
 //     lines that wait for it are dropped.
 //   - in a tech lead that holds for the user in its chat, or is busy in a turn, the agents' comments written to
@@ -44,21 +44,21 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 //   - a prompt the user writes to a team session means working with them, whatever it waited on; a done
 //     session is left as it is.
 //   - in a tech lead it draws the board (/team opens it): the agents of the repository by state, and a
-//     summary with the dispatcher, a process of its own (scripts/dispatcher.sh), which a click on its row
-//     starts when it is stopped, and the repository's mode (scripts/mode.sh). In a session not registered as a tech lead the board says it does not know
+//     summary with the dispatcher, a process of its own (team dispatcher), which a click on its row
+//     starts when it is stopped, and the repository's mode (team mode). In a session not registered as a tech lead the board says it does not know
 //     the repository, and how to register.
 //   - in a developer it draws the developer's pane (/team opens it), in the board's look: its issue and the
-//     issue's own GitHub status, its branch with its pushed head, its push to the default branch (push.sh) with
-//     the runs of the commit pushed, or its pull request (merge.sh) with its checks for an issue with the label
+//     issue's own GitHub status, its branch with its pushed head, its push to the default branch (team push) with
+//     the runs of the commit pushed, or its pull request (team merge) with its checks for an issue with the label
 //     pr, its work (git in its worktree, at every refresh), its state, and a summary
 //     with the checkout, the reviews, the default branch's CI and its model. The status, the runs and the pull
 //     request come from GitHub at most every 5 minutes, cached in the session's folder (`github`). A reviewer, a QA agent or a
 //     spike has none.
 //   - a tech lead looks every 30 minutes for a newer version of the plugin, published on its repository's
-//     default branch; the board's foot offers it, and a click runs /team:update (scripts/update.sh).
+//     default branch; the board's foot offers it, and a click runs /team:update (team update).
 //   - a tech lead keeps that dispatcher running: stopped (a restart of the machine, a crash), it starts it
 //     again; one the user stopped by hand stays stopped until the user starts it. When the folder the tech lead
-//     was registered from (role.sh's `cwd`) is gone, it cannot, nor can hooks/revive.sh bring it back after a
+//     was registered from (team role's `cwd`) is gone, it cannot, nor can team hook revive bring it back after a
 //     restart: the board says so, and each start it cannot make is a toast, both saying to run /team:tech-lead
 //     from the repository's main checkout.
 
@@ -90,7 +90,7 @@ const DEV_PANE = 'team-dev'
 const GITHUB_EVERY_S = 5 * 60
 const GITHUB_TIMEOUT_MS = 30000
 const GIT_TIMEOUT_MS = 10000
-// The modes of a repository, as scripts/mode.sh names them.
+// The modes of a repository, as team mode names them.
 const MODES: Record<string, string> = { trunk: 'Trunk-based with short-lived branches', pr: 'GitHub Flow' }
 const COLORS: Record<string, string> = { working: 'cyan', others: 'purple', you: 'yellow', stuck: 'red', idle: 'green', done: 'default' }
 const IDLE_DETAIL = 'waiting for work'
@@ -168,7 +168,7 @@ type Status = {
   busy_until?: number
   stage?: string
   branch?: string
-  // The commit push.sh pushed to the default branch.
+  // The commit team push pushed to the default branch.
   pushed?: string
   resume_to?: { state: string; detail: string; since: number }
   asked_on?: string | null
@@ -194,7 +194,7 @@ async function dataOf($: EngineInterface): Promise<string> {
   return dataRoot
 }
 
-// The messages other repositories left for this repository's tech leads (tell.sh), unread.
+// The messages other repositories left for this repository's tech leads (team tell), unread.
 async function inboxOf($: EngineInterface, repo: string): Promise<string[]> {
   try {
     const entries = await $.fs.list(`${await dataOf($)}/inbox/${repo.replace('/', '_')}/new`)
@@ -216,9 +216,9 @@ async function readText($: EngineInterface, path: string): Promise<string> {
   }
 }
 
-// Writes a file in one step, as scripts/session-dir.sh does: the whole text to a temporary file beside it, named
+// Writes a file in one step, as the `team` commands do (internal/state): the whole text to a temporary file beside it, named
 // for this write alone, then moved onto the file. A plain $.fs.write is not one step: a reader
-// (checkout-scheduler.sh or revive.sh reading `alive`, a script reading `status`) can find the file empty or part
+// (team checkout-scheduler or team hook revive reading `alive`, a `team` command reading `status`) can find the file empty or part
 // written. Every write of the module goes through here. A write that fails takes its temporary file away.
 async function writeText($: EngineInterface, path: string, text: string): Promise<void> {
   const temporary = `${path}.${crypto.randomUUID()}.tmp`
@@ -239,7 +239,7 @@ async function readStatus($: EngineInterface, folder: string): Promise<Status> {
   }
 }
 
-// Changes the session's own state the way scripts/session-dir.sh state_set does: a done session stays done.
+// Changes the session's own state the way the `team` commands' state.Set does: a done session stays done.
 async function setState($: EngineInterface, folder: string, state: string, detail: string): Promise<void> {
   const status = await readStatus($, folder)
   if (status.state === 'done' && state !== 'done') {
@@ -292,7 +292,7 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
       }
       if (status.state === 'you' || status.state === 'others') {
         // Woken while it waits: working for this turn, and back to the wait when the turn ends with no
-        // script having changed the state (an answer that is not there yet, a look at the issue).
+        // `team` command having changed the state (an answer that is not there yet, a look at the issue).
         status.resume_to = { state: status.state, detail: status.detail ?? '', since: status.since ?? now }
         status.state = 'working'
         status.detail = TURN_DETAIL
@@ -313,7 +313,7 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
         }
       }
       // A tech lead whose turn ends with nothing in progress, no question for the user and nobody to wait
-      // on, waits for work: idle (green). A question asks.sh finds afterwards turns it yellow anyway.
+      // on, waits for work: idle (green). A question team hook asks finds afterwards turns it yellow anyway.
       if (role === 'tech-lead' && status.state === 'working' && (status.busy_until ?? 0) < now) {
         status.state = 'idle'
         status.detail = IDLE_DETAIL
@@ -331,8 +331,8 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
 // What the user does when the folder a tech lead was registered from is gone.
 const REGISTER_AGAIN = "Run /team:tech-lead from the repository's main checkout."
 
-// The folder this session was registered from (role.sh's `cwd`) when it is no longer there (a worktree removed, a
-// checkout moved): nothing started from it can run, and hooks/revive.sh cannot bring the session back after a
+// The folder this session was registered from (team role's `cwd`) when it is no longer there (a worktree removed, a
+// checkout moved): nothing started from it can run, and team hook revive cannot bring the session back after a
 // restart. '' while it is there, when none is recorded, or when it cannot be told.
 async function goneCwdOf($: EngineInterface, folder: string): Promise<string> {
   const cwd = await readText($, `${folder}/cwd`)
@@ -347,7 +347,7 @@ async function goneCwdOf($: EngineInterface, folder: string): Promise<string> {
 }
 
 // Starts this repository's dispatcher on this machine, when the user clicks its stopped row on the board or
-// the tech lead finds it stopped: a process of its own (scripts/dispatcher.sh), which goes on after this
+// the tech lead finds it stopped: a process of its own (team dispatcher), which goes on after this
 // session ends. From a folder that is gone it cannot: a toast says so and what to do.
 async function startDispatcher($: EngineInterface): Promise<void> {
   if (isStartingDispatcher) {
@@ -362,7 +362,7 @@ async function startDispatcher($: EngineInterface): Promise<void> {
       return
     }
     const cwd = (await readText($, `${folder}/cwd`)) || (await $.session.cwd())
-    const ran = await $.process.run(['sh', `${$.plugin.root}/scripts/dispatcher.sh`, 'start'], { cwd, timeoutMs: DISPATCHER_START_MS })
+    const ran = await $.process.run(['team', 'dispatcher', 'start'], { cwd, timeoutMs: DISPATCHER_START_MS })
     $.ui.toast((ran.exitCode === 0 ? ran.stdout : ran.stderr || ran.stdout).trim() || 'dispatcher: no answer')
     const status = await readStatus($, folder)
     if (status.repo) {
@@ -612,7 +612,7 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
       usage?: { h5?: { text?: string; alt?: string; tone?: string }; d7?: { text?: string; alt?: string; tone?: string } }
       elsewhere?: { issue: number; host: string; stage?: string; state: string; detail: string; since: number }[]
     }
-    // The developers of other machines, as the dispatcher guesses them from GitHub (scripts/dispatch.sh).
+    // The developers of other machines, as the dispatcher guesses them from GitHub (team dispatch).
     for (const remote of written.elsewhere ?? []) {
       rows.push({
         id: `remote-${remote.issue}`,
@@ -626,7 +626,7 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
       })
     }
     rows.sort((a, b) => (ORDER[a.role] ?? 9) - (ORDER[b.role] ?? 9) || a.label.localeCompare(b.label, undefined, { numeric: true }))
-    // The checkout as scripts/dispatch.sh writes it: its holder, or whom the free checkout is kept for, then the
+    // The checkout as team dispatch writes it: its holder, or whom the free checkout is kept for, then the
     // waiting ones in the order they would be chosen.
     const kept = written.checkout?.kept ? `free, kept for ${written.checkout.kept}` : 'free'
     const waiting = written.checkout?.waiting ? ` · queued: ${written.checkout.waiting}` : ''
@@ -642,7 +642,7 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
     summary = null
   }
   const now = Math.floor((await $.clock.now()) / 1000)
-  // The dispatcher runs when its last cycle is recent (scripts/dispatcher.sh writes it at each one).
+  // The dispatcher runs when its last cycle is recent (team dispatcher writes it at each one).
   const lastCycle = Number(await readText($, `${root}/repos/${key}/dispatcher.alive`)) || 0
   const dispatcher = {
     running: now - lastCycle <= DISPATCHER_ALIVE_S,
@@ -653,7 +653,7 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
   await update($, board, () => ({ repo, rows, summary, dispatcher, mode, cwdGone, updated: now }))
 }
 
-// How comments name a session, as scripts/repo.sh address_of does: "tech lead", "dev #<n>", "review #<n>",
+// How comments name a session, as the `team` commands' repo.AddressOf does: "tech lead", "dev #<n>", "review #<n>",
 // "qa #<n>", "spike <topic>".
 async function addressOf($: EngineInterface, id: string): Promise<string> {
   const status = await readStatus($, `${await rootOf($)}/sessions/${id}`)
@@ -666,7 +666,7 @@ async function addressOf($: EngineInterface, id: string): Promise<string> {
   return status.role === 'spike' ? `spike ${status.topic ?? ''}`.trim() : 'team'
 }
 
-// The main checkout's lock (scripts/checkout-scheduler.sh): who holds it, with as-is after its name when it took it
+// The main checkout's lock (team checkout-scheduler): who holds it, with as-is after its name when it took it
 // as it is (its fourth line), and this session's place in its queue.
 async function checkoutOf($: EngineInterface, dir: string, me: string): Promise<string> {
   const lock = (await readText($, `${dir}/checkout`)).split('\n')
@@ -689,7 +689,7 @@ async function gitOf($: EngineInterface, cwd: string, args: string[]): Promise<s
 }
 
 // The branch's work, local and read at every refresh: the commits ahead of the default branch as the
-// repository's remote has it (the `remote` the scripts write, repo.sh), and the files and lines changed since
+// repository's remote has it (the `remote` the `team` commands write, internal/repo), and the files and lines changed since
 // the two parted. Null when git cannot tell, or the remote or the default branch is not known yet.
 async function workOf($: EngineInterface, cwd: string, remote: string, base: string): Promise<DevWork | null> {
   if (remote === '' || base === '') {
@@ -748,7 +748,7 @@ const ISSUE_QUERY =
 // One workflow run of a commit, as gh run list gives it.
 type Run = { status?: string; conclusion?: string }
 
-// The runs of a commit, judged as scripts/main-ci.sh does: a run failed when it completed as a failure, timed
+// The runs of a commit, judged as team main-ci does: a run failed when it completed as a failure, timed
 // out, failed to start or waits for an approval; one not completed yet is running.
 function runsOf(list: readonly Run[]): DevRuns {
   let failed = 0
@@ -766,7 +766,7 @@ function runsOf(list: readonly Run[]): DevRuns {
 // One check of a pull request's head: a check run (status, conclusion) or a commit status (state).
 type Check = { __typename?: string; status?: string; conclusion?: string; state?: string }
 
-// The checks of a pull request's head, judged as merge.sh does: a check run passes when it completed with
+// The checks of a pull request's head, judged as team merge does: a check run passes when it completed with
 // success, skipped or neutral, a commit status when it is a success; one not finished yet is running.
 function checksOf(rollup: readonly Check[]): DevPr['checks'] {
   let failed = 0
@@ -849,8 +849,8 @@ async function readGithub($: EngineInterface, folder: string, cwd: string, repo:
   }
 }
 
-// The reviews of the branch (review.sh, qa.sh), keyed by the issue: each outcome counts only for the
-// worktree's HEAD, as push.sh and merge.sh want it for the head they bring to the default branch. "code review
+// The reviews of the branch (team review, team qa), keyed by the issue: each outcome counts only for the
+// worktree's HEAD, as team push and team merge want it for the head they bring to the default branch. "code review
 // passed · QA needed"; "no code review" for an issue without the label review, as "no QA" without qa.
 async function reviewOf($: EngineInterface, dir: string, cwd: string, issue: number, review: boolean | null, qa: boolean | null): Promise<string> {
   const head = (await gitOf($, cwd, ['rev-parse', 'HEAD'])) ?? ''
@@ -894,7 +894,7 @@ async function refreshDev($: EngineInterface, folder: string, status: Status, no
   const base = await readText($, `${dir}/base`)
   const work = await workOf($, cwd, remote, base)
   // The branch's head on the remote, as git in the worktree last saw it: the remote-tracking branch, which
-  // a push or a fetch moves and push.sh's delete removes.
+  // a push or a fetch moves and team push's delete removes.
   const head = remote === '' || branch === '' ? '' : ((await gitOf($, cwd, ['rev-parse', '--verify', '-q', `refs/remotes/${remote}/${branch}`])) ?? '')
   const checkout = await checkoutOf($, dir, await $.session.id())
   const review = await reviewOf($, dir, cwd, status.issue ?? 0, github.review, github.qa)
@@ -1005,7 +1005,7 @@ async function checkLatest($: EngineInterface, nowMs: number): Promise<void> {
   }
 }
 
-// A click on update at the board's foot: /team:update, detached (scripts/update.sh start). It updates the
+// A click on update at the board's foot: /team:update, detached (team update start). It updates the
 // plugin on every account of this machine and restarts on the new version every running dispatcher, then
 // waits for every live team session to reload it (reloadIfBehind).
 async function startUpdate($: EngineInterface): Promise<void> {
@@ -1015,7 +1015,7 @@ async function startUpdate($: EngineInterface): Promise<void> {
   isStartingUpdate = true
   try {
     const cwd = (await readText($, `${await folderOf($)}/cwd`)) || (await $.session.cwd())
-    const ran = await $.process.run(['sh', `${$.plugin.root}/scripts/update.sh`, 'start'], { cwd, timeoutMs: UPDATE_START_MS })
+    const ran = await $.process.run(['team', 'update', 'start'], { cwd, timeoutMs: UPDATE_START_MS })
     $.ui.toast((ran.exitCode === 0 ? ran.stdout : ran.stderr || ran.stdout).trim() || 'update: no answer')
   } catch (err) {
     $.ui.log(`team: update: ${String(err)}`)
@@ -1042,7 +1042,7 @@ async function versionOf($: EngineInterface): Promise<string> {
 
 // The folder this module wrote its `version` in; another one (none yet) gets it at the next chance.
 let versionFolder = ''
-// Writes the version the session loaded in a team session's folder, once: scripts/update.sh reads it.
+// Writes the version the session loaded in a team session's folder, once: team update reads it.
 async function noteVersion($: EngineInterface, folder: string): Promise<void> {
   if (versionFolder === folder) {
     return
@@ -1058,12 +1058,12 @@ async function noteVersion($: EngineInterface, folder: string): Promise<void> {
   }
 }
 
-// The newest version of the plugin installed on the session's account and its folder, as scripts/update.sh
-// reads it (newest_plugin, scripts/session-dir.sh): the newest of the version folders in
-// <config>/plugins/cache/team/team, <config> the folder the session's `config` names (empty: ~/.claude). A folder
+// The newest version of the plugin installed on the session's account, as team update reads it
+// (state.NewestPlugin): the newest of the version folders in <config>/plugins/cache/team/team, <config> the
+// folder the session's `config` names (empty: ~/.claude). A folder
 // marked `.orphaned_at` is not installed: Claude Code marks the previous version's folder so when it updates or
 // uninstalls the plugin, and removes it 14 days later. Null when none is.
-async function installedOf($: EngineInterface, folder: string): Promise<{ version: string; root: string } | null> {
+async function installedOf($: EngineInterface, folder: string): Promise<{ version: string } | null> {
   const config = (await readText($, `${folder}/config`)) || `${(await $.env.get('HOME')) ?? ''}/.claude`
   const cache = `${config}/plugins/cache/team/team`
   try {
@@ -1072,7 +1072,7 @@ async function installedOf($: EngineInterface, folder: string): Promise<{ versio
     versions.sort((a, b) => (isNewer(a, b) ? -1 : isNewer(b, a) ? 1 : 0))
     for (const version of versions) {
       if (!(await $.fs.exists(`${cache}/${version}/.orphaned_at`))) {
-        return { version, root: `${cache}/${version}` }
+        return { version }
       }
     }
   } catch {
@@ -1084,10 +1084,10 @@ async function installedOf($: EngineInterface, folder: string): Promise<{ versio
 // The version this module reloaded the session to, or fell back to a restart for: once per version.
 let reloadedTo = ''
 
-// The from of the wake line scripts/checkout-scheduler.sh writes when the main checkout is free for the session.
+// The from of the wake line team checkout-scheduler writes when the main checkout is free for the session.
 const CHECKOUT = 'checkout'
 
-// Whether the main checkout is free and this session still waits in its queue (scripts/checkout-scheduler.sh: the
+// Whether the main checkout is free and this session still waits in its queue (team checkout-scheduler: the
 // lock's first line names its holder, the queue holds one waiting session per line): only then is its "the main
 // checkout is free" line delivered. With no repository known it cannot tell: the line is delivered.
 async function waitsForCheckout($: EngineInterface, repo: string): Promise<boolean> {
@@ -1101,7 +1101,7 @@ async function waitsForCheckout($: EngineInterface, repo: string): Promise<boole
   return (await readText($, `${dir}/checkout.queue`)).split('\n').includes(await $.session.id())
 }
 
-// This session holds its repository's main checkout: the lock's first line is its id (scripts/checkout-scheduler.sh).
+// This session holds its repository's main checkout: the lock's first line is its id (team checkout-scheduler).
 async function holdsCheckout($: EngineInterface, repo: string): Promise<boolean> {
   if (repo === '') {
     return false
@@ -1116,7 +1116,7 @@ async function holdsCheckout($: EngineInterface, repo: string): Promise<boolean>
 // and its call never resolves, so `reloading` names the version beforehand: the new version's module, finding
 // its own version there, has the session read its role's rules again (reloadedPrompt). The call resolves only
 // when the reload did not work (no `Reloaded:` line), or it rejects: then the session restarts instead, as the
-// update restarts a session too old to reload (scripts/update.sh restart, detached), with `reloading` cleared,
+// update restarts a session too old to reload (team update restart, detached), with `reloading` cleared,
 // since the restart carries its own prompt. A session that holds its repository's main checkout (holdsCheckout)
 // reloads only once it has given it back: it may be testing there, and a reload restarts the plugins' MCP
 // servers, a browser's signed-in sessions with them. A done session neither reloads nor restarts: its work is
@@ -1135,11 +1135,11 @@ async function reloadIfBehind($: EngineInterface, folder: string, status: Status
   }
   reloadedTo = installed.version
   await writeText($, `${folder}/reloading`, `${installed.version}\n`)
-  void reload($, folder, installed.root)
+  void reload($, folder)
   return true
 }
 
-async function reload($: EngineInterface, folder: string, root: string): Promise<void> {
+async function reload($: EngineInterface, folder: string): Promise<void> {
   let text = ''
   try {
     text = ((await $.command.run({ command: 'reload-plugins', args: '--force' })).text ?? '').trim()
@@ -1152,7 +1152,7 @@ async function reload($: EngineInterface, folder: string, root: string): Promise
   try {
     await writeText($, `${folder}/reloading`, '')
     const cwd = (await readText($, `${folder}/cwd`)) || (await $.session.cwd())
-    const ran = await $.process.run(['sh', `${root}/scripts/update.sh`, 'restart', await $.session.id()], { cwd, timeoutMs: UPDATE_START_MS })
+    const ran = await $.process.run(['team', 'update', 'restart', await $.session.id()], { cwd, timeoutMs: UPDATE_START_MS })
     if (ran.exitCode !== 0) {
       $.ui.log(`team: restart: ${(ran.stderr || ran.stdout).trim()}`)
     }
@@ -1161,7 +1161,7 @@ async function reload($: EngineInterface, folder: string, root: string): Promise
   }
 }
 
-// What the session is told once it reloaded the plugin: today's restart prompt (scripts/update.sh) less what
+// What the session is told once it reloaded the plugin: today's restart prompt (team update) less what
 // only a restart needs, since its background commands and subagents go on.
 function reloadedText(root: string, version: string, role: string): string {
   const told = role === 'tech-lead' ? `${root}/skills/tech-lead/SKILL.md` : `${root}/briefs/${role === 'review' ? 'reviewer' : role}.md`
@@ -1170,8 +1170,8 @@ function reloadedText(root: string, version: string, role: string): string {
       ? "If you were waiting for the user's answer, end your turn with that question again, whole, with its options, in its last line."
       : role === 'spike'
         ? 'Go on with your analysis.'
-        : `If you are waiting for something (another agent, the checkout, CI), declare it with sh "${root}/scripts/status.sh" <others|working> "<what you wait for>" [--for <minutes>] and end your turn.`
-  return `The team plugin was updated to ${version} and this session reloaded it in place. Its scripts are now in ${root}/scripts: use this path from now on. Your role's rules may have changed: read ${told} again now, whole, and follow it from here on (its {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. ${waiting}`
+        : `If you are waiting for something (another agent, the checkout, CI), declare it with team status <others|working> "<what you wait for>" [--for <minutes>] and end your turn.`
+  return `The team plugin was updated to ${version} and this session reloaded it in place. Your role's rules may have changed: read ${told} again now, whole, and follow it from here on (its {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. ${waiting}`
 }
 
 // At session start, after a reload to this version (`reloading` names it, reloadIfBehind): the prompt that has
@@ -1290,16 +1290,16 @@ async function tick($: EngineInterface): Promise<void> {
   }
 }
 
-// A wake line as dispatch.sh and checkout-scheduler.sh write it: time, from, what, link. A GitHub comment's from is
+// A wake line as team dispatch and team checkout-scheduler write it: time, from, what, link. A GitHub comment's from is
 // "<author> on #<issue>", the issue being its thread (an issue and the pull requests that close it), its
 // time is the comment's and its link the comment's own.
 type WakeLine = { time: number; from: string; link: string; text: string }
 
-// What the session wrote on GitHub (comment.sh, note.sh), one line of `commented` each: when, on which
+// What the session wrote on GitHub (team comment, team note), one line of `commented` each: when, on which
 // thread, to whom (an address; empty for a note).
 type Said = { time: number; issue: string; to: string }
 
-// The author of the comments written on GitHub without a header (dispatch.sh): the user.
+// The author of the comments written on GitHub without a header (team dispatch): the user.
 const USER = 'the user'
 
 // "<author> on #<issue>" as its author and its issue; null for a line that is not a GitHub comment.
@@ -1319,7 +1319,7 @@ async function saidOf($: EngineInterface, folder: string): Promise<Said[]> {
 }
 
 // When each comment first reached this repository's tech lead, by link: delivered in a wake (wakeUp) or listed
-// by scripts/mentions.sh, one line of the repository's `seen` each, <time> <link>. Shared by the successive
+// by team mentions, one line of the repository's `seen` each, <time> <link>. Shared by the successive
 // tech lead sessions of the repository on this machine; only ever appended to.
 type Seen = Map<string, number>
 
@@ -1370,7 +1370,7 @@ function isAnswered(line: WakeLine, said: Said[], role: string, seen: Seen): boo
   return said.some(s => s.issue === comment.issue && s.time > line.time)
 }
 
-// A GitHub comment's link as dispatch.sh writes it (the comment's html_url) as its repository and its id;
+// A GitHub comment's link as team dispatch writes it (the comment's html_url) as its repository and its id;
 // null for any other link (a new issue) or none (the checkout).
 function commentLink(link: string): { repo: string; id: string } | null {
   const match = /^https:\/\/[^/]+\/([^/]+)\/([^/]+)\/(?:issues|pull)\/\d+#issuecomment-(\d+)$/.exec(link)
@@ -1673,7 +1673,7 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
     const inbox = await inboxOf($, status.repo)
     const unread = inbox.filter(name => !toldInbox.has(name))
     if (unread.length > 0) {
-      parts.push(`${unread.length} message(s) from other repositories: sh "${$.plugin.root}/scripts/inbox.sh" read`)
+      parts.push(`${unread.length} message(s) from other repositories: team inbox read`)
     }
     toldInbox = new Set(inbox)
   }
@@ -1691,14 +1691,14 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
   }
 }
 
-// A comment from the one the session waits on (`waits_on`, recorded by comment.sh) ends the wait: working,
+// A comment from the one the session waits on (`waits_on`, recorded by team comment) ends the wait: working,
 // answered by them, with nothing to put back, so markTurn does not restore the wait when the turn it wakes
 // ends. A tech lead that asked the user in its own chat waits on the user, who may answer on GitHub too: as a
 // prompt the user types, the user's comment ends that wait. A comment from anyone else leaves the wait: worked
 // for the turn, back to waiting after it. So does one of the tech lead's written before the question (the wait's
 // `since`), which is always delivered, late too. In a turn (a note a request carried, carriedNow), the wait is
-// the one markTurn would put back when the turn ends. Each `from` is a wake line's as dispatch.sh writes it,
-// "<author> on #<issue>". A done session waits on nobody, whatever comment.sh recorded after done.sh: it stays
+// the one markTurn would put back when the turn ends. Each `from` is a wake line's as team dispatch writes it,
+// "<author> on #<issue>". A done session waits on nobody, whatever team comment recorded after team done: it stays
 // done.
 async function answered($: EngineInterface, folder: string, role: string, lines: { from: string; time?: number }[], now: number): Promise<void> {
   const status = await readStatus($, folder)
@@ -1730,7 +1730,7 @@ async function answered($: EngineInterface, folder: string, role: string, lines:
 // and whatever it waited on is over (markTurn would otherwise put the wait back when the turn ends). A tech
 // lead the user comes back to after a pause hears, in one line of context, that other repositories left
 // messages in its inbox; the messages never enter the conversation here. The plugin's own wakes, the
-// engine's notifications and the scripts' prompts are not the user. A done session stays done.
+// engine's notifications and the `team` commands' prompts are not the user. A done session stays done.
 async function heardUser($: EngineInterface): Promise<string | undefined> {
   const folder = await folderOf($)
   const role = await readText($, `${folder}/role`)
@@ -1758,7 +1758,7 @@ async function heardUser($: EngineInterface): Promise<string | undefined> {
     return undefined
   }
   const waiting = (await inboxOf($, status.repo)).length
-  return waiting === 0 ? undefined : `📨 ${waiting} message(s) from other repositories wait in your inbox (inbox.sh). Mention it in one line before answering, do not read them unless the user wants to; answer what the user asked.`
+  return waiting === 0 ? undefined : `📨 ${waiting} message(s) from other repositories wait in your inbox (team inbox). Mention it in one line before answering, do not read them unless the user wants to; answer what the user asked.`
 }
 
 // A turn of the main loop that ended on an API error: the session may be stopped on the usage limit, alive and
@@ -1781,7 +1781,7 @@ function secondsOf(time: string): number {
 }
 
 // When the usage limit a session stopped on (at `stop`) resets: the plan usage the dispatcher reads for the
-// board (scripts/dispatch.sh, `clessidra --json`, one file per Claude Code config folder), the reset of the
+// board (team dispatch, `clessidra --json`, one file per Claude Code config folder), the reset of the
 // window at its limit, the later one when both are. With no window at its limit (read before the stop, after a
 // reset that came between the stop and the read, or a stop on another API error), the 5-hour window's reset,
 // never the weekly one's: a needless wake costs one turn, a session left stopped for days costs the work. Null
@@ -1967,7 +1967,7 @@ export const register: Register = on => {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
     const data: Board = await read($, board)
-    // No repository: only a session registered as a tech lead (role.sh) refreshes the board with its own. Any
+    // No repository: only a session registered as a tech lead (team role) refreshes the board with its own. Any
     // other knows neither the agents nor the dispatcher, so it says that instead of showing them empty and stopped.
     if (data.repo === '') {
       return (
@@ -2120,7 +2120,7 @@ export const register: Register = on => {
     const issueUrl = data.repo === '' || data.issue === 0 ? '' : `https://github.com/${data.repo}/issues/${data.issue}`
     const push = data.push
     const short = (sha: string) => sha.slice(0, 7)
-    // The runs of the commit pushed, judged as main-ci.sh does; three dots until GitHub was read for it.
+    // The runs of the commit pushed, judged as team main-ci does; three dots until GitHub was read for it.
     const runs =
       push === null
         ? { text: '', look: 'text' as Look }

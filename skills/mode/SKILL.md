@@ -5,8 +5,8 @@ argument-hint: "[trunk|pr]"
 disable-model-invocation: true
 ---
 
-!`sh "${CLAUDE_PLUGIN_ROOT}/scripts/mode.sh" "$ARGUMENTS"`
+!`team mode "$ARGUMENTS"`
 
-When the lines above offer the two options, tell the user the repository's mode as the first line says it, then ask which of the two they want with the AskUserQuestion tool: one question, each option with its name as label and the rest of its line as description, the current one first and marked. Record the answer, `trunk` or `pr`, with `sh "${CLAUDE_PLUGIN_ROOT}/scripts/mode.sh" trunk|pr`, unless it is the current one, and say in one line what it says. When the line above is the choice just recorded or an error, tell the user what it says: there is nothing else to do.
+When the lines above offer the two options, tell the user the repository's mode as the first line says it, then ask which of the two they want with the AskUserQuestion tool: one question, each option with its name as label and the rest of its line as description, the current one first and marked. Record the answer, `trunk` or `pr`, with `team mode trunk|pr`, unless it is the current one, and say in one line what it says. When the line above is the choice just recorded or an error, tell the user what it says: there is nothing else to do.
 
 It is the default for the issues prepared from now on: it adds nothing to the issues that already exist, whose label `pr` the tech lead changes when the user asks.

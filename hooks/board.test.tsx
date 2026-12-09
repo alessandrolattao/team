@@ -23,7 +23,7 @@ const BOARD: Board = {
     { id: 'a', label: 'tech lead', role: 'tech-lead', state: 'you', place: '', stage: '', detail: 'Registro come tua regola fissa che le domande per te passano tutte da me?', since: 0 },
     { id: 'b', label: 'dev #318', role: 'dev', state: 'you', place: 'checkout', stage: 'in progress', detail: 'giro vero di #318 sul bucket e su Google Drive, comandi in issue', since: 0 },
     { id: 'd', label: 'tech lead api', role: 'tech-lead', state: 'idle', place: '', stage: '', detail: 'waiting for work', since: 0 },
-    // A developer whose work is pushed: its row says the push and its run, as push.sh and main-ci.sh set them.
+    // A developer whose work is pushed: its row says the push and its run, as team push and team main-ci set them.
     { id: 'c', label: 'dev #8', role: 'dev', state: 'working', place: 'worktree 8', stage: 'in review', detail: 'pushed 1a2b3c4 to main, its run green', since: 0 },
   ],
   summary: { checkout: 'dev #318', developers: '2 at work', queue: '0 ready · 5 backlog', ci: 'green', usage5h: { text: '93% · runs out 12:45', alt: '93% · resets 14:00', tone: 'alert' }, usage7d: { text: '11% · lasts', alt: '', tone: 'ok' } },
@@ -170,7 +170,7 @@ test("a tech lead's board reads the mode its repository recorded, before the dis
   await ui.unmount()
 })
 
-// A tech lead's board with the summary scripts/dispatch.sh wrote, board.json, drawn 120 columns wide: its checkout line.
+// A tech lead's board with the summary team dispatch wrote, board.json, drawn 120 columns wide: its checkout line.
 async function checkoutLine($: Engine, on: On, written: object): Promise<string> {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   mock.env(on, { HOME: '/home/u' })
@@ -285,7 +285,7 @@ test('a tech lead registered from a folder that is gone: its board says so and h
   expect(toasts).toContain(
     `The dispatcher cannot start from the folder this tech lead was registered from, which is gone: /home/u/old-name/.claude/worktrees/x. ${fix}`,
   )
-  expect(runs.filter(run => run.endsWith('/scripts/dispatcher.sh start'))).toEqual([])
+  expect(runs.filter(run => run === 'team dispatcher start')).toEqual([])
   expect(logs.filter(line => line.startsWith('dispatcher:'))).toEqual([])
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 200 }, surface: 'terminal' })
   const said = await ui.find({ type: 'Text', text: /registered from is gone/ })
@@ -334,6 +334,6 @@ test('a newer version at the foot, and update runs /team:update', async ($, on) 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: / · 9\.9\.10 available · $/ }))?.props.color).toBe('yellow')
   await ui.press({ key: 'update' })
-  expect(runs.filter(run => run.endsWith('/scripts/update.sh start')).length).toBe(1)
+  expect(runs.filter(run => run === 'team update start').length).toBe(1)
   await ui.unmount()
 })

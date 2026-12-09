@@ -4,7 +4,7 @@ import { expect, mock, test, type Engine } from 'claude-code/testing'
 const NOW = 1_800_000_000_000
 const START = { cwd: '/repo', surface: null, isInteractive: false } as const
 
-// The session's folder as the scripts leave it, by file name; what the module writes lands in it too.
+// The session's folder as the `team` commands leave it, by file name; what the module writes lands in it too.
 // An inbox, when given, is what a tech lead's repository holds in <data>/team/inbox/<repo>/new.
 function folder(on: On, seed: Record<string, string>, inbox: string[] = []): Map<string, string> {
   const files = new Map(Object.entries(seed))
@@ -83,7 +83,7 @@ function github(deleted: string[], failing: Record<string, string> = {}): (run: 
   }
 }
 
-// A comment's link as dispatch.sh writes it, on an issue or on a pull request of acme/shop.
+// A comment's link as team dispatch writes it, on an issue or on a pull request of acme/shop.
 const link = (id: number, on = 'issues/42') => `https://github.com/acme/shop/${on}#issuecomment-${id}`
 
 function prompts(on: On): string[] {
@@ -125,7 +125,7 @@ test('the main checkout freed for a session is delivered only while it is free a
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
-  const free = `${NOW / 1000}\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t\n`
+  const free = `${NOW / 1000}\tcheckout\tthe main checkout is free: take it now with team checkout-scheduler checkout-request --minutes N\t\n`
   // A QA agent that took the checkout itself before the wake reached it: it holds it.
   const files = folder(on, {
     role: 'qa',
@@ -162,7 +162,7 @@ test('the main checkout freed for a session is delivered only while it is free a
   files.set('wake', `${files.get('wake')}${free}`)
   await clock.advance(6000)
   expect(logs).toEqual([])
-  expect(seen).toEqual(['for you on GitHub: checkout: the main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N'])
+  expect(seen).toEqual(['for you on GitHub: checkout: the main checkout is free: take it now with team checkout-scheduler checkout-request --minutes N'])
   expect(files.get('wake-read')).toBe('4\n')
 })
 
@@ -198,7 +198,7 @@ test('a tech lead waiting on the user in its chat is left alone; one that asked 
   files.set('status', JSON.stringify({ role: 'tech-lead', repo: 'acme/shop', state: 'you', detail: 'Come lo chiamiamo?', asked_on: '44' }))
   await clock.advance(2000)
   expect(seen.length).toBe(1)
-  expect(seen[0]).toMatch(/^for you on GitHub: tester on #44: chiamalo pippo; 1 message\(s\) from other repositories: sh ".*\/scripts\/inbox\.sh" read$/)
+  expect(seen[0]).toMatch(/^for you on GitHub: tester on #44: chiamalo pippo; 1 message\(s\) from other repositories: team inbox read$/)
 })
 
 // The plugin's manifest, which a tech lead's update check reads: the version published is the one running.
@@ -366,7 +366,7 @@ test('a tech lead waiting on the user in its chat is woken by the user\'s GitHub
   expect(logs).toEqual([])
   expect(seen.length).toBe(1)
   expect(seen[0]).toMatch(
-    /^for you on GitHub: dev #42 on #42: Quale tabella\? \(https:\/\/x\/42#c301\); the user on #44: chiamalo pippo \(https:\/\/x\/44#c302\); 1 message\(s\) from other repositories: sh ".*\/scripts\/inbox\.sh" read$/,
+    /^for you on GitHub: dev #42 on #42: Quale tabella\? \(https:\/\/x\/42#c301\); the user on #44: chiamalo pippo \(https:\/\/x\/44#c302\); 1 message\(s\) from other repositories: team inbox read$/,
   )
   expect(files.get('wake-read')).toBe('2\n')
   let status = statusOf(files)
@@ -414,12 +414,12 @@ test('an agent\'s comment is answered only by a later comment to that agent; the
       `${at}\tdev #42 on #42\tQuale tabella?\thttps://x/42#c301`,
       `${at}\tqa #42 on #42\tLa pagina non carica\thttps://x/50#c302`,
       `${at}\tthe user on #45\taltro tema\thttps://x/45#c303`,
-      `${at}\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t`,
+      `${at}\tcheckout\tthe main checkout is free: take it now with team checkout-scheduler checkout-request --minutes N\t`,
       '',
     ].join('\n'),
     // The main checkout is free, and the session waits in its queue.
     'checkout.queue': 'abc-123\n',
-    // Both agents' comments had reached the tech lead (mentions.sh listed them) before its comments below.
+    // Both agents' comments had reached the tech lead (team mentions listed them) before its comments below.
     seen: `${at + 5}\thttps://x/42#c301\n${at + 5}\thttps://x/50#c302\n`,
     commented: [
       // Before the comments: nothing is answered by it.
@@ -441,7 +441,7 @@ test('an agent\'s comment is answered only by a later comment to that agent; the
   await clock.advance(6000)
   expect(logs).toEqual([])
   expect(seen).toEqual([
-    'for you on GitHub: dev #42 on #42: Quale tabella? (https://x/42#c301); the user on #45: altro tema (https://x/45#c303); checkout: the main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N',
+    'for you on GitHub: dev #42 on #42: Quale tabella? (https://x/42#c301); the user on #45: altro tema (https://x/45#c303); checkout: the main checkout is free: take it now with team checkout-scheduler checkout-request --minutes N',
   ])
   expect(files.get('wake-read')).toBe('4\n')
 })
@@ -477,7 +477,7 @@ test('a question to the tech lead it wrote to the asker about before the questio
   expect(rest).toEqual([''])
 })
 
-test('a question to the tech lead mentions.sh listed, then written to, is not delivered', async ($, on) => {
+test('a question to the tech lead team mentions listed, then written to, is not delivered', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
@@ -486,7 +486,7 @@ test('a question to the tech lead mentions.sh listed, then written to, is not de
     role: 'tech-lead',
     status: JSON.stringify({ role: 'tech-lead', repo: 'acme/shop', state: 'idle', detail: 'waiting for work' }),
     wake: `${at}\tdev #42 on #42\tQuale tabella?\t${link(301)}\n`,
-    // Listed by mentions.sh, listed again later: the first time it reached the tech lead counts.
+    // Listed by team mentions, listed again later: the first time it reached the tech lead counts.
     seen: `${at + 10}\t${link(301)}\n${at + 60}\t${link(301)}\n`,
     commented: `${at + 30}\t42\tdev #42\n`,
     'plugin.json': MANIFEST,
@@ -623,7 +623,7 @@ test('a queued wake with another comment left is delivered with that one only', 
       `${at + 20}\ttech lead on #42\tUsa la tabella users\t${link(103)}`,
       // GitHub failing otherwise tells nothing: the comment stays.
       `${at + 20}\tqa #42 on #42\tLa pagina non carica\t${link(104, 'pull/50')}`,
-      `${at + 30}\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t`,
+      `${at + 30}\tcheckout\tthe main checkout is free: take it now with team checkout-scheduler checkout-request --minutes N\t`,
       '',
     ].join('\n'),
     commented: `${at + 10}\t42\t\n`,
@@ -636,7 +636,7 @@ test('a queued wake with another comment left is delivered with that one only', 
   await clock.advance(10000)
   expect(logs).toEqual([])
   expect(seen).toEqual([
-    `for you on GitHub: tech lead on #42: Usa la tabella users (${link(103)}); qa #42 on #42: La pagina non carica (${link(104, 'pull/50')}); checkout: the main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N`,
+    `for you on GitHub: tech lead on #42: Usa la tabella users (${link(103)}); qa #42 on #42: La pagina non carica (${link(104, 'pull/50')}); checkout: the main checkout is free: take it now with team checkout-scheduler checkout-request --minutes N`,
   ])
   expect(files.get('wake-read')).toBe('5\n')
   // The answered comment is never looked up; each other comment once.
@@ -698,7 +698,7 @@ test('a question to a tech lead holding for the user goes into its conversation 
   const files = folder(on, {
     role: 'tech-lead',
     status: JSON.stringify({ role: 'tech-lead', repo: 'acme/shop', state: 'you', detail: 'Come lo chiamiamo?' }),
-    wake: [`${at}\tdev #42 on #42\tQuale tabella?\t${link(301)}`, `${at + 10}\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t`, ''].join('\n'),
+    wake: [`${at}\tdev #42 on #42\tQuale tabella?\t${link(301)}`, `${at + 10}\tcheckout\tthe main checkout is free: take it now with team checkout-scheduler checkout-request --minutes N\t`, ''].join('\n'),
     'checkout.queue': 'abc-123\n',
     'dispatcher.alive': String(NOW / 1000),
     'plugin.json': MANIFEST,
@@ -738,7 +738,7 @@ test('a question to a tech lead holding for the user goes into its conversation 
   await clock.advance(6000)
   expect(logs).toEqual([])
   expect(seen.length).toBe(2)
-  expect(seen[1]).toMatch(/^for you on GitHub: checkout: the main checkout is free: take it now with checkout-scheduler\.sh checkout-request --minutes N; 1 message\(s\) from other repositories: sh ".*\/scripts\/inbox\.sh" read$/)
+  expect(seen[1]).toMatch(/^for you on GitHub: checkout: the main checkout is free: take it now with team checkout-scheduler checkout-request --minutes N; 1 message\(s\) from other repositories: team inbox read$/)
   expect(files.get('wake-read')).toBe('2\n')
   expect(files.get('carried')).toBe('')
   expect(notes(session).length).toBe(1)
@@ -1062,7 +1062,7 @@ for (const [from, isAnswer] of [['tech lead', true], ['qa #42', false]] as const
     await $.session.start(START)
     await $.turn.start({ text: 'go on', turnId: 't1' })
     await request($)
-    // comment.sh asks the tech lead a minute in; the comment comes after the question.
+    // team comment asks the tech lead a minute in; the comment comes after the question.
     const asked = NOW / 1000 + 60
     files.set('status', JSON.stringify({ role: 'dev', issue: 42, state: 'others', detail: 'waits for tech lead: which table?', since: asked, waits_on: 'tech lead' }))
     files.set('wake', `${asked + 30}\t${from} on #42\tla tabella users\t${link(301)}\n`)
@@ -1154,7 +1154,7 @@ test('a tech lead starts its stopped dispatcher, and does not try again at once'
   await $.session.start(START)
   await clock.advance(4000)
   expect(logs).toEqual([])
-  expect(runs.filter(run => run.endsWith('/scripts/dispatcher.sh start')).length).toBe(1)
+  expect(runs.filter(run => run === 'team dispatcher start').length).toBe(1)
   await clock.advance(20000)
   expect(runs.length).toBe(1)
 })
@@ -1470,15 +1470,15 @@ test('a session stopped on the weekly limit is woken at the reset found for the 
   expect(files.get('limited')).toBe(`${ALMOST_FIVE_HOURS_AGO}\t${Date.parse('2027-01-20T08:00:00Z') / 1000}\n`)
 })
 
-// Done is final: what the module sets after done.sh leaves a done session done, so the dispatcher removes it.
+// Done is final: what the module sets after team done leaves a done session done, so the dispatcher removes it.
 const DONE = { role: 'dev', issue: 42, state: 'done', detail: 'pushed 1a2b3c4 to main, its run green', since: NOW / 1000 - 30 }
 
 test('a done session is never woken: the lines that wait for it are dropped, and it stays done', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
-  // Two comments written to it during the turn that ran done.sh, one already read by an earlier wake;
-  // comment.sh, run after done.sh, still recorded whom it wrote to; and a stop on the usage limit, reset since.
+  // Two comments written to it during the turn that ran team done, one already read by an earlier wake;
+  // team comment, run after team done, still recorded whom it wrote to; and a stop on the usage limit, reset since.
   const files = folder(on, {
     role: 'dev',
     status: JSON.stringify({ ...DONE, waits_on: 'tech lead' }),
@@ -1544,7 +1544,7 @@ test('a done session busy in a turn gets no note: what is written to it is dropp
   requests(on)
 
   await $.session.start(START)
-  // The turn that ran done.sh is still writing its last answer.
+  // The turn that ran team done is still writing its last answer.
   await $.turn.start({ text: 'go on', turnId: 't1' })
   await request($)
   files.set('wake', `${NOW / 1000}\ttech lead on #42\tGrazie\t${link(301)}\n`)

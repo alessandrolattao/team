@@ -8,12 +8,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/migrate.sh\"",
-            "timeout": 30
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/install.sh\" --if-needed && team hook migrate",
+            "timeout": 120
           },
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/revive.sh\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/install.sh\" --if-needed >/dev/null 2>&1; team hook revive",
             "async": true
           }
         ]
@@ -24,7 +24,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/asks.sh\"",
+            "command": "team hook asks",
             "async": true
           }
         ]
@@ -35,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-blocked.sh\" ask",
+            "command": "team hook session-blocked ask",
             "async": true
           }
         ]
@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/session-blocked.sh\" go",
+            "command": "team hook session-blocked go",
             "async": true
           }
         ]

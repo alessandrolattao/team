@@ -8,7 +8,10 @@ This plugin does process and coordination, not security: protection is Claude Co
 
 The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout's root before every push that carries commits, and any failure stops the push; a push that only deletes remote refs runs none. Once per clone, `git config core.hooksPath .githooks` enables it for the main checkout and every worktree.
 
-- `sh tests/e2e.sh`: the scripts, the dispatcher, `/team:update` and the hooks end to end, with `gh`, `claude` and `clessidra` stubbed, a local git repository and every state folder in a temporary folder it removes when it ends;
+- `go vet ./...`;
+- `go test ./...`: the Go unit tests of the `team` command (`internal/...`), the timing of its waits on a fake clock among them;
+- `golangci-lint run`: the linters of `.golangci.yml` find nothing on the whole module; a finding is fixed, never excluded by path or silenced without a reason on the line;
+- `sh tests/e2e.sh`: the `team` commands, the dispatcher, `/team:update`, `install.sh` and the hooks end to end, with `gh`, `claude` and `clessidra` stubbed, a local git repository and every state folder in a temporary folder it removes when it ends; it builds `team` once, into that folder, first on `PATH`;
 - `claude plugin test .`: the hooks module's tests, `hooks/*.test.tsx`;
 - `claude plugin validate .`.
 
@@ -18,7 +21,7 @@ When the hooks module changes, run its type-check yourself before pushing, as th
 
 ## Tests go with the change
 
-- A change to the scripts or the hooks gets its checks in `tests/`.
+- A change to the `team` command or the hooks gets its checks: end to end in `tests/e2e.sh`, and Go unit tests beside the code it changes for what an end-to-end run cannot reach (an order, a parser, a wait's timing).
 - A change to the hooks module gets its tests in `hooks/*.test.tsx`.
 
 ## Versioning
@@ -30,9 +33,19 @@ Except the push a release rides on (see Releases), a push never changes `version
 For the tech lead and the developers of this repository.
 
 - The user decides when to release, with the tech lead. The tech lead proposes the number (patch for fixes only, minor when something new is in) with the list of what was pushed since the last `v*` tag.
-- A release has no issue of its own: on the user's yes, it rides on the push of one issue of the batch, which the tech lead names and blocks (`block.sh`) by the other issues of the batch, so it is pushed last. The tech lead writes it, the version and that list as its notes, in that issue's `## Technical decisions`.
+- A release has no issue of its own: on the user's yes, it rides on the push of one issue of the batch, which the tech lead names and blocks (`team block`) by the other issues of the batch, so it is pushed last. The tech lead writes it, the version and that list as its notes, in that issue's `## Technical decisions`.
 - That issue's developer commits the version: `version` in `.claude-plugin/plugin.json` set to `<version>`, and the marketplace's plugin entry in `.claude-plugin/marketplace.json` set to `"source": { "source": "github", "repo": "alessandrolattao/team", "ref": "v<version>" }`.
-- The release's push is `push.sh <issue> --tag v<version>`: it tags `v<version>` the head it pushes and pushes the default branch and the tag in one atomic push, so the marketplace on the default branch never names a tag that does not exist. Then the GitHub release (`gh release create v<version>`) with the list of what was pushed since the last `v*` tag as its notes.
+- The release's push is `team push <issue> --tag v<version>`: it tags `v<version>` the head it pushes and pushes the default branch and the tag in one atomic push, so the marketplace on the default branch never names a tag that does not exist.
+- Then the binaries, from the tag, for the four platforms (`linux` and `darwin`, `amd64` and `arm64`), and their checksums, which `install.sh` checks:
+
+  ```sh
+  for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+    GOOS=${p%/*} GOARCH=${p#*/} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=<version>" -o "dist/team_${p%/*}_${p#*/}" ./cmd/team
+  done
+  (cd dist && sha256sum team_* > checksums.txt)
+  ```
+
+- Then the GitHub release with those files attached, `gh release create v<version> dist/team_* dist/checksums.txt`, the list of what was pushed since the last `v*` tag as its notes. `install.sh` installs from it: a plugin whose release has no binaries cannot install its `team`.
 - Until the first release the marketplace keeps `"source": "./"`; the first release switches it to the tag.
 - The board's update check reads `version` on the default branch, which changes only with a release.
 

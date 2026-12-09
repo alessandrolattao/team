@@ -1,0 +1,617 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/alessandrolattao/team"
+	"github.com/alessandrolattao/team/internal/clock"
+	"github.com/alessandrolattao/team/internal/fsx"
+	"github.com/alessandrolattao/team/internal/gh"
+	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/proc"
+	"github.com/alessandrolattao/team/internal/repo"
+	"github.com/alessandrolattao/team/internal/run"
+	"github.com/alessandrolattao/team/internal/state"
+)
+
+var backgrounded = regexp.MustCompile(`^backgrounded · ([0-9a-f]{8})`)
+
+// jqRank is the rank of a value's type in jq's order: null, false, true, numbers, strings, arrays, objects.
+func jqRank(v any) int {
+	switch t := v.(type) {
+	case nil:
+		return 0
+	case bool:
+		if t {
+			return 2
+		}
+		return 1
+	case json.Number, int, int64, float64:
+		return 3
+	case string:
+		return 4
+	case []any:
+		return 5
+	}
+	return 6
+}
+
+// jqCompare orders two values as jq's sort does them, for numbers and strings; arrays and objects of one kind
+// count as equal.
+func jqCompare(a, b any) int {
+	ra, rb := jqRank(a), jqRank(b)
+	if ra != rb {
+		return ra - rb
+	}
+	switch ra {
+	case 3:
+		x, _ := strconv.ParseFloat(ojson.Text(a), 64)
+		y, _ := strconv.ParseFloat(ojson.Text(b), 64)
+		switch {
+		case x < y:
+			return -1
+		case x > y:
+			return 1
+		}
+	case 4:
+		return strings.Compare(a.(string), b.(string))
+	}
+	return 0
+}
+
+// orElse is jq's a // b: a unless it is null or false.
+func orElse(a, b any) any {
+	if a == nil || a == false {
+		return b
+	}
+	return a
+}
+
+// launch starts a background session in the folder dir, on the same Claude Code account as the caller, and
+// returns its full session id. Its model is the account's default (`default`: no model the settings or the
+// caller picked), unless one is given. It starts no subagent: the Agent tool is denied (--disallowedTools
+// Agent), since every agent of the team has a role of its own and only the tech lead starts subagents, when the
+// user asks. Both are saved with the session, so a resume keeps them. When it fails it says why and returns "".
+func launch(io run.IO, dir, name, prompt, model string) string {
+	if model == "" {
+		model = "default"
+	}
+	// Keep CLAUDE_CONFIG_DIR, drop every other CLAUDE* variable, so the new session and its supervisor do not
+	// inherit the caller's identity.
+	var said strings.Builder
+	res := proc.Cmd{Dir: dir, Env: proc.WithoutClaude("CLAUDE_CONFIG_DIR"), Stdout: &said, Stderr: &said}.
+		Run("claude", "--bg", "--model", model, "--disallowedTools", "Agent", "--name", name, prompt)
+	out := strings.TrimRight(said.String(), "\n")
+	if !res.OK() {
+		io.Errln(out)
+		return ""
+	}
+	short := ""
+	for l := range strings.SplitSeq(out, "\n") {
+		if m := backgrounded.FindStringSubmatch(l); m != nil {
+			short = m[1]
+			break
+		}
+	}
+	full := ""
+	for range 10 {
+		// By the job id it printed; by name only when it printed none, and then the newest one, since an older
+		// session of the same name may still be listed.
+		list, _ := repo.Agents(proc.Run(dir, "claude", "agents", "--json").Stdout)
+		if short != "" {
+			for _, a := range list {
+				if a.String("id") == short && a.Get("id") != nil {
+					full = a.String("sessionId")
+					break
+				}
+			}
+		} else {
+			var newest *ojson.Object
+			for _, a := range list {
+				if a.String("name") != name {
+					continue
+				}
+				if newest == nil || jqCompare(startedOf(a), startedOf(newest)) >= 0 {
+					newest = a
+				}
+			}
+			if newest != nil {
+				full = newest.String("sessionId")
+			}
+		}
+		if full != "" {
+			break
+		}
+		_ = clock.Sleep(io.Context(), clock.Seconds(1)) // as sleep 1: a signal ends the command
+	}
+	if full == "" {
+		io.Errln("could not find the session " + name + " just started")
+		io.Errln(out)
+	}
+	return full
+}
+
+// startedOf is when an agent of the list started, as launch orders them: startedAt // createdAt // 0.
+func startedOf(a *ojson.Object) any {
+	return orElse(orElse(a.Get("startedAt"), a.Get("createdAt")), json.Number("0"))
+}
+
+// brief is a brief of the plugin with its placeholders filled.
+func brief(file string, fill map[string]string) (string, error) {
+	text, err := team.Brief(file)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range fill {
+		text = strings.ReplaceAll(text, "{{"+k+"}}", v)
+	}
+	return strings.TrimRight(text, "\n"), nil
+}
+
+// titleOf is the issue's title, "" when it cannot be read.
+func titleOf(cwd, issue string) string {
+	res := gh.Run(cwd, "issue", "view", issue, "--json", "title", "--jq", ".title")
+	if !res.OK() {
+		return ""
+	}
+	return res.Out()
+}
+
+// inFolder is io run in another folder.
+func inFolder(io run.IO, dir string) run.IO {
+	io.Cwd = dir
+	return io
+}
+
+// holdDir makes the folder a lock held until the command ends, a SIGINT or a SIGTERM included; it returns what
+// lets it go.
+func holdDir(dir string) func() {
+	unhook := atSignal(-1, func() { _ = os.Remove(dir) }) // the lock goes with the command
+	return func() {
+		unhook()
+		_ = os.Remove(dir) // gone already is fine
+	}
+}
+
+// startDev starts the developer of an issue: its machine takes the issue (team claim), its branch and worktree
+// are made when missing, and a background session starts there with the developer's brief.
+//
+//	team start-dev <issue>
+func startDev(io run.IO, args []string) error {
+	const prog = "team start-dev"
+	issue, err := need(io, prog, args, 0, "issue number")
+	if err != nil {
+		return err
+	}
+	r, err := repo.Resolve(io, prog)
+	if err != nil {
+		return err
+	}
+	base := r.BaseBranch()
+	remote, ok := r.Remote()
+	if !ok {
+		return run.Exit(1)
+	}
+	for _, other := range r.SessionsOf("dev", issue) {
+		if state.Field(other, "state") != "done" {
+			return io.Fail(1, "issue "+issue+" already has a developer: "+state.Field(other, "name")+" ("+other+"). If it is dead, resume it: claude --bg --resume "+other)
+		}
+	}
+	starting := r.Path("starting." + issue)
+	if os.Mkdir(starting, 0o755) != nil && !fsx.OlderThan(starting, 5) {
+		return io.Fail(1, "a developer of issue "+issue+" is being started right now")
+	}
+	release := holdDir(starting)
+	defer release()
+
+	if claim(io, []string{"take", issue}) != nil {
+		return run.Exit(1)
+	}
+	// linked is the issue's first linked branch, "" with none.
+	linked := func(quiet bool) string {
+		res := gh.Run(io.Cwd, "issue", "develop", issue, "--list")
+		if !quiet {
+			io.ErrRaw(res.Stderr)
+		}
+		first, _, _ := strings.Cut(res.Stdout, "\n")
+		f := strings.Fields(first)
+		if len(f) == 0 {
+			return ""
+		}
+		return f[0]
+	}
+	branch := linked(true)
+	if branch == "" {
+		res := gh.Run(io.Cwd, "issue", "develop", issue, "--base", base)
+		io.ErrRaw(res.Stderr)
+		if !res.OK() {
+			return run.Exit(res.Code)
+		}
+		branch = linked(false)
+	}
+	if branch == "" {
+		return io.Fail(1, "no linked branch for issue "+issue)
+	}
+	worktree := filepath.Join(r.Worktrees, branch)
+	if older := filepath.Join(r.Root, ".claude", "worktrees", branch); fsx.IsDir(older) {
+		worktree = older
+	}
+	loud := proc.Cmd{Dir: io.Cwd, Stdout: io.Out, Stderr: io.Err}
+	if res := loud.Run("git", "-C", r.Root, "fetch", "-q", remote, branch); !res.OK() {
+		return run.Exit(res.Code)
+	}
+	if !fsx.IsDir(worktree) && !proc.Run(io.Cwd, "git", "-C", r.Root, "worktree", "add", "-q", worktree, branch).OK() {
+		if res := loud.Run("git", "-C", r.Root, "worktree", "add", "-q", "-b", branch, worktree, remote+"/"+branch); !res.OK() {
+			return run.Exit(res.Code)
+		}
+	}
+	text, err := brief("dev.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "REPO": r.Full, "WORKTREE": worktree, "ROOT": r.Root, "BASE": base})
+	if err != nil {
+		return io.Fail(1, err.Error())
+	}
+	name := r.DevName(issue, titleOf(io.Cwd, issue), "in progress")
+	started := strconv.FormatInt(clock.Unix(), 10)
+	id := launch(io, worktree, name, text, "")
+	if id == "" {
+		return run.Exit(1)
+	}
+	if err := role(muted(inFolder(io, worktree)), []string{id, "dev", issue, branch, started}); err != nil {
+		return err
+	}
+	io.Println("started " + name + " (" + id + ")")
+	io.Println("branch   " + branch)
+	io.Println("worktree " + worktree)
+	return nil
+}
+
+// startReview starts the reviewer of an issue whose code review was asked for (team review request), in the
+// main checkout, on the head the request names.
+//
+//	team start-review <issue>
+func startReview(io run.IO, args []string) error {
+	const prog = "team start-review"
+	issue, err := need(io, prog, args, 0, "issue number")
+	if err != nil {
+		return err
+	}
+	r, err := repo.Resolve(io, prog)
+	if err != nil {
+		return err
+	}
+	remote, ok := r.Remote()
+	if !ok {
+		return run.Exit(1)
+	}
+	for _, other := range r.SessionsOf("review", issue) {
+		if state.Alive(other) && state.Field(other, "state") != "done" {
+			return io.Fail(1, "issue "+issue+" already has a reviewer")
+		}
+	}
+	record := r.Path("review", issue)
+	if field(record, 1) != "requested" {
+		return io.Fail(1, "no code review of issue "+issue+" is asked for")
+	}
+	head, branch := field(record, 2), field(record, 5)
+	if head == "" || branch == "" {
+		return io.Fail(1, "the code review request of issue "+issue+" names no head or branch")
+	}
+	text, err := brief("reviewer.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "HEAD": head, "REPO": r.Full, "ROOT": r.Root, "BASE": r.BaseBranch(), "REMOTE": remote})
+	if err != nil {
+		return io.Fail(1, err.Error())
+	}
+	name := r.ReviewName(issue, titleOf(io.Cwd, issue), "in progress")
+	started := strconv.FormatInt(clock.Unix(), 10)
+	id := launch(io, r.Root, name, text, "")
+	if id == "" {
+		return run.Exit(1)
+	}
+	if err := role(muted(inFolder(io, r.Root)), []string{id, "review", issue, branch, started}); err != nil {
+		return err
+	}
+	state.StatusSet(id, func(o *ojson.Object) { o.Set("head", head) })
+	replaceFirstLine(record, "requested\t", "reviewing\t")
+	io.Println("started " + name + " (" + id + ")")
+	return nil
+}
+
+// startQA starts the QA agent of an issue whose QA was asked for (team qa request), in the main checkout.
+//
+//	team start-qa <issue>
+func startQA(io run.IO, args []string) error {
+	const prog = "team start-qa"
+	issue, err := need(io, prog, args, 0, "issue number")
+	if err != nil {
+		return err
+	}
+	r, err := repo.Resolve(io, prog)
+	if err != nil {
+		return err
+	}
+	remote, ok := r.Remote()
+	if !ok {
+		return run.Exit(1)
+	}
+	for _, other := range r.SessionsOf("qa", issue) {
+		if state.Alive(other) && state.Field(other, "state") != "done" {
+			return io.Fail(1, "issue "+issue+" already has a QA agent")
+		}
+	}
+	record := r.Path("qa", issue)
+	branch := field(record, 5)
+	if branch == "" {
+		return io.Fail(1, "the QA request of issue "+issue+" names no branch")
+	}
+	text, err := brief("qa.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "REPO": r.Full, "ROOT": r.Root, "BASE": r.BaseBranch(), "REMOTE": remote})
+	if err != nil {
+		return io.Fail(1, err.Error())
+	}
+	name := r.QAName(issue, titleOf(io.Cwd, issue), "in progress")
+	started := strconv.FormatInt(clock.Unix(), 10)
+	id := launch(io, r.Root, name, text, "")
+	if id == "" {
+		return run.Exit(1)
+	}
+	if err := role(muted(inFolder(io, r.Root)), []string{id, "qa", issue, branch, started}); err != nil {
+		return err
+	}
+	replaceFirstLine(record, "requested\t", "testing\t")
+	io.Println("started " + name + " (" + id + ")")
+	return nil
+}
+
+// resumeAgents resumes the developers, reviewers and QA agents of this repository whose session died with the
+// machine (a restart, a crash): not done, no heartbeat, no process behind them, and their issue still open and
+// ready for development.
+//
+//	team resume-agents
+func resumeAgents(io run.IO, _ []string) error {
+	r, err := repo.Resolve(io, "team resume-agents")
+	if err != nil {
+		return err
+	}
+	const prompt = "Your session was cut off by a restart of the machine or a crash, and it is now resumed: go on with your work from where you stopped."
+	const queued = "You are in the queue for the main checkout: run team checkout-scheduler checkout-request --minutes N now, N your estimate of how long you hold it (GRANTED when it is free, QUEUED otherwise)."
+	listing := r.Listing()
+	var ids []string
+	for _, kind := range []string{"dev", "review", "qa"} {
+		ids = append(ids, r.SessionsOf(kind, "")...)
+	}
+	for _, id := range ids {
+		st := state.Status(id)
+		if st.String("state") == "done" || state.Alive(id) {
+			continue
+		}
+		// Dead means no process behind it, whatever its last turn left: failed, cut off while working, or
+		// between turns waiting on someone (blocked, done) when the machine went down. Left alone: one stopped
+		// on purpose (`claude stop`), one removed (`claude rm`), one running.
+		how := "gone"
+		for _, a := range listing {
+			if a.String("sessionId") == id && a.Get("sessionId") != nil {
+				how = a.String("state")
+				if a.Get("status") != nil {
+					how = "running"
+				}
+				break
+			}
+		}
+		switch how {
+		case "stopped", "gone", "running":
+			continue
+		}
+		issue := repo.ToString(st.Get("issue"))
+		open := gh.Run(io.Cwd, "issue", "view", issue, "--json", "state,labels", "--jq", `.state == "OPEN" and any(.labels[]; .name == "ready for development")`)
+		if !open.OK() || open.Out() != "true" {
+			continue
+		}
+		dir := fsx.Read(state.File(id, "cwd"))
+		if dir == "" || !fsx.IsDir(dir) {
+			continue
+		}
+		name := st.String("name")
+		told := prompt
+		if containsLine(r.Path("checkout.queue"), id) {
+			told = prompt + " " + queued
+		}
+		// No flags: a background session keeps its own saved options, and any flag passed here (even --name)
+		// would start a copy of it under a new id instead of continuing it. The module renames it anyway.
+		res := proc.Cmd{Dir: dir, Env: proc.WithoutClaude("CLAUDE_CONFIG_DIR")}.Run("claude", "--bg", "--resume", id, told)
+		if res.OK() {
+			state.Set(id, "working", "resumed after an interruption")
+			io.Println("resumed " + name)
+		} else {
+			io.Errln("could not resume " + name + ": resume it from claude agents")
+		}
+	}
+	return nil
+}
+
+// containsLine tells whether the file has that line.
+func containsLine(path, line string) bool {
+	for _, l := range fsx.Lines(path) {
+		if l == line {
+			return true
+		}
+	}
+	return false
+}
+
+// spikeSlug is the topic as a report's file name: each run of other characters than letters and digits one
+// dash, none at its ends, 40 characters at most.
+func spikeSlug(topic string) string {
+	var b strings.Builder
+	dash := false
+	for i := 0; i < len(topic); i++ {
+		c := topic[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			b.WriteByte(c)
+			dash = false
+		} else if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	s := strings.TrimPrefix(b.String(), "-")
+	s = strings.TrimSuffix(s, "-")
+	if len(s) > 40 {
+		s = s[:40]
+	}
+	return s
+}
+
+// spike starts a spike for a tech lead: a read-only background session "<repo> · spike · <topic>", for a
+// technical analysis or an opinion the user asked for. It writes its report to a file; this command waits for
+// the session to end and prints the report. Run it with the Bash tool in the background: its end wakes you
+// with the report.
+//
+//	team spike [--fable] "<topic>" [minutes] <<'EOF'
+//	<the question: what to find out, what is already known or decided, what the user wants back>
+//	EOF
+//
+// It runs on the account's default model; --fable runs it on Fable, only when the user chose that for this
+// analysis.
+//
+//	team spike --wait <id> <report> [minutes]    wait again for a spike still at work
+//
+// Run it from the main checkout. <minutes> (default 60) bounds the wait, not the spike.
+// A spike waiting on a permission prompt in its own session (blocked) has not ended: the wait stops there and
+// says so, for the user to answer the prompt in that session, and the spike is not marked done, so its session
+// stays and writes its report once the permission is granted; then wait again with --wait.
+func spike(io run.IO, args []string) error {
+	const prog = "team spike"
+	if arg(args, 0) == "--wait" {
+		id, err := need(io, prog, args, 1, "spike id")
+		if err != nil {
+			return err
+		}
+		report, err := need(io, prog, args, 2, "report file")
+		if err != nil {
+			return err
+		}
+		minutes := arg(args, 3)
+		if minutes == "" {
+			minutes = "60"
+		}
+		return waitSpike(io, id, report, minutes)
+	}
+	model := "default"
+	if arg(args, 0) == "--fable" {
+		model = "fable"
+		args = args[1:]
+	}
+	topic, err := need(io, prog, args, 0, "topic")
+	if err != nil {
+		return err
+	}
+	minutes := arg(args, 1)
+	if minutes == "" {
+		minutes = "60"
+	}
+	r, err := repo.Resolve(io, prog)
+	if err != nil {
+		return err
+	}
+	base := r.BaseBranch()
+	// The spike reads the default branch from the repository's remote: with none, it is not started.
+	remote, ok := r.Remote()
+	if !ok {
+		return run.Exit(1)
+	}
+	question := io.ReadAll()
+	if question == "" {
+		return io.Fail(2, "the question comes on stdin")
+	}
+	name := r.SpikeName(topic)
+	dir := filepath.Join(state.TeamData(), "spikes", r.Key)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return io.Fail(1, err.Error())
+	}
+	slug := spikeSlug(topic)
+	if slug == "" {
+		slug = "spike"
+	}
+	report := filepath.Join(dir, clock.Now().Format("20060102T150405")+"-"+slug+".md")
+	text, err := brief("spike.md", map[string]string{"REPO": r.Full, "TECH_LEAD": repo.AddressOf(session()), "REPORT": report, "BASE": base, "REMOTE": remote})
+	if err != nil {
+		return io.Fail(1, err.Error())
+	}
+	text += "\n\n" + question
+	full := launch(io, r.Root, name, text, model)
+	if full == "" {
+		return run.Exit(1)
+	}
+	if err := role(muted(inFolder(io, r.Root)), []string{full, "spike", topic}); err != nil {
+		return err
+	}
+	id, _, _ := strings.Cut(full, "-")
+	io.Println("spike " + id + " started as " + name + "; report in " + report)
+	return waitSpike(inFolder(io, r.Root), id, report, minutes)
+}
+
+// agentField is a field of the first agent of the whole list (claude agents --json --all) whose job id or
+// session id is id, "" when none is listed.
+func agentField(io run.IO, id, key string) string {
+	list, _ := repo.Agents(proc.Run(io.Cwd, "claude", "agents", "--json", "--all").Stdout)
+	for _, a := range list {
+		if (a.String("id") == id && a.Get("id") != nil) || (a.String("sessionId") == id && a.Get("sessionId") != nil) {
+			return a.String(key)
+		}
+	}
+	return ""
+}
+
+// waitSpike waits until the spike's session ends, then prints its report. A session waiting on a permission
+// prompt (blocked) stops the wait without ending the spike.
+func waitSpike(io run.IO, id, report, minutes string) error {
+	m, err := strconv.ParseInt(minutes, 10, 64)
+	if err != nil {
+		return io.Fail(2, "team spike: "+minutes+": not a number of minutes")
+	}
+	end := clock.Unix() + m*60
+	how := ""
+	for clock.Unix() < end {
+		_ = clock.Sleep(io.Context(), envSeconds("SPIKE_LOOK", 20)) // as sleep 20: a signal ends the command
+		how = agentField(io, id, "state")
+		if how == "done" || how == "blocked" || how == "failed" || how == "stopped" {
+			break
+		}
+	}
+	again := "  team spike --wait " + id + ` "` + report + `"`
+	switch how {
+	case "done", "failed", "stopped":
+	case "blocked":
+		io.Println("spike " + id + " waits on a permission prompt in its own session: only the user can answer it there. It is not over:")
+		io.Println("its session stays, and writes its report once the permission is granted; then wait again with:")
+		io.Println(again)
+		return nil
+	default:
+		io.Println("spike " + id + " still at work after " + minutes + " minutes; wait again with:")
+		io.Println(again)
+		return nil
+	}
+	io.Println("spike " + id + ": " + how)
+	// Its work is over: the board drops it and the dispatcher removes the session.
+	if full := agentField(io, id, "sessionId"); full != "" {
+		state.Set(full, "done", "report ready")
+	}
+	if fsx.NonEmpty(report) {
+		io.Println("report " + report)
+		io.Println("")
+		b, _ := os.ReadFile(report)
+		io.OutRaw(string(b))
+		return nil
+	}
+	io.Println("it wrote no report; its last output:")
+	logs := strings.Split(strings.TrimSuffix(proc.Run(io.Cwd, "claude", "logs", id).Stdout, "\n"), "\n")
+	if len(logs) > 40 {
+		logs = logs[len(logs)-40:]
+	}
+	if text := strings.Join(logs, "\n"); text != "" {
+		io.Println(text)
+	}
+	return nil
+}

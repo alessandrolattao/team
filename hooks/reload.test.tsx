@@ -7,7 +7,7 @@ const FOLDER = '/home/u/.local/state/team/sessions/abc-123'
 const CACHE = '/home/u/.claude/plugins/cache/team/team'
 const RELOADED = 'Reloaded: 17 plugins · 209 skills · 12 agents · 23 hooks · 2 plugin MCP servers · 2 plugin LSP servers'
 
-// The session's folder as the scripts leave it and the plugin's manifest, by file name; the versions of the
+// The session's folder as the `team` commands leave it and the plugin's manifest, by file name; the versions of the
 // plugin installed on an account, by the account's cache folder, as `claude plugin update` leaves them, and the
 // version folders Claude Code marked `.orphaned_at` (left behind by an update or an uninstall).
 function files(
@@ -85,7 +85,7 @@ function engine(on: On, reload: () => string = () => RELOADED): { commands: stri
 const manifest = (version: string) => JSON.stringify({ name: 'team', version })
 const reviewer = { role: 'review', status: JSON.stringify({ role: 'review', state: 'working', detail: 'reads #42' }) }
 const reloads = (commands: string[]) => commands.filter(c => c.startsWith('/reload-plugins'))
-const restarts = (runs: string[]) => runs.filter(r => r.includes('/scripts/update.sh restart'))
+const restarts = (runs: string[]) => runs.filter(r => r.startsWith('team update restart'))
 
 test('a session behind the newest version installed on its account reloads the plugin once, between turns', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
@@ -125,7 +125,7 @@ test('the tick that starts a reload delivers no wake, marks none read and leaves
   await clock.advance(4000)
   expect(commands).toEqual(['/rename shop · review #42', '/color cyan'])
   expect(prompts).toEqual([])
-  // A new name and a new state for the next tick, as role.sh and status.sh write them.
+  // A new name and a new state for the next tick, as team role and team status write them.
   all.set('name', 'shop · review #42 · round 2')
   all.set('status', JSON.stringify({ role: 'review', state: 'others', detail: 'waits for the developer' }))
   installed[CACHE] = ['1.2.3', '1.2.4']
@@ -179,7 +179,7 @@ test('a session on the newest version without the mark does nothing, though a ne
   expect(all.has('reloading')).toBe(false)
 })
 
-// A QA agent of o/r, and the main checkout's lock as scripts/checkout-scheduler.sh writes it: holder, since, branch.
+// A QA agent of o/r, and the main checkout's lock as team checkout-scheduler writes it: holder, since, branch.
 const tester = { role: 'qa', status: JSON.stringify({ role: 'qa', repo: 'o/r', state: 'working', detail: 'testing in the checkout' }) }
 const lock = (holder: string) => `${holder}\n1800000000\n42-x\n`
 
@@ -195,7 +195,7 @@ test('a session behind that holds the main checkout reloads only once it has giv
   expect(reloads(commands)).toEqual([])
   expect(restarts(runs)).toEqual([])
   expect(all.has('reloading')).toBe(false)
-  // checkout-scheduler.sh checkout-release removes the lock.
+  // team checkout-scheduler checkout-release removes the lock.
   all.delete('checkout')
   await clock.advance(2000)
   expect(reloads(commands)).toEqual(['/reload-plugins --force'])
@@ -226,9 +226,9 @@ test('loaded by a reload to its version, the session is told to read its role\'s
   await $.session.start(START)
   expect(prompts.length).toBe(1)
   expect(prompts[0]).toMatch(
-    /^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\. Its scripts are now in \S+\/scripts: use this path from now on\. Your role's rules may have changed: read \S+\/briefs\/dev\.md again now, whole, and follow it from here on/,
+    /^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\. Your role's rules may have changed: read \S+\/briefs\/dev\.md again now, whole, and follow it from here on/,
   )
-  expect(prompts[0]).toMatch(/Then go on from where you were\. If you are waiting for something \(another agent, the checkout, CI\), declare it with sh "\S+\/scripts\/status\.sh" <others\|working>/)
+  expect(prompts[0]).toMatch(/Then go on from where you were\. If you are waiting for something \(another agent, the checkout, CI\), declare it with team status <others\|working>/)
   // What only a restart needs: its background commands and subagents go on.
   expect(prompts[0]).not.toContain('background')
   expect(prompts[0]).not.toContain('Subagents')
@@ -280,8 +280,8 @@ for (const [how, reload] of [
     await $.session.start(START)
     await clock.advance(2000)
     expect(reloads(commands)).toEqual(['/reload-plugins --force'])
-    // The newest version's update.sh, detached: it restarts the session as the update restarts one too old to reload.
-    expect(restarts(runs)).toEqual([`sh ${CACHE}/1.2.4/scripts/update.sh restart abc-123`])
+    // team update restart, detached: it restarts the session as the update restarts one too old to reload.
+    expect(restarts(runs)).toEqual(['team update restart abc-123'])
     // The restart carries its own prompt: the new version's module finds nothing to tell.
     expect(all.get('reloading')).toBe('')
     await clock.advance(10000)

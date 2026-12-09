@@ -39,10 +39,10 @@ export type Board = {
   repo: string
   rows: BoardRow[]
   summary: BoardSummary | null
-  // How the repository's issues reach its default branch by default (scripts/mode.sh): trunk, pr, or '' while
+  // How the repository's issues reach its default branch by default (team mode): trunk, pr, or '' while
   // none was chosen.
   mode: string
-  // The folder this tech lead was registered from (role.sh's `cwd`) when it is gone, '' while it is there: the
+  // The folder this tech lead was registered from (team role's `cwd`) when it is gone, '' while it is there: the
   // board says so, and to register again from the main checkout.
   cwdGone: string
   updated: number
@@ -51,7 +51,7 @@ export type Board = {
 // The workflow runs of a commit, as GitHub listed them: how many, how many failed, how many still running.
 export type DevRuns = { total: number; failed: number; pending: number }
 
-// A developer's push to the default branch (scripts/push.sh): the commit pushed, where it is on GitHub, and
+// A developer's push to the default branch (team push): the commit pushed, where it is on GitHub, and
 // its runs, null until GitHub was read for that commit.
 export type DevPush = {
   sha: string
