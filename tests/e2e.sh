@@ -2533,8 +2533,10 @@ git -C "$T/landed" push -q origin --delete release
 unset CLAUDE_CODE_SESSION_ID
 rm -rf "${S:?}/$CI"
 
-echo "== push-trigger.py: a workflow's on: has a push trigger"
-pt() { printf "$1" | python3 -I "$SC/push-trigger.py"; }
+echo "== main-ci.sh: a workflow's on: has a push trigger (push_trigger)"
+# The function as main-ci.sh holds it.
+eval "$(sed -n '/^push_trigger() {$/,/^}$/p' "$SC/main-ci.sh")"
+pt() { printf "$1" | push_trigger; }
 ok "a name" "$(pt 'on: push\n')" "push"
 ok "another name" "$(pt 'on: workflow_dispatch # push by hand\n')" "no"
 ok "a list on one line" "$(pt 'name: x\n"on": [pull_request, push]\n')" "push"

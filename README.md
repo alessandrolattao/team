@@ -74,7 +74,7 @@ After a restart of the machine, the first Claude Code session that starts resume
 Needs:
 
 - Claude Code with background sessions (`claude --bg`, `claude agents`) and plugin hooks modules (`modules` in `hooks/hooks.json`, an early-access API).
-- [`gh`](https://cli.github.com), logged in, `jq` and `python3`.
+- [`gh`](https://cli.github.com), logged in, and `jq`.
 - [clessidra](https://github.com/alessandrolattao/clessidra) to read the plan usage (without it, one developer at a time).
 - In each Claude Code account that runs the team, an auto mode rule in its user settings (`autoMode.allow` in `~/.claude/settings.json`, or in the `CLAUDE_CONFIG_DIR` of that account) that allows the developers' push to the default branch with `push.sh`, and, where a repository is in GitHub Flow or an issue carries the label `pr`, a second one for the merge of a pull request with `merge.sh`: in auto mode, Claude Code's classifier can refuse them otherwise. The tech lead offers to add each, once per account, and on your yes gives you the command to run (`automode.sh add`, `automode.sh merge add`), which adds it keeping the built-in rules and the rest of the file.
 

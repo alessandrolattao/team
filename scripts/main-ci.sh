@@ -85,8 +85,113 @@ runs() {
 	echo '[]'
 	return 1
 }
+# push_trigger: whether the workflow file on stdin runs on a push. It prints "no" when its top-level on: surely
+# has no push trigger, "push" otherwise: a push trigger, whatever its branch, tag and path filters (they are not
+# interpreted), or a file it cannot read, so that NO CI comes only from knowing there is none. It reads on: in
+# its three forms, on its own line or under it: a name (on: push), a list (on: [push, pull_request], or one item
+# per line) and a map (on: with a push: key under it), comments and quotes left out. An event it cannot read as
+# a name (an alias, a tag, a nested list) it cannot tell, so push. POSIX awk, with no extension of one awk.
+push_trigger() {
+	awk '
+	BEGIN {
+		q = sprintf("%c", 39)
+		on = "^(on|\"on\"|" q "on" q ")[ \t]*:"
+	}
+	# bare: the text without its comment and its quotes.
+	function bare(t, c) {
+		if (substr(t, 1, 1) == "#") t = ""
+		else if (match(t, /[ \t]#/)) t = substr(t, 1, RSTART - 1)
+		sub(/^[ \t]+/, "", t)
+		sub(/[ \t]+$/, "", t)
+		c = substr(t, 1, 1)
+		if (length(t) >= 2 && c == substr(t, length(t)) && (c == "\"" || c == q)) t = substr(t, 2, length(t) - 2)
+		return t
+	}
+	# opens: whether t starts a list or a map in brackets.
+	function opens(t, c) {
+		c = substr(t, 1, 1)
+		return c == "[" || c == "{"
+	}
+	# count: how many times the character ch is in t.
+	function count(t, ch, n, i) {
+		n = 0
+		while ((i = index(t, ch)) > 0) {
+			n++
+			t = substr(t, i + 1)
+		}
+		return n
+	}
+	# flow: whether push is in the list or the map in brackets that starts with t, on line at, read over the
+	# lines after it up to its closing bracket.
+	function flow(t, at, o, c) {
+		o = substr(t, 1, 1)
+		c = (o == "[") ? "]" : "}"
+		while (count(t, o) > count(t, c) && at < lines) t = t " " bare(line[++at])
+		return match(" " t " ", /[^A-Za-z0-9_]push[^A-Za-z0-9_]/) ? "push" : "no"
+	}
+	# event: whether this event, read as a name, is push or one it cannot tell.
+	function event(e) {
+		return e == "push" || e !~ /^[a-z_]+$/
+	}
+	# trigger: the answer for the first top-level on: of the file; push with none.
+	function trigger(at, r, v, i, child, item, depth, indent, listed, events, push, e) {
+		for (at = 1; at <= lines; at++) {
+			r = line[at]
+			sub(/[ \t]+$/, "", r)
+			if (!match(r, on)) continue
+			v = substr(r, RLENGTH + 1)
+			if (v != "" && v !~ /^[ \t]/) continue
+			v = bare(v)
+			if (opens(v)) return flow(v, at)
+			if (v != "") return event(v) ? "push" : "no"
+			# Under on:, a list or a map in brackets, or, at its first indentation, the items of a list or the
+			# keys of a map, as its first line says. In a map, a list written there, at the indentation of its key
+			# (schedule: then - cron: ...), belongs to that key: its items are not events.
+			indent = -1
+			events = 0
+			push = 0
+			for (i = at + 1; i <= lines; i++) {
+				child = line[i]
+				item = bare(child)
+				if (item == "") continue
+				if (child !~ /^[ \t]/ && substr(child, 1, 1) != "-") break
+				r = child
+				sub(/^[ \t]+/, "", r)
+				depth = length(child) - length(r)
+				if (indent < 0) {
+					indent = depth
+					listed = substr(item, 1, 1) == "-"
+					if (opens(item)) return flow(item, i)
+				}
+				if (depth != indent || (substr(item, 1, 1) == "-") != listed) continue
+				if (listed) e = bare(substr(item, 2))
+				else {
+					e = item
+					sub(/:.*/, "", e)
+					e = bare(e)
+				}
+				events++
+				if (event(e)) push = 1
+			}
+			return (events == 0 || push) ? "push" : "no"
+		}
+		return "push"
+	}
+	# The lines of the file, as YAML reads them: a CR ends one too, alone or before the LF.
+	{
+		r = $0
+		sub(/\r$/, "", r)
+		while ((i = index(r, "\r")) > 0) {
+			line[++lines] = substr(r, 1, i - 1)
+			r = substr(r, i + 1)
+		}
+		line[++lines] = r
+	}
+	END { print trigger() }
+	'
+}
 # push_workflow: whether an active workflow file of the repository (.github/workflows/*) runs on a push: its
-# on: on the branch has a push trigger, whatever its filters (push-trigger.py). GitHub's dynamic
+# on: on the branch has a push trigger, whatever its filters (push_trigger). GitHub's dynamic
 # workflows (Pages build, CodeQL default setup, Dependabot, Copilot) have no file and do not count. A read
 # that fails counts as such a workflow: NO CI comes only from knowing there is none.
 push_workflow() {
@@ -94,7 +199,7 @@ push_workflow() {
 	ids=$(printf '%s' "$workflows" | jq -r '.[] | select(.state == "active" and (.path | startswith(".github/workflows/"))) | .id' 2>/dev/null) || return 0
 	for id in $ids; do
 		yaml=$(gh workflow view "$id" --yaml --ref "$base" 2>/dev/null) || return 0
-		[ "$(printf '%s\n' "$yaml" | python3 -I "$here/push-trigger.py" 2>/dev/null)" = no ] || return 0
+		[ "$(printf '%s\n' "$yaml" | push_trigger 2>/dev/null)" = no ] || return 0
 	done
 	return 1
 }
