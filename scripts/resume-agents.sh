@@ -11,7 +11,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
 prompt="Your session was cut off by a restart of the machine or a crash, and it is now resumed: go on with your work from where you stopped."
-queued="You are in the queue for the main checkout: run checkout.sh take now (TAKEN when it is free, QUEUED otherwise)."
+queued="You are in the queue for the main checkout: run checkout.sh take --minutes N now, N your estimate of how long you hold it (TAKEN when it is free, QUEUED otherwise)."
 unset_args=$(env | grep -o -E '^CLAUDE[A-Z_]*' | grep -v '^CLAUDE_CONFIG_DIR$' | sed 's/^/-u /' | tr '\n' ' ')
 listing=$(agents_here)
 

@@ -69,7 +69,7 @@ request)
 		# The comment sets your wait on it, until its outcome. It names the code review only on a `review` issue.
 		where=""
 		[ "$review_needed" != yes ] || where=", where the code review passed"
-		printf 'QA again on `%s` at %s%s. Go on from where you stopped: first what failed, then the criteria you had not reached yet; take the main checkout again (checkout.sh take).\n' "$branch" "$short" "$where" |
+		printf 'QA again on `%s` at %s%s. Go on from where you stopped: first what failed, then the criteria you had not reached yet; take the main checkout again (checkout.sh take --minutes N).\n' "$branch" "$short" "$where" |
 			sh "$here/comment.sh" "$issue" qa >/dev/null
 		echo "QA requested for issue #$issue on $branch at $short: its QA agent ($(address_of "$tester")) is woken to go on"
 	else
@@ -92,7 +92,7 @@ pass | fail)
 		fi
 	fi
 	[ -n "$head" ] || {
-		echo "no head to record: take the checkout (checkout.sh take) and test there" >&2
+		echo "no head to record: take the checkout (checkout.sh take --minutes N) and test there" >&2
 		exit 1
 	}
 	printf '%s\t%s\t%s\n' "$action" "$head" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$record"

@@ -365,12 +365,9 @@ if [ -n "$next" ]; then
 	sh "$here/start-dev.sh" "$next" >/dev/null 2>&1 && busy=$((busy + 1)) && next=""
 fi
 
-# 6. A free checkout with someone waiting wakes the first of them; then the board's summary.
+# 6. The checkout: the time it is kept for the one chosen runs out, and a free one with someone waiting is kept for
+# the next chosen (checkout.sh next); then the board's summary.
 sh "$here/checkout.sh" next >/dev/null 2>&1 || true
-holder=$(sed -n 1p "$repo_dir/checkout" 2>/dev/null || true)
-# One that took it as it is (checkout.sh take --as-is) shows with as-is after its name.
-held_as=""
-[ "$(sed -n 4p "$repo_dir/checkout" 2>/dev/null)" != as-is ] || held_as=" as-is"
 base=$(base_branch)
 # The default branch's CI, asked at most every 5 minutes: every machine shares one GitHub account and its
 # hourly API allowance.
@@ -405,15 +402,17 @@ elsewhere=$(printf '%s\n' "$queue" | jq -c 'select(.status == "started") | {numb
 				detail: (if $quiet > 3600 then "quiet \($quiet / 3600 | floor)h, on \(.host)"
 					elif $asks then "waits for \(.to), on \(.host)" else "on \(.host)" end)}' "$f"
 	done | jq -s -c '.')
-jq -n --argjson now "$now" --arg holder "$( [ -n "$holder" ] && echo "$(address_of "$holder")$held_as")" \
+# The checkout's holder, "dev #42 as-is (30m) since 14:05"; whom the free checkout is kept for, "qa #3 until 14:10";
+# the waiting ones in the order they would be chosen, "qa #3 (5m), dev #9 (150m)".
+jq -n --argjson now "$now" --arg holder "$(holder_shown)" --arg kept "$(kept_shown)" \
 	--arg held_since "$(sed -n 2p "$repo_dir/checkout" 2>/dev/null)" \
-	--arg waiting "$(while read -r w; do [ -n "$w" ] && address_of "$w"; done <"$repo_dir/checkout.queue" 2>/dev/null | paste -sd, -)" \
+	--arg waiting "$(while read -r w; do [ -n "$w" ] && waiting_shown "$w"; done <"$repo_dir/checkout.queue" 2>/dev/null | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')" \
 	--argjson ready "$(printf '%s\n' "$workable" | grep -c . || true)" --arg next "${next:+#$next}" \
 	--argjson backlog "$(printf '%s\n' "$queue" | jq -s '[.[] | select(.backlog)] | length' 2>/dev/null || echo 0)" \
 	--argjson questions "$(printf '%s\n' "$queue" | jq -s '[.[] | select(.question)] | length' 2>/dev/null || echo 0)" \
 	--arg ci "$ci" --argjson busy "$busy" --argjson h5 "$(window 5h)" --argjson d7 "$(window 7d)" \
 	--argjson elsewhere "${elsewhere:-[]}" \
-	'{updated: $now, checkout: {holder: $holder, since: $held_since, waiting: $waiting}, queue: {ready: $ready, next: $next,
+	'{updated: $now, checkout: {holder: $holder, since: $held_since, kept: $kept, waiting: $waiting}, queue: {ready: $ready, next: $next,
 	backlog: $backlog, questions: $questions}, ci: $ci, developers: {busy: $busy}, usage: {h5: $h5, d7: $d7},
 	elsewhere: $elsewhere}' \
 	>"$repo_dir/board.json.tmp" && mv "$repo_dir/board.json.tmp" "$repo_dir/board.json"

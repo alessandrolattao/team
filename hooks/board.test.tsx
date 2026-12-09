@@ -1,5 +1,5 @@
 import type { On } from 'claude-code'
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test, type Engine } from 'claude-code/testing'
 
 import type { Board } from '../types'
 
@@ -168,6 +168,62 @@ test("a tech lead's board reads the mode its repository recorded, before the dis
   expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +GitHub Flow +║▓$/)
   expect(await ui.find({ type: 'Text', text: /the dispatcher has not/ })).toBeTruthy()
   await ui.unmount()
+})
+
+// A tech lead's board with the summary scripts/dispatch.sh wrote, board.json, drawn 120 columns wide: its checkout line.
+async function checkoutLine($: Engine, on: On, written: object): Promise<string> {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  mock.env(on, { HOME: '/home/u' })
+  const state = '/home/u/.local/state/team'
+  const files = new Map<string, string>([
+    ['sessions/abc-123/role', 'tech-lead'],
+    ['sessions/abc-123/status', JSON.stringify({ role: 'tech-lead', repo: 'acme/widgets', state: 'idle', detail: 'waiting for work' })],
+    ['repos/acme_widgets/board.json', JSON.stringify(written)],
+  ])
+  on('session.id', () => ({ value: 'abc-123' }))
+  on('fs.read', (_$, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
+      return { value: '{"name":"team","version":"9.9.9"}' }
+    }
+    const text = files.get(e.path.slice(state.length + 1))
+    if (!e.path.startsWith(`${state}/`) || text === undefined) {
+      throw new Error(`ENOENT: ${e.path}`)
+    }
+    return { value: text }
+  })
+  on('fs.write', () => ({ value: undefined }))
+  on('fs.rename', () => ({ value: undefined }))
+  on('fs.list', () => ({ value: [] }))
+  on('session.start', () => ({ cwd: '/repo' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('command.register', () => ({ value: { command: 'team' } }))
+  on('command.run', () => ({ text: '' }))
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+
+  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
+  await clock.advance(4000)
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120 }, surface: 'terminal' })
+  const line = (await ui.find({ type: 'Text', text: /║ checkout/ }))?.text ?? ''
+  await ui.unmount()
+  return line
+}
+
+test("the board's checkout: its holder with its minutes and since when, then the waiting ones with theirs, in the order they would be chosen", async ($, on) => {
+  const line = await checkoutLine($, on, { checkout: { holder: 'dev #42 as-is (30m) since 14:05', kept: '', waiting: 'qa #3 (5m), dev #9 (150m)' } })
+  expect(line).toMatch(/║ checkout +dev #42 as-is \(30m\) since 14:05 · queued: qa #3 \(5m\), dev #9 \(150m\) +║▓$/)
+})
+
+test('the board says whom the free checkout is kept for, and until when', async ($, on) => {
+  const line = await checkoutLine($, on, { checkout: { holder: '', kept: 'qa #3 until 14:10', waiting: 'qa #3 (5m), dev #9 (150m)' } })
+  expect(line).toMatch(/║ checkout +free, kept for qa #3 until 14:10 · queued: qa #3 \(5m\), dev #9 \(150m\) +║▓$/)
+})
+
+test('a free checkout kept for nobody is free', async ($, on) => {
+  expect(await checkoutLine($, on, { checkout: { holder: '', kept: '', waiting: '' } })).toMatch(/║ checkout +free +║▓$/)
 })
 
 // A tech lead registered from a folder that went away (a worktree removed, a checkout moved): a dispatcher started from

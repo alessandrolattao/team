@@ -123,6 +123,48 @@ address_of() {
 		else "team" end' "$sessions_dir/$1/status" 2>/dev/null || echo team
 }
 
+# The main checkout's files (checkout.sh), in the repository's state folder:
+#   checkout              the lock: holder, since, branch, as-is (an empty line when taken otherwise), its minutes
+#   checkout.queue        the waiting ones, one id per line, in the scheduler's order
+#   checkout.queue.times  <id> TAB <when it joined> TAB <its minutes>, one line per waiting id
+#   checkout.woken        the one the free checkout is kept for, and when it was woken
+# The free checkout is kept for the one the scheduler chose for 5 minutes.
+kept_s=300
+# clock <epoch>: the time of day the checkout's lines show, 14:05.
+clock() { date -d "@$1" +%H:%M 2>/dev/null || echo "$1"; }
+
+# holder_shown: the main checkout's holder as `checkout.sh who` and the board show it, "dev #42 as-is (30m) since
+# 14:05": as-is after its name when it took the checkout as it is, then its minutes (none in a lock of the previous
+# version). Nothing when the checkout is free.
+holder_shown() {
+	_lock="$repo_dir/checkout"
+	_id=$(sed -n 1p "$_lock" 2>/dev/null || true)
+	[ -n "$_id" ] || return 0
+	_shown=$(address_of "$_id")
+	[ "$(sed -n 4p "$_lock")" != as-is ] || _shown="$_shown as-is"
+	_m=$(sed -n 5p "$_lock")
+	[ -z "$_m" ] || _shown="$_shown (${_m}m)"
+	printf '%s since %s\n' "$_shown" "$(clock "$(sed -n 2p "$_lock")")"
+}
+
+# waiting_shown <session-id>: one waiting in the queue for the main checkout, with its minutes, "qa #3 (5m)"; without
+# them for one the previous version queued.
+waiting_shown() {
+	_m=$(awk -F'\t' -v id="$1" '$1 == id { print $3; exit }' "$repo_dir/checkout.queue.times" 2>/dev/null)
+	if [ -n "$_m" ]; then printf '%s (%sm)\n' "$(address_of "$1")" "$_m"; else address_of "$1"; fi
+}
+
+# kept_shown: "qa #3 until 14:10", while the free main checkout is kept for the one the scheduler chose; nothing
+# otherwise. As checkout.sh left it at its last run.
+kept_shown() {
+	[ -z "$(sed -n 1p "$repo_dir/checkout" 2>/dev/null)" ] || return 0
+	_id=$(sed -n 1p "$repo_dir/checkout.woken" 2>/dev/null || true)
+	_at=$(sed -n 2p "$repo_dir/checkout.woken" 2>/dev/null || true)
+	case "$_at" in "" | *[!0-9]*) return 0 ;; esac
+	[ -n "$_id" ] || return 0
+	printf '%s until %s\n' "$(address_of "$_id")" "$(clock $((_at + kept_s)))"
+}
+
 # sessions_of <role> [issue]: the ids of this repository's sessions with that role (and issue), from
 # their status files, alive or not.
 sessions_of() {

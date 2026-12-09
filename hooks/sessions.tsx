@@ -605,7 +605,7 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
   const key = repo.replace('/', '_')
   try {
     const written = JSON.parse(await $.fs.read(`${root}/repos/${key}/board.json`)) as {
-      checkout?: { holder?: string; waiting?: string }
+      checkout?: { holder?: string; kept?: string; waiting?: string }
       queue?: { ready?: number; next?: string; backlog?: number; questions?: number }
       ci?: string
       developers?: { busy?: number }
@@ -626,9 +626,12 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
       })
     }
     rows.sort((a, b) => (ORDER[a.role] ?? 9) - (ORDER[b.role] ?? 9) || a.label.localeCompare(b.label, undefined, { numeric: true }))
+    // The checkout as scripts/dispatch.sh writes it: its holder, or whom the free checkout is kept for, then the
+    // waiting ones in the order they would be chosen.
+    const kept = written.checkout?.kept ? `free, kept for ${written.checkout.kept}` : 'free'
     const waiting = written.checkout?.waiting ? ` · queued: ${written.checkout.waiting}` : ''
     summary = {
-      checkout: `${written.checkout?.holder || 'free'}${waiting}`,
+      checkout: `${written.checkout?.holder || kept}${waiting}`,
       developers: `${written.developers?.busy ?? 0} at work`,
       queue: `${written.queue?.ready ?? 0} ready · ${written.queue?.backlog ?? 0} backlog${written.queue?.next ? ` · next ${written.queue.next}` : ''}`,
       ci: written.ci ?? '?',

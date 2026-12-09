@@ -836,7 +836,7 @@ echo 1 >"$S/$DEV2/alive"
 cp "$R/checkout.queue" "$T/queue.saved" 2>/dev/null || : >"$T/queue.saved"
 echo "$DEV2" >"$R/checkout.queue"
 (cd "$ROOT" && sh "$SC/resume-agents.sh" >/dev/null 2>&1)
-ok "one waiting in the queue for the main checkout is told to take it" "$(grep -- "--bg --resume $DEV2 " "$T/claude.log" | grep -cF 'go on with your work from where you stopped. You are in the queue for the main checkout: run checkout.sh take now (TAKEN when it is free, QUEUED otherwise).')" "1"
+ok "one waiting in the queue for the main checkout is told to take it" "$(grep -- "--bg --resume $DEV2 " "$T/claude.log" | grep -cF 'go on with your work from where you stopped. You are in the queue for the main checkout: run checkout.sh take --minutes N now, N your estimate of how long you hold it (TAKEN when it is free, QUEUED otherwise).')" "1"
 mv "$T/queue.saved" "$R/checkout.queue"
 : >"$T/claude.log"
 echo 1 >"$S/$DEV2/alive"
@@ -848,47 +848,88 @@ ok "one stopped on purpose stays stopped" "$(grep -c -- '--resume' "$T/claude.lo
 rm -f "$G/issue-open"
 
 echo "== checkout.sh"
+held() { [ -f "$R/checkout" ] && echo held || echo free; }
 date +%s >"$S/$DEV2/alive"
 state_dev2=$(st "$DEV2" state)
 cd "$ROOT/.claude/worktrees/42-feature" || exit 1
 waited_on=$(st "$DEV" waits_on)
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take >/dev/null; code=$?
+needs="checkout.sh take needs --minutes N, N your estimate of how long you hold the checkout: a whole number of minutes, at least 1"
+for args in "" "--as-is" "--minutes 0" "--minutes soon" "--minutes -5" "--minutes"; do
+	# shellcheck disable=SC2086 # the arguments, one per word
+	out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take $args 2>&1); code=$?
+	ok "a take with [$args] is refused, saying so, and holds nothing" "$code $(held) | $out" "2 free | $([ "$args" = --minutes ] && echo "usage: checkout.sh take --minutes N [--as-is]" || echo "$needs")"
+done
+ok "and queues nothing" "$(cat "$R/checkout.queue" 2>/dev/null)" ""
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --minutes 30 >/dev/null; code=$?
 ok "the first agent takes the checkout" "$code" "0"
+ok "the lock keeps its minutes" "$(sed -n 5p "$R/checkout")" "30"
+ok "who gives the holder with its minutes and since when" "$(cd "$ROOT" && sh "$SC/checkout.sh" who | sed 's/since [0-9][0-9]:[0-9][0-9],/since HH:MM,/')" "held by dev #42 (30m) since HH:MM, on 42-feature"
 ok "a script setting a state drops whom it waited on" "$waited_on -> $(st "$DEV" waits_on)" "tech lead -> "
 ok "the main checkout is on its branch" "$(git -C "$ROOT" rev-parse HEAD)" "$(git -C "$ROOT" rev-parse origin/42-feature)"
 ok "its place is the checkout" "$(st "$DEV" place)" "checkout"
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
-CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take >/dev/null; code=$?
+CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take --minutes 30 >/dev/null; code=$?
 ok "the second one is queued" "$code" "3"
 ok "and waits, purple" "$(st "$DEV2" state)" "others"
+ok "who gives the waiting one with its minutes" "$(cd "$ROOT" && sh "$SC/checkout.sh" who | tail -n +2)" "waiting: dev #43 (30m)"
 cd "$ROOT/.claude/worktrees/42-feature" || exit 1
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" give >/dev/null
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" give); code=$?
 ok "given back, the checkout is on main" "$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)" "main"
 ok "the next in the queue is woken" "$(grep -c 'checkout is free' "$S/$DEV2/wake")" "1"
+ok "told to take it with its minutes" "$(grep 'checkout is free' "$S/$DEV2/wake" | cut -f3)" "the main checkout is free: take it now with checkout.sh take --minutes N"
+ok "and give says it is next" "$code | $out" "0 | given back: the checkout is on main, dev #43 is next"
 ok "the giver is back in its worktree" "$(st "$DEV" place)" "worktree 42"
 
+echo "== checkout.sh: the free checkout kept 5 minutes for the one chosen"
+ok "the checkout is kept for the one woken" "$(sed -n 1p "$R/checkout.woken")" "$DEV2"
+# Someone else takes it meanwhile: it joins the queue, after the one the checkout is kept for.
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --minutes 20); code=$?
+ok "someone else's take while it is kept joins the queue, and holds nothing" "$code $(held) | $(tr '\n' ' ' <"$R/checkout.queue")" "3 free | $DEV2 $DEV "
+ok "and is told for whom it is kept, and until when" "$(printf '%s\n' "$out" | sed 's/until [0-9][0-9]:[0-9][0-9];/until HH:MM;/')" "QUEUED: the checkout is kept for dev #43 until HH:MM; you are in the queue and the plugin wakes you when it is yours"
+ok "its row says it, purple" "$(st "$DEV" state) | $(st "$DEV" detail)" "others | queued for the checkout (kept for dev #43)"
+ok "who says it is kept, then who waits with their minutes" "$(cd "$ROOT" && sh "$SC/checkout.sh" who | sed 's/until [0-9][0-9]:[0-9][0-9],/until HH:MM,/' | tr '\n' '|')" "free, kept for dev #43 until HH:MM, on main|waiting: dev #43 (30m)|waiting: dev #42 (20m)|"
+(cd "$ROOT" && sh "$SC/dispatch.sh" >/dev/null 2>&1)
+ok "and so does the board's summary" "$(jq -r '.checkout | "[\(.holder)] [\(.kept)] [\(.waiting)]"' "$R/board.json" | sed 's/until [0-9][0-9]:[0-9][0-9]/until HH:MM/')" "[] [dev #43 until HH:MM] [dev #43 (30m), dev #42 (20m)]"
+ok "and nobody else is woken" "$(cat "$S/$DEV/wake" 2>/dev/null | grep -c 'checkout is free')" "0"
+# Woken 5 minutes ago, and it has not taken it.
+printf '%s\n%s\n' "$DEV2" "$(($(date +%s) - 300))" >"$R/checkout.woken"
+(cd "$ROOT" && sh "$SC/checkout.sh" next)
+ok "the chosen one that does not take it in 5 minutes leaves the queue, with its times" "$(tr '\n' ' ' <"$R/checkout.queue")| $(cut -f1 "$R/checkout.queue.times" | tr '\n' ' ')" "$DEV | $DEV "
+ok "and the next is chosen: woken, the checkout kept for it" "$(cat "$S/$DEV/wake" 2>/dev/null | grep -c 'checkout is free') $(sed -n 1p "$R/checkout.woken")" "1 $DEV"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take --minutes 30); code=$?
+ok "a later take of the one that left joins the queue again, at its end" "$code | $(tr '\n' ' ' <"$R/checkout.queue")" "3 | $DEV $DEV2 "
+# The one chosen no longer usable: its heartbeat is 11 minutes old.
+echo $(($(date +%s) - 660)) >"$S/$DEV/alive"
+(cd "$ROOT" && sh "$SC/checkout.sh" next)
+ok "the chosen one no longer usable leaves the queue, and the next is chosen" "$(tr '\n' ' ' <"$R/checkout.queue")| $(sed -n 1p "$R/checkout.woken") $(grep -c 'checkout is free' "$S/$DEV2/wake")" "$DEV2 | $DEV2 2"
+date +%s >"$S/$DEV/alive"
+cd "$ROOT/.claude/worktrees/43-other" || exit 1
+CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take --minutes 30 >/dev/null; code=$?
+ok "the one it is kept for takes it" "$code $(sed -n 1p "$R/checkout") | $(cat "$R/checkout.queue") | $(cat "$R/checkout.queue.times") | $([ -f "$R/checkout.woken" ] && echo kept || echo none)" "0 $DEV2 |  |  | none"
+CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" give >/dev/null
+ok "given back with nobody waiting, it is kept for nobody" "$(held) $([ -f "$R/checkout.woken" ] && echo kept || echo none) | $(cd "$ROOT" && sh "$SC/checkout.sh" who)" "free none | free, on main"
+
 echo "== checkout.sh take --as-is"
-held() { [ -f "$R/checkout" ] && echo held || echo free; }
 cd "$ROOT/.claude/worktrees/42-feature" || exit 1
 # A commit of main's own, so what stays checked out differs from the agent's branch.
 git -C "$ROOT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "on main only"
 head_before=$(git -C "$ROOT" rev-parse HEAD)
 echo staged >"$ROOT/staged.txt" && git -C "$ROOT" add staged.txt
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --as-is >/dev/null 2>&1; code=$?
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --minutes 30 --as-is >/dev/null 2>&1; code=$?
 ok "take --as-is refuses a main checkout with local changes, as take does" "$code $(held)" "1 free"
 git -C "$ROOT" rm -q --cached staged.txt && rm -f "$ROOT/staged.txt"
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --asis >/dev/null 2>&1; code=$?
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --minutes 30 --asis >/dev/null 2>&1; code=$?
 ok "a mistyped option is refused and moves nothing" "$code $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(held)" "2 main free"
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --as-is >/dev/null; code=$?
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --minutes 30 --as-is >/dev/null; code=$?
 ok "take --as-is holds the checkout" "$code $(sed -n 1p "$R/checkout")" "0 $DEV"
 ok "and leaves HEAD where it was" "$(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD)" "main $head_before"
 ok "its place is the checkout" "$(st "$DEV" place)" "checkout"
 ok "the head tested is the one checked out" "$(st "$DEV" tested_head)" "$head_before"
-ok "who shows as-is after the holder's name" "$(cd "$ROOT" && sh "$SC/checkout.sh" who | head -1 | sed 's/ since [^,]*,/,/')" "held by dev #42 as-is, on main"
+ok "who shows as-is after the holder's name, then its minutes" "$(cd "$ROOT" && sh "$SC/checkout.sh" who | head -1 | sed 's/ since [^,]*,/,/')" "held by dev #42 as-is (30m), on main"
 (cd "$ROOT" && sh "$SC/dispatch.sh" >/dev/null 2>&1)
-ok "and so does the board's summary" "$(jq -r '.checkout.holder' "$R/board.json")" "dev #42 as-is"
+ok "and so does the board's summary, with since when" "$(jq -r '.checkout.holder' "$R/board.json" | sed 's/since [0-9][0-9]:[0-9][0-9]$/since HH:MM/')" "dev #42 as-is (30m) since HH:MM"
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
-CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take >/dev/null; code=$?
+CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take --minutes 30 >/dev/null; code=$?
 ok "a second agent queues as it does with take" "$code $(st "$DEV2" state)" "3 others"
 ok "its row names the holder with as-is" "$(st "$DEV2" detail)" "queued for the checkout (held by dev #42 as-is)"
 woken=$(grep -c 'checkout is free' "$S/$DEV2/wake")
@@ -898,9 +939,9 @@ ok "give frees it, on main" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-r
 ok "and wakes the next in the queue" "$(grep -c 'checkout is free' "$S/$DEV2/wake")" "$((woken + 1))"
 git -C "$ROOT" reset -q --hard origin/main
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
-CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take >/dev/null
+CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take --minutes 30 >/dev/null
 (cd "$ROOT" && sh "$SC/dispatch.sh" >/dev/null 2>&1)
-ok "a take after it holds without as-is" "$(jq -r '.checkout.holder' "$R/board.json") $(cd "$ROOT" && sh "$SC/checkout.sh" who | head -1 | sed 's/ since [^,]*,/,/')" "dev #43 held by dev #43, on 43-other"
+ok "a take after it holds without as-is" "$(jq -r '.checkout.holder' "$R/board.json" | sed 's/ since .*//') $(cd "$ROOT" && sh "$SC/checkout.sh" who | head -1 | sed 's/ since [^,]*,/,/')" "dev #43 (30m) held by dev #43 (30m), on 43-other"
 CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" give >/dev/null
 
 echo "== checkout.sh take: git's index.lock in the main checkout"
@@ -908,16 +949,69 @@ cd "$ROOT/.claude/worktrees/42-feature" || exit 1
 # Another git command, a give still finishing, holds the index for two seconds.
 touch "$ROOT/.git/index.lock"
 (sleep 2 && rm -f "$ROOT/.git/index.lock") &
-CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take >/dev/null 2>&1; code=$?
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --minutes 30 >/dev/null 2>&1; code=$?
 wait $!
 ok "take waits for the lock to go and takes the checkout" "$code $(sed -n 1p "$R/checkout" 2>/dev/null)" "0 $DEV"
 ok "and the main checkout is on its branch, detached" "$(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD)" "HEAD $(git -C "$ROOT" rev-parse origin/42-feature)"
 CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" give >/dev/null
 # One that stays.
 touch "$ROOT/.git/index.lock"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take 2>&1); code=$?
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --minutes 30 2>&1); code=$?
 ok "a lock that stays fails the take, with git's reason, and nobody holds the checkout" "$code $(printf '%s\n' "$out" | grep -c 'index.lock') $(held)" "1 1 free"
 rm -f "$ROOT/.git/index.lock"
+
+echo "== checkout.sh: the queue's order, the quick ones first and no slow one left waiting forever"
+# Two waiting ones of their own, a 5-minute QA agent and a 150-minute developer, while the checkout is held.
+Q5=88888888-0000-0000-0000-000000000005
+L150=88888888-0000-0000-0000-000000000150
+for id in $Q5 $L150; do mkdir -p "$S/$id" && date +%s >"$S/$id/alive"; done
+echo '{"role":"qa","repo":"test/repo","issue":5,"state":"others"}' >"$S/$Q5/status"
+echo '{"role":"dev","repo":"test/repo","issue":150,"state":"others"}' >"$S/$L150/status"
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+date +%s >"$S/$DEV/alive"
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" take --minutes 30 >/dev/null
+cd "$ROOT" || exit 1
+# waiting <queue ids> <times lines>: the queue and its times as given, then who's waiting lines, in one line.
+waiting() {
+	printf '%b' "$1" >"$R/checkout.queue"
+	printf '%b' "$2" >"$R/checkout.queue.times"
+	sh "$SC/checkout.sh" who | tail -n +2 | tr '\n' '|'
+}
+now=$(date +%s)
+ok "a 5-minute one waiting 1 minute goes before a 150-minute one waiting 10" \
+	"$(waiting "$L150\n$Q5\n" "$L150\t$((now - 600))\t150\n$Q5\t$((now - 60))\t5\n")" "waiting: qa #5 (5m)|waiting: dev #150 (150m)|"
+ok "and the queue is written in that order" "$(tr '\n' ' ' <"$R/checkout.queue")" "$Q5 $L150 "
+ok "a 150-minute one that waited 150 minutes goes before a 5-minute one just arrived" \
+	"$(waiting "$Q5\n$L150\n" "$Q5\t$now\t5\n$L150\t$((now - 9000))\t150\n")" "waiting: dev #150 (150m)|waiting: qa #5 (5m)|"
+# Both waited a sixth of their minutes, 25 of 150 and 50 seconds of 5, when who reads them: written and read within
+# one second, or tried again.
+tie=""
+while [ -z "$tie" ]; do
+	now=$(date +%s)
+	tie=$(waiting "$Q5\n$L150\n" "$Q5\t$((now - 50))\t5\n$L150\t$((now - 1500))\t150\n")
+	[ "$(date +%s)" = "$now" ] || tie=""
+done
+ok "on a tie, the one that joined first" "$tie" "waiting: dev #150 (150m)|waiting: qa #5 (5m)|"
+waiting "$L150\n$Q5\n" "$L150\t$((now - 600))\t150\n$Q5\t$((now - 60))\t5\n" >/dev/null
+ok "the board shows them in that order, each with its minutes" "$(sh "$SC/dispatch.sh" >/dev/null 2>&1; jq -r '.checkout.waiting' "$R/board.json")" "qa #5 (5m), dev #150 (150m)"
+# One the previous version queued: an id with no times, behind one that waited a day.
+ok "one with no times, queued by the previous version, waited forever: it goes first" \
+	"$(waiting "$Q5\n$L150\n" "$Q5\t$((now - 86400))\t5\n")" "waiting: dev #150|waiting: qa #5 (5m)|"
+CLAUDE_CODE_SESSION_ID=$L150 sh "$SC/checkout.sh" take --minutes 120 >/dev/null; code=$?
+ok "its take keeps its place, with its minutes, and when it joined stays unknown" "$code | $(tr '\n' ' ' <"$R/checkout.queue")| $(grep "^$L150" "$R/checkout.queue.times")" "3 | $L150 $Q5 | $L150${tab}0${tab}120"
+CLAUDE_CODE_SESSION_ID=$Q5 sh "$SC/checkout.sh" take --minutes 7 >/dev/null; code=$?
+ok "a take from one already in the queue keeps when it joined, with its new minutes" "$code | $(grep "^$Q5" "$R/checkout.queue.times")" "3 | $Q5${tab}$((now - 86400))${tab}7"
+ok "the ones that waited forever keep their order, whatever their minutes" \
+	"$(waiting "$L150\n$Q5\n" "$L150\t0\t120\n$Q5\t0\t7\n")" "waiting: dev #150 (120m)|waiting: qa #5 (7m)|"
+# Given back: the ones gone or done leave the queue, and the next is the first of the ones left.
+echo '{"role":"dev","repo":"test/repo","issue":150,"state":"done"}' >"$S/$L150/status"
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/checkout.sh" give >/dev/null
+ok "given back, the done one leaves the queue and the next usable one is chosen" "$(tr '\n' ' ' <"$R/checkout.queue")| $(sed -n 1p "$R/checkout.woken") $(grep -c 'checkout is free' "$S/$Q5/wake")" "$Q5 | $Q5 1"
+# The queue empty again, for what follows.
+rm -rf "${S:?}/$Q5" "${S:?}/$L150" "$R/checkout.woken"
+: >"$R/checkout.queue"
+: >"$R/checkout.queue.times"
 
 echo "== code review, QA and push: on the pushed branch, before the push to the default branch"
 stamp='^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$'
@@ -1018,8 +1112,8 @@ git reset -q --hard "$reviewed"
 rm -f "$R/qa/42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
 ok "a qa issue without QA: refused" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: issue #42 carries the label qa and the QA has not passed this head: qa.sh request 42$') $(on_main)" "1 1 not-pushed"
-sh "$SC/qa.sh" pass 42 >/dev/null 2>&1; code=$?
-ok "an outcome with no head to name: refused" "$code $([ -f "$R/qa/42" ] && echo recorded || echo not-recorded)" "1 not-recorded"
+out=$(sh "$SC/qa.sh" pass 42 2>&1); code=$?
+ok "an outcome with no head to name: refused, told to take the checkout with its minutes" "$code $([ -f "$R/qa/42" ] && echo recorded || echo not-recorded) | $out" "1 not-recorded | no head to record: take the checkout (checkout.sh take --minutes N) and test there"
 printf 'pass\t%s\n' "$reviewed" >"$R/qa/42"
 # The repository's pre-push hook refuses: everything push.sh checks itself holds, and git says why.
 touch "$G/hook-refuses"
@@ -1556,7 +1650,7 @@ CLAUDE_CODE_SESSION_ID=$NEW sh "$SC/issue-status.sh" 44 in_review >/dev/null
 ok "in review: the developer's name says so" "$(cat "$S/$NEW/name") | $(st "$NEW" stage)" "repo · dev #44 · in review · Title 44 | in review"
 ok "developers at work on the board, the one beside the main checkout too" "$(jq -r '.developers.busy' "$R/board.json")" "2"
 cd "$WT/44-new-thing" || exit 1
-CLAUDE_CODE_SESSION_ID=$NEW sh "$SC/checkout.sh" take >/dev/null
+CLAUDE_CODE_SESSION_ID=$NEW sh "$SC/checkout.sh" take --minutes 30 >/dev/null
 CLAUDE_CODE_SESSION_ID=$NEW sh "$SC/checkout.sh" give >/dev/null
 ok "given back from beside the main checkout, it is back in its worktree" "$(st "$NEW" place)" "worktree 44"
 cd "$ROOT" || exit 1
@@ -1677,7 +1771,7 @@ sh "$SC/review.sh" pass 70 "codice conforme" >/dev/null
 CLAUDE_CODE_SESSION_ID=$DEV70 sh "$SC/qa.sh" request 70 >/dev/null
 last=$(ls -t "$G/comments" | head -1)
 ok "the QA agent still there is woken with a comment to it" "$(head -1 "$G/comments/$last")" "**dev #70 → qa #70**"
-ok "to go on from where it stopped, on the new head" "$(grep -c "QA again on \`70-qa\` at ${fixed%"${fixed#???????}"}, where the code review passed. Go on from where you stopped: first what failed, then the criteria you had not reached yet" "$G/comments/$last")" "1"
+ok "to go on from where it stopped, on the new head" "$(grep -c "QA again on \`70-qa\` at ${fixed%"${fixed#???????}"}, where the code review passed. Go on from where you stopped: first what failed, then the criteria you had not reached yet; take the main checkout again (checkout.sh take --minutes N)\.$" "$G/comments/$last")" "1"
 ok "the request is taken by it, at the new head" "$(cut -f1,2 "$R/qa/70")" "testing	$fixed"
 ok "the developer waits on it" "$(st "$DEV70" state) | $(st "$DEV70" waits_on)" "others | qa #70"
 (cd "$ROOT" && sh "$SC/dispatch.sh" >/dev/null 2>&1)
@@ -1729,10 +1823,10 @@ date +%s >"$S/$NEW/alive"
 date +%s >"$S/$DEV2/alive"
 before=$(grep -c 'checkout is free' "$S/$DEV2/wake")
 cd "$WT/44-new-thing" || exit 1
-CLAUDE_CODE_SESSION_ID=$NEW sh "$SC/checkout.sh" take >/dev/null; code=$?
+CLAUDE_CODE_SESSION_ID=$NEW sh "$SC/checkout.sh" take --minutes 30 >/dev/null; code=$?
 ok "another developer takes the checkout" "$code" "0"
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
-CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take >/dev/null; code=$?
+CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take --minutes 30 >/dev/null; code=$?
 ok "and the next one queues" "$code" "3"
 echo 1 >"$S/$NEW/alive"
 cd "$ROOT" || exit 1
@@ -1808,7 +1902,7 @@ touch "$G/repo-view-broken"
 before=$(cd "$T/state/team" && find . | sort)
 stopped="the GitHub repository of $ROOT cannot be resolved (gh repo view failed): stopped before reading or writing any state"
 # dispatch.sh runs on past a failed command (set -u alone); the others stop at one (set -eu).
-for cmd in "dispatch.sh" "dispatcher.sh start" "dispatcher.sh status" "checkout.sh take" "issue-status.sh 42 in_review" "review.sh needed 42"; do
+for cmd in "dispatch.sh" "dispatcher.sh start" "dispatcher.sh status" "checkout.sh take --minutes 30" "issue-status.sh 42 in_review" "review.sh needed 42"; do
 	# The script's name, then its arguments.
 	# shellcheck disable=SC2086
 	set -- $cmd
@@ -2618,7 +2712,7 @@ ok "a live session resumes on the new version" "$(grep -c -- "--bg --resume $TL1
 ok "it is told its background commands keep running" "$(grep -- "--bg --resume $TL1 " "$T/claude.log" | grep -cF 'Then go on from where you were. Commands you started in the background before the restart (a `main-ci.sh --wait`, a spike'"'"'s wait) keep running and their end still reaches you: do not start them again.')" "1"
 ok "and that its subagents may have been stopped, to start again when their hand-back does not come" "$(grep -- "--bg --resume $TL1 " "$T/claude.log" | grep -cF 'do not start them again. Subagents you started with the Agent tool before the restart may have been stopped: if a hand-back you wait for does not come, start that subagent again.')" "1"
 ok "with no flags, which would start a copy" "$(grep -- '--resume' "$T/claude.log" | grep -c -- '--name')" "0"
-ok "the one waiting in the queue for the main checkout is told to take it, no other" "$(grep -- "--bg --resume $NEW " "$T/claude.log" | grep -cF 'and end your turn. You are in the queue for the main checkout: run checkout.sh take now (TAKEN when it is free, QUEUED otherwise).') $(grep -c 'You are in the queue for the main checkout' "$T/claude.log")" "1 1"
+ok "the one waiting in the queue for the main checkout is told to take it, no other" "$(grep -- "--bg --resume $NEW " "$T/claude.log" | grep -cF 'and end your turn. You are in the queue for the main checkout: run checkout.sh take --minutes N now, N your estimate of how long you hold it (TAKEN when it is free, QUEUED otherwise).') $(grep -c 'You are in the queue for the main checkout' "$T/claude.log")" "1 1"
 mv "$T/queue.saved" "$R/checkout.queue"
 new_pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
 ok "a running dispatcher restarts" "$([ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ] && echo yes || echo no) $(grep -c '^dispatcher test_repo: the dispatcher of test/repo runs' "$T/update.out")" "yes 1"
@@ -2826,7 +2920,7 @@ for id in $TL1 $NEW; do echo 9.9.12 >"$S/$id/version"; done
 for id in $TL1 $DEV2 $NEW; do date +%s >"$S/$id/alive"; done
 echo $(($(date +%s) - 60)) >"$S/$DEV2/idle"
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
-CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take >/dev/null; code=$?
+CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take --minutes 30 >/dev/null; code=$?
 ok "the developer holds the checkout" "$code $(sed -n 1p "$R/checkout")" "0 $DEV2"
 cd "$ROOT" || exit 1
 : >"$T/claude.log"
@@ -2850,7 +2944,7 @@ ok "and the update says it is done" "$(tail -1 "$T/update.out" | cut -c21-)" "up
 echo "== update.sh restart: one still holding the checkout when the update stops waiting is left on its version"
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
 date +%s >"$S/$DEV2/alive"
-CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take >/dev/null
+CLAUDE_CODE_SESSION_ID=$DEV2 sh "$SC/checkout.sh" take --minutes 30 >/dev/null
 cd "$ROOT" || exit 1
 : >"$T/claude.log"
 out=$(UPDATE_QUIET=0 UPDATE_GONE=1 UPDATE_WAIT=3 sh "$SC/update.sh" restart "$DEV2" --now 2>&1)
@@ -2894,7 +2988,7 @@ ok "and the worktree's branch follows it there" "$(git -C "$WT/80-fork-thing" re
 date +%s >"$S/$FRK/alive"
 pushed=$(commit_on "$forked" 80-fork-thing)
 cd "$WT/80-fork-thing" || exit 1
-CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" take >/dev/null 2>&1; code=$?
+CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" take --minutes 30 >/dev/null 2>&1; code=$?
 ok "checkout.sh take puts the main checkout on the branch as that remote has it" "$code $(git -C "$ROOT" rev-parse HEAD)" "0 $pushed"
 newmain=$(git -C "$T/landed" rev-parse main)
 newmain=$(commit_on "$newmain" main)
@@ -2946,10 +3040,10 @@ out=$(sh "$SC/start-dev.sh" 81 2>&1); code=$?
 ok "with no remote on it, start-dev.sh stops, saying which repository and how to add the remote" "$code | $out" "1 | $missing"
 ok "before claiming the issue" "$(ls "$G/comments" | grep -c '^81\.') $(ls "$G/comments" | wc -l)" "0 $before"
 cd "$WT/80-fork-thing" || exit 1
-out=$(CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" take 2>&1); code=$?
+out=$(CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" take --minutes 30 2>&1); code=$?
 ok "checkout.sh take stops too, before holding the checkout" "$code $(held) | $out" "1 free | $missing"
 # take --as-is fetches nothing, and give works without the remote too: a checkout taken as-is is never left locked.
-out=$(CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" take --as-is 2>&1); code=$?
+out=$(CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" take --minutes 30 --as-is 2>&1); code=$?
 ok "checkout.sh take --as-is holds it all the same" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD)" "0 held main"
 out=$(CLAUDE_CODE_SESSION_ID=$FRK sh "$SC/checkout.sh" give 2>&1); code=$?
 ok "and give gives it back, on the default branch, with nothing to pull from" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) | $out" "0 free main | given back: the checkout is on main"
