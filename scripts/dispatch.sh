@@ -8,7 +8,8 @@
 #   2. turns a question an agent left in its own chat, unanswered for 5 minutes, into a comment to the
 #      repository's tech lead;
 #   3. marks dead sessions stuck (red, in the agent list too), or done when they are developers, reviewers or
-#      QA agents whose issue is closed, and removes finished ones with their worktree;
+#      QA agents whose issue is closed, and removes finished ones with their worktree, unless a live session is
+#      in it;
 #   4. resumes dead developers, reviewers and QA agents, and starts the reviewers and QA agents asked for;
 #   5. starts a developer for the next workable issue (no cap: the user decides what is ready);
 #   6. writes the board's summary: checkout, queue, main CI, how long the plan usage lasts.
@@ -67,6 +68,17 @@ open_of() {
 	for id in $(sessions_of "$1" "${2:-}"); do
 		[ "$(jq -r .state "$sessions_dir/$id/status")" != done ] && echo "$id"
 	done
+}
+# in_use <folder> <session-id>: another session than that one, live (repo.sh), is in the folder or under it (its
+# cwd, role.sh).
+in_use() {
+	for c in "$sessions_dir"/*/cwd; do
+		[ -f "$c" ] || continue
+		other=$(basename "$(dirname "$c")")
+		[ "$other" != "$2" ] || continue
+		case "$(cat "$c")" in "$1" | "$1/"*) live "$other" && return 0 ;; esac
+	done
+	return 1
 }
 # tech_lead_here: the repository's tech lead, the live one, else the last known.
 tech_lead_here() {
@@ -253,7 +265,9 @@ for f in "$sessions_dir"/*/status; do
 			claude rm "$job" >/dev/null 2>&1 || true
 		fi
 		dir=$(cat "$sessions_dir/$id/cwd" 2>/dev/null || true)
-		if [ "$(jq -r .role "$f")" = dev ] && is_worktree "$dir"; then
+		# A developer of the same issue started after this one ended works in its worktree (start-dev.sh reuses
+		# the issue's worktree when its folder is there): neither goes while a live session is in it.
+		if [ "$(jq -r .role "$f")" = dev ] && is_worktree "$dir" && ! in_use "$dir" "$id"; then
 			branch=$(jq -r '.branch // ""' "$f")
 			# Neither goes with work that was not pushed: remove refuses a dirty worktree, -d a branch ahead
 			# of what was pushed.

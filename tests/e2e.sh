@@ -771,6 +771,37 @@ sh "$SC/dispatch.sh" >/dev/null 2>&1
 ok "after 2 minutes it is stopped and removed" "$(grep -c -x -e 'stop donejob1' -e 'rm donejob1' "$T/claude.log") $([ -d "$S/$DEV60" ] && echo yes || echo no)" "2 no"
 ok "with its clean worktree and its pushed branch" "$([ -d "$WT/60-done" ] && echo yes || echo no) $(git -C "$ROOT" branch --list 60-done | wc -l | tr -d ' ')" "no 0"
 
+echo "== dispatch.sh: a done developer's worktree and branch stay while another live session is in them"
+# The issue was paused, then made ready again: a new developer started in its worktree (start-dev.sh reuses it)
+# before the dispatcher removed the one that ran done.sh.
+git -C "$ROOT" branch -q 61-again
+git -C "$ROOT" push -q origin 61-again
+git -C "$ROOT" worktree add -q "$WT/61-again" 61-again
+DEV61=22222222-0000-0000-0000-000000000061
+NEW61=22222222-0000-0000-0000-000000000161
+# ended: a developer of 61, in its worktree, that ran done.sh more than 2 minutes ago.
+ended() {
+	(cd "$WT/61-again" && sh "$SC/role.sh" "$DEV61" dev 61 61-again >/dev/null && CLAUDE_CODE_SESSION_ID=$DEV61 sh "$SC/done.sh" "paused" >/dev/null)
+	jq ".since = $(($(date +%s) - 121))" "$S/$DEV61/status" >"$S/$DEV61/status.t" && mv "$S/$DEV61/status.t" "$S/$DEV61/status"
+}
+# kept: whether the done developer's folder, the worktree and the local branch are there.
+kept() { echo "$([ -d "$S/$DEV61" ] && echo yes || echo no) $([ -d "$WT/61-again" ] && echo yes || echo no) $(git -C "$ROOT" branch --list 61-again | wc -l | tr -d ' ')"; }
+ended
+(cd "$WT/61-again" && sh "$SC/role.sh" "$NEW61" dev 61 61-again >/dev/null)
+date +%s >"$S/$NEW61/alive"
+echo '[{"id":"deadjob1","sessionId":"'"$DEV2"'","status":null,"state":"blocked"}]' >"$T/agents.json"
+sh "$SC/dispatch.sh" >/dev/null 2>&1
+ok "the done developer goes; its worktree and branch stay, the new developer alive in them" "$(kept)" "no yes 1"
+ended
+echo 1 >"$S/$NEW61/alive"
+echo '[{"id":"new61job","sessionId":"'"$NEW61"'","cwd":"'"$WT/61-again"'","status":"idle","state":"blocked"},{"id":"deadjob1","sessionId":"'"$DEV2"'","status":null,"state":"blocked"}]' >"$T/agents.json"
+sh "$SC/dispatch.sh" >/dev/null 2>&1
+ok "and with the new developer idle past its heartbeat, that the agent list shows running" "$(kept) $(st "$NEW61" state)" "no yes 1 working"
+rm -rf "${S:?}/$NEW61"
+git -C "$ROOT" worktree remove --force "$WT/61-again"
+git -C "$ROOT" branch -q -D 61-again
+git -C "$ROOT" push -q origin --delete 61-again
+
 echo "== resume-agents.sh: dead agents come back, stopped ones stay"
 echo true >"$G/issue-open"
 : >"$T/claude.log"
