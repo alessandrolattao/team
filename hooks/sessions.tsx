@@ -55,7 +55,10 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 //   - a tech lead looks every 30 minutes for a newer version of the plugin, published on its repository's
 //     default branch; the board's foot offers it, and a click runs /team:update (scripts/update.sh).
 //   - a tech lead keeps that dispatcher running: stopped (a restart of the machine, a crash), it starts it
-//     again; one the user stopped by hand stays stopped until the user starts it.
+//     again; one the user stopped by hand stays stopped until the user starts it. When the folder the tech lead
+//     was registered from (role.sh's `cwd`) is gone, it cannot, nor can hooks/revive.sh bring it back after a
+//     restart: the board says so, and each start it cannot make is a toast, both saying to run /team:tech-lead
+//     from the repository's main checkout.
 
 const TICK_MS = 2000
 const ALIVE_EVERY_TICKS = 30
@@ -108,8 +111,8 @@ const ORDER: Record<string, number> = { 'tech-lead': 0, dev: 1, review: 2, qa: 3
 // What the board writes before how long an agent has been in its state: "waiting 9m", "idle 1h20m".
 const VERBS: Record<string, string> = { you: 'waiting', others: 'waiting', working: 'working', stuck: 'stuck', idle: 'idle' }
 
-const board = atom({ plugin: 'team', key: 'board' } as const, { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, mode: '', updated: 0 }, {
-  shape: 'board-5',
+const board = atom({ plugin: 'team', key: 'board' } as const, { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, mode: '', cwdGone: '', updated: 0 }, {
+  shape: 'board-6',
 })
 
 // A developer's pane, refreshed with the board's rhythm.
@@ -305,9 +308,27 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
   }
 }
 
+// What the user does when the folder a tech lead was registered from is gone.
+const REGISTER_AGAIN = "Run /team:tech-lead from the repository's main checkout."
+
+// The folder this session was registered from (role.sh's `cwd`) when it is no longer there (a worktree removed, a
+// checkout moved): nothing started from it can run, and hooks/revive.sh cannot bring the session back after a
+// restart. '' while it is there, when none is recorded, or when it cannot be told.
+async function goneCwdOf($: EngineInterface, folder: string): Promise<string> {
+  const cwd = await readText($, `${folder}/cwd`)
+  if (cwd === '') {
+    return ''
+  }
+  try {
+    return (await $.fs.exists(cwd)) ? '' : cwd
+  } catch {
+    return ''
+  }
+}
+
 // Starts this repository's dispatcher on this machine, when the user clicks its stopped row on the board or
 // the tech lead finds it stopped: a process of its own (scripts/dispatcher.sh), which goes on after this
-// session ends.
+// session ends. From a folder that is gone it cannot: a toast says so and what to do.
 async function startDispatcher($: EngineInterface): Promise<void> {
   if (isStartingDispatcher) {
     return
@@ -315,6 +336,11 @@ async function startDispatcher($: EngineInterface): Promise<void> {
   isStartingDispatcher = true
   try {
     const folder = await folderOf($)
+    const gone = await goneCwdOf($, folder)
+    if (gone !== '') {
+      $.ui.toast(`The dispatcher cannot start from the folder this tech lead was registered from, which is gone: ${gone}. ${REGISTER_AGAIN}`)
+      return
+    }
     const cwd = (await readText($, `${folder}/cwd`)) || (await $.session.cwd())
     const ran = await $.process.run(['sh', `${$.plugin.root}/scripts/dispatcher.sh`, 'start'], { cwd, timeoutMs: DISPATCHER_START_MS })
     $.ui.toast((ran.exitCode === 0 ? ran.stdout : ran.stderr || ran.stdout).trim() || 'dispatcher: no answer')
@@ -600,7 +626,8 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
     version: await readText($, `${root}/repos/${key}/dispatcher.version`),
   }
   const mode = await readText($, `${root}/repos/${key}/mode`)
-  await update($, board, () => ({ repo, rows, summary, dispatcher, mode, updated: now }))
+  const cwdGone = await goneCwdOf($, await folderOf($))
+  await update($, board, () => ({ repo, rows, summary, dispatcher, mode, cwdGone, updated: now }))
 }
 
 // How comments name a session, as scripts/repo.sh address_of does: "tech lead", "dev #<n>", "review #<n>",
@@ -1952,6 +1979,14 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {title === null ? <Text bold>{project}</Text> : draw(title, 'title')}
+        {/* The folder this tech lead was registered from is gone: what to do, first. */}
+        {data.cwdGone !== '' && (
+          <Box paddingLeft={1} paddingRight={1} marginTop={1}>
+            <Text wrap="wrap" {...LOOKS.alert}>
+              {`The folder this tech lead was registered from is gone: ${data.cwdGone}. ${REGISTER_AGAIN}`}
+            </Text>
+          </Box>
+        )}
         {/* The agents, one column in from each side of the pane. */}
         <Box flexDirection="column" paddingLeft={1} paddingRight={1}>
           {data.rows.length === 0 && <Text dimColor>No agents at work.</Text>}

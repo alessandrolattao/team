@@ -21,7 +21,8 @@ function folder(on: On, seed: Record<string, string>, inbox: string[] = []): Map
     files.set(name(e.path), e.text)
     return { value: undefined }
   })
-  on('fs.exists', (_$, e) => ({ value: files.has(name(e.path)) }))
+  // The checkout the session runs in is there; any other path is one of the folder's files.
+  on('fs.exists', (_$, e) => ({ value: e.path === START.cwd || files.has(name(e.path)) }))
   on('fs.list', (_$, e) => ({
     value: e.path.endsWith('/inbox/acme_shop/new') ? inbox.map(n => ({ name: n, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) : [],
   }))

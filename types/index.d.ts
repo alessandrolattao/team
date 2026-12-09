@@ -42,6 +42,9 @@ export type Board = {
   // How the repository's issues reach its default branch by default (scripts/mode.sh): trunk, pr, or '' while
   // none was chosen.
   mode: string
+  // The folder this tech lead was registered from (role.sh's `cwd`) when it is gone, '' while it is there: the
+  // board says so, and to register again from the main checkout.
+  cwdGone: string
   updated: number
 }
 

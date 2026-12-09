@@ -29,6 +29,7 @@ const BOARD: Board = {
   summary: { checkout: 'dev #318', developers: '2 at work', queue: '0 ready · 5 backlog', ci: 'green', usage5h: { text: '93% · runs out 12:45', alt: '93% · resets 14:00', tone: 'alert' }, usage7d: { text: '11% · lasts', alt: '', tone: 'ok' } },
   dispatcher: { running: false, version: '' },
   mode: 'pr',
+  cwdGone: '',
   updated: 0,
 }
 
@@ -38,7 +39,7 @@ function stored(on: On, newer = '', data: Board = BOARD): void {
   on('state.get', (_$, e) => ({
     value:
       e.key === 'board'
-        ? { value: { shape: 'board-5', value: data }, version: 1 }
+        ? { value: { shape: 'board-6', value: data }, version: 1 }
         : { value: e.key === 'model' ? 'claude-fable-5-2' : e.key === 'effort' ? 'xhigh' : newer, version: 1 },
   }))
 }
@@ -93,7 +94,7 @@ test('the board groups the agents by state, names on the color of their state', 
 
 test('in a session not registered as a tech lead the board says it does not know the repository and how to register', async ($, on) => {
   // The board as it starts: no refresh ever wrote a repository.
-  stored(on, '', { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, mode: '', updated: 0 })
+  stored(on, '', { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, mode: '', cwdGone: '', updated: 0 })
   on('clock.now', () => ({ value: 120000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
 
@@ -111,7 +112,7 @@ test('in a session not registered as a tech lead the board says it does not know
 test('the mode line names Trunk-based, and says how to choose one when none is recorded', async ($, on) => {
   let mode = 'trunk'
   on('state.get', (_$, e) => ({
-    value: e.key === 'board' ? { value: { shape: 'board-5', value: { ...BOARD, mode } }, version: 1 } : { value: '', version: 1 },
+    value: e.key === 'board' ? { value: { shape: 'board-6', value: { ...BOARD, mode } }, version: 1 } : { value: '', version: 1 },
   }))
   on('clock.now', () => ({ value: 120000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
@@ -165,6 +166,83 @@ test("a tech lead's board reads the mode its repository recorded, before the dis
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +GitHub Flow +║▓$/)
   expect(await ui.find({ type: 'Text', text: /the dispatcher has not/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+// A tech lead registered from a folder that went away (a worktree removed, a checkout moved): a dispatcher started from
+// there never starts, and a restart of the machine does not bring the tech lead back. The user is told, not a log line.
+test('a tech lead registered from a folder that is gone: its board says so and how to fix it, and the dispatcher it cannot start is a toast that says why', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  mock.env(on, { HOME: '/home/u' })
+  const state = '/home/u/.local/state/team'
+  const files = new Map<string, string>([
+    ['sessions/abc-123/role', 'tech-lead'],
+    ['sessions/abc-123/cwd', '/home/u/old-name/.claude/worktrees/x\n'],
+    ['sessions/abc-123/status', JSON.stringify({ role: 'tech-lead', repo: 'acme/widgets', state: 'idle', detail: 'waiting for work' })],
+    ['repos/acme_widgets/mode', 'pr\n'],
+  ])
+  on('session.id', () => ({ value: 'abc-123' }))
+  on('fs.read', (_$, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
+      return { value: '{"name":"team","version":"9.9.9"}' }
+    }
+    const text = files.get(e.path.slice(state.length + 1))
+    if (!e.path.startsWith(`${state}/`) || text === undefined) {
+      throw new Error(`ENOENT: ${e.path}`)
+    }
+    return { value: text }
+  })
+  on('fs.exists', (_$, e) => ({ value: !e.path.startsWith('/home/u/old-name') }))
+  on('fs.write', () => ({ value: undefined }))
+  on('fs.list', () => ({ value: [] }))
+  on('session.start', () => ({ cwd: '/home/u/old-name/.claude/worktrees/x' }))
+  on('session.cwd', () => ({ value: '/home/u/old-name/.claude/worktrees/x' }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('command.register', () => ({ value: { command: 'team' } }))
+  on('command.run', () => ({ text: '' }))
+  const logs: string[] = []
+  on('ui.log', (_$, e) => {
+    logs.push(e.text)
+    return { value: undefined }
+  })
+  const toasts: string[] = []
+  on('ui.toast', (_$, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  // As the engine answers a process whose folder is gone.
+  const runs: string[] = []
+  on('process.run', (_$, e) => {
+    runs.push(e.argv.join(' '))
+    if (e.init?.cwd?.startsWith('/home/u/old-name')) {
+      throw new Error("$.process.run(sh) failed to start: ENOENT: no such file or directory, posix_spawn 'sh'")
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+
+  await $.session.start({ cwd: '/home/u/old-name/.claude/worktrees/x', surface: null, isInteractive: false })
+  await clock.advance(4000)
+  const fix = "Run /team:tech-lead from the repository's main checkout."
+  expect(toasts).toContain(
+    `The dispatcher cannot start from the folder this tech lead was registered from, which is gone: /home/u/old-name/.claude/worktrees/x. ${fix}`,
+  )
+  expect(runs.filter(run => run.endsWith('/scripts/dispatcher.sh start'))).toEqual([])
+  expect(logs.filter(line => line.startsWith('dispatcher:'))).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 200 }, surface: 'terminal' })
+  const said = await ui.find({ type: 'Text', text: /registered from is gone/ })
+  expect(said?.text).toBe(`The folder this tech lead was registered from is gone: /home/u/old-name/.claude/worktrees/x. ${fix}`)
+  expect(said?.props.color).toBe('red')
+  await ui.unmount()
+})
+
+test('a tech lead whose folder is there: no word about it on its board', async ($, on) => {
+  stored(on)
+  on('clock.now', () => ({ value: 120000 }))
+  on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /registered from/ })).toBeFalsy()
   await ui.unmount()
 })
 
