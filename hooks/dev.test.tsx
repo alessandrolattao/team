@@ -78,6 +78,12 @@ function seeded(on: On, extra: Record<string, string> = {}): Map<string, string>
     files.set(e.path.slice(STATE.length + 1), e.text)
     return { value: undefined }
   })
+  // The module writes each file to a temporary file beside it, then moves that onto the file.
+  on('fs.rename', (_$, e) => {
+    files.set(e.to.slice(STATE.length + 1), files.get(e.from.slice(STATE.length + 1)) ?? '')
+    files.delete(e.from.slice(STATE.length + 1))
+    return { value: undefined }
+  })
   on('fs.list', () => ({ value: [] }))
   return files
 }

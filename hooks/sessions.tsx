@@ -215,6 +215,21 @@ async function readText($: EngineInterface, path: string): Promise<string> {
   }
 }
 
+// Writes a file in one step, as scripts/session-dir.sh does: the whole text to a temporary file beside it, named
+// for this write alone, then moved onto the file. A plain $.fs.write is not one step: a reader (checkout.sh or
+// revive.sh reading `alive`, a script reading `status`) can find the file empty or part written. Every write of
+// the module goes through here. A write that fails takes its temporary file away.
+async function writeText($: EngineInterface, path: string, text: string): Promise<void> {
+  const temporary = `${path}.${crypto.randomUUID()}.tmp`
+  try {
+    await $.fs.write(temporary, text)
+    await $.fs.rename(temporary, path)
+  } catch (err) {
+    await $.fs.remove(temporary).catch(() => undefined)
+    throw err
+  }
+}
+
 async function readStatus($: EngineInterface, folder: string): Promise<Status> {
   try {
     return JSON.parse(await $.fs.read(`${folder}/status`)) as Status
@@ -236,7 +251,7 @@ async function setState($: EngineInterface, folder: string, state: string, detai
   status.state = state
   status.detail = detail
   delete status.waits_on
-  await $.fs.write(`${folder}/status`, `${JSON.stringify(status)}\n`)
+  await writeText($, `${folder}/status`, `${JSON.stringify(status)}\n`)
 }
 
 async function runCommand($: EngineInterface, command: string, args: string): Promise<void> {
@@ -267,12 +282,12 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
       return
     }
     const now = Math.floor((await $.clock.now()) / 1000)
-    await $.fs.write(`${folder}/idle`, isRunning ? '' : `${now}\n`)
+    await writeText($, `${folder}/idle`, isRunning ? '' : `${now}\n`)
     const status = await readStatus($, folder)
     if (isRunning) {
       // A turn that starts ends a stop on the usage limit: a turn that stops on it again records a new one.
       if ((await readText($, `${folder}/limited`)) !== '') {
-        await $.fs.write(`${folder}/limited`, '')
+        await writeText($, `${folder}/limited`, '')
       }
       if (status.state === 'you' || status.state === 'others') {
         // Woken while it waits: working for this turn, and back to the wait when the turn ends with no
@@ -281,7 +296,7 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
         status.state = 'working'
         status.detail = TURN_DETAIL
         status.since = now
-        await $.fs.write(`${folder}/status`, `${JSON.stringify(status)}\n`)
+        await writeText($, `${folder}/status`, `${JSON.stringify(status)}\n`)
       } else if (status.state !== 'working' && status.state !== 'done') {
         await setState($, folder, 'working', TURN_DETAIL)
       }
@@ -304,7 +319,7 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
         status.since = now
       }
       if (JSON.stringify(status) !== before) {
-        await $.fs.write(`${folder}/status`, `${JSON.stringify(status)}\n`)
+        await writeText($, `${folder}/status`, `${JSON.stringify(status)}\n`)
       }
     }
   } catch (err) {
@@ -822,7 +837,7 @@ async function readGithub($: EngineInterface, folder: string, cwd: string, repo:
     $.ui.log(`team: github: ${String(err)}`)
   } finally {
     try {
-      await $.fs.write(`${folder}/github`, `${JSON.stringify({ at: now, status, review, qa, byPr, pr, runs })}\n`)
+      await writeText($, `${folder}/github`, `${JSON.stringify({ at: now, status, review, qa, byPr, pr, runs })}\n`)
     } catch (err) {
       $.ui.log(`team: github: ${String(err)}`)
     }
@@ -1031,7 +1046,7 @@ async function noteVersion($: EngineInterface, folder: string): Promise<void> {
   try {
     const version = await versionOf($)
     if (version !== '') {
-      await $.fs.write(`${folder}/version`, `${version}\n`)
+      await writeText($, `${folder}/version`, `${version}\n`)
     }
     versionFolder = folder
   } catch (err) {
@@ -1115,7 +1130,7 @@ async function reloadIfBehind($: EngineInterface, folder: string, status: Status
     return false
   }
   reloadedTo = installed.version
-  await $.fs.write(`${folder}/reloading`, `${installed.version}\n`)
+  await writeText($, `${folder}/reloading`, `${installed.version}\n`)
   void reload($, folder, installed.root)
   return true
 }
@@ -1131,7 +1146,7 @@ async function reload($: EngineInterface, folder: string, root: string): Promise
     return
   }
   try {
-    await $.fs.write(`${folder}/reloading`, '')
+    await writeText($, `${folder}/reloading`, '')
     const cwd = (await readText($, `${folder}/cwd`)) || (await $.session.cwd())
     const ran = await $.process.run(['sh', `${root}/scripts/update.sh`, 'restart', await $.session.id()], { cwd, timeoutMs: UPDATE_START_MS })
     if (ran.exitCode !== 0) {
@@ -1163,7 +1178,7 @@ async function reloadedPrompt($: EngineInterface, folder: string, role: string):
     if (version === '' || (await readText($, `${folder}/reloading`)) !== version) {
       return
     }
-    await $.fs.write(`${folder}/reloading`, '')
+    await writeText($, `${folder}/reloading`, '')
     if ((await readStatus($, folder)).state === 'done') {
       return
     }
@@ -1200,7 +1215,7 @@ async function tick($: EngineInterface): Promise<void> {
     const tickNumber = ticks++
     let status = await readStatus($, folder)
     if (tickNumber % ALIVE_EVERY_TICKS === 0) {
-      await $.fs.write(`${folder}/alive`, `${now}\n`)
+      await writeText($, `${folder}/alive`, `${now}\n`)
       // An agent silent for 20 minutes while it should be working: stuck. Not a tech lead: waiting for the
       // user or the team is its normal state, and a dead one turns red through the dispatcher.
       const idleSince = Number(await readText($, `${folder}/idle`))
@@ -1327,7 +1342,7 @@ async function noteSeen($: EngineInterface, repo: string, links: string[]): Prom
   if (before !== '' && !before.endsWith('\n')) {
     before += '\n'
   }
-  await $.fs.write(file, `${before}${links.map(link => `${now}\t${link}\n`).join('')}`)
+  await writeText($, file, `${before}${links.map(link => `${now}\t${link}\n`).join('')}`)
 }
 
 // A comment the session already answered. In a tech lead: one of the user's by any later comment of the
@@ -1404,7 +1419,7 @@ async function unreadOf($: EngineInterface, folder: string): Promise<{ count: nu
 async function dropWakes($: EngineInterface, folder: string): Promise<void> {
   const { count, unread } = await unreadOf($, folder)
   if (unread.length > 0) {
-    await $.fs.write(`${folder}/wake-read`, `${count}\n`)
+    await writeText($, `${folder}/wake-read`, `${count}\n`)
   }
 }
 
@@ -1436,7 +1451,7 @@ async function carriedOf($: EngineInterface, folder: string): Promise<Carried[]>
 }
 
 async function writeCarried($: EngineInterface, folder: string, notes: Carried[]): Promise<void> {
-  await $.fs.write(`${folder}/carried`, notes.map(note => `${note.at}\t${note.from}\t${note.link}\n`).join(''))
+  await writeText($, `${folder}/carried`, notes.map(note => `${note.at}\t${note.from}\t${note.link}\n`).join(''))
 }
 
 // `carried` is written between turns and at a request of the turn: one write after the other.
@@ -1636,7 +1651,7 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
     }
   }
   if (arrived.length > 0) {
-    await $.fs.write(`${folder}/wake-read`, `${count}\n`)
+    await writeText($, `${folder}/wake-read`, `${count}\n`)
     if (notes.length > 0) {
       await dropCarried($, folder, fresh)
     }
@@ -1699,7 +1714,7 @@ async function answered($: EngineInterface, folder: string, role: string, lines:
   status.since = now
   delete status.waits_on
   delete status.resume_to
-  await $.fs.write(`${folder}/status`, `${JSON.stringify(status)}\n`)
+  await writeText($, `${folder}/status`, `${JSON.stringify(status)}\n`)
 }
 
 // The user writing to a team session (at its prompt, through Remote Control or Slack): it works with them,
@@ -1724,12 +1739,12 @@ async function heardUser($: EngineInterface): Promise<string | undefined> {
   status.state = 'working'
   status.detail = 'with you'
   delete status.resume_to
-  await $.fs.write(`${folder}/status`, `${JSON.stringify(status)}\n`)
+  await writeText($, `${folder}/status`, `${JSON.stringify(status)}\n`)
   if (role !== 'tech-lead' || !status.repo) {
     return undefined
   }
   const before = Number(await readText($, `${folder}/last-prompt`)) || 0
-  await $.fs.write(`${folder}/last-prompt`, `${now}\n`)
+  await writeText($, `${folder}/last-prompt`, `${now}\n`)
   if (now - before < INBOX_PAUSE_S) {
     return undefined
   }
@@ -1747,7 +1762,7 @@ async function stoppedOnError($: EngineInterface): Promise<void> {
   if ((await readText($, `${folder}/role`)) === '') {
     return
   }
-  await $.fs.write(`${folder}/limited`, `${Math.floor((await $.clock.now()) / 1000)}\n`)
+  await writeText($, `${folder}/limited`, `${Math.floor((await $.clock.now()) / 1000)}\n`)
 }
 
 // "2026-11-26T19:09:59.873694+01:00", as clessidra writes a time, in seconds: its fraction cut to milliseconds,
@@ -1796,13 +1811,13 @@ async function limitWake($: EngineInterface, folder: string, now: number): Promi
     const found = await resetOf($, stop)
     if (found !== null) {
       reset = found
-      await $.fs.write(`${folder}/limited`, `${stop}\t${found}\n`)
+      await writeText($, `${folder}/limited`, `${stop}\t${found}\n`)
     }
   }
   if (now < (reset > 0 ? reset : stop + LIMIT_LONGEST_S)) {
     return false
   }
-  await $.fs.write(`${folder}/limited`, '')
+  await writeText($, `${folder}/limited`, '')
   void $.prompt.submit({ text: LIMIT_WAKE }).catch(err => $.ui.log(`team: ${String(err)}`))
   return true
 }

@@ -31,6 +31,12 @@ function files(
     all.set(name(e.path), e.text)
     return { value: undefined }
   })
+  // The module writes each file to a temporary file beside it, then moves that onto the file.
+  on('fs.rename', (_$, e) => {
+    all.set(name(e.to), all.get(name(e.from)) ?? '')
+    all.delete(name(e.from))
+    return { value: undefined }
+  })
   on('fs.exists', (_$, e) => ({
     value: e.path.endsWith('/.orphaned_at') ? orphaned.includes(e.path.slice(0, -'/.orphaned_at'.length)) : all.has(name(e.path)),
   }))

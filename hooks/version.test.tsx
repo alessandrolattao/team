@@ -6,7 +6,7 @@ const START = { cwd: '/repo', surface: null, isInteractive: false } as const
 const FOLDER = '/home/u/.local/state/team/sessions/abc-123'
 
 // The session's folder as the scripts leave it and the plugin's manifest, by file name; every write is
-// recorded with its path, in order.
+// recorded with its path, in order: its temporary file's, then the file's it is moved onto.
 function files(on: On, seed: Record<string, string>): { files: Map<string, string>; writes: string[] } {
   const all = new Map(Object.entries(seed))
   const writes: string[] = []
@@ -22,6 +22,13 @@ function files(on: On, seed: Record<string, string>): { files: Map<string, strin
   on('fs.write', (_$, e) => {
     all.set(name(e.path), e.text)
     writes.push(e.path)
+    return { value: undefined }
+  })
+  // The module writes each file to a temporary file beside it, then moves that onto the file.
+  on('fs.rename', (_$, e) => {
+    all.set(name(e.to), all.get(name(e.from)) ?? '')
+    all.delete(name(e.from))
+    writes.push(e.to)
     return { value: undefined }
   })
   on('fs.list', () => ({ value: [] }))

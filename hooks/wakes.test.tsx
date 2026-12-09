@@ -21,6 +21,12 @@ function folder(on: On, seed: Record<string, string>, inbox: string[] = []): Map
     files.set(name(e.path), e.text)
     return { value: undefined }
   })
+  // The module writes each file to a temporary file beside it, then moves that onto the file.
+  on('fs.rename', (_$, e) => {
+    files.set(name(e.to), files.get(name(e.from)) ?? '')
+    files.delete(name(e.from))
+    return { value: undefined }
+  })
   // The checkout the session runs in is there; any other path is one of the folder's files.
   on('fs.exists', (_$, e) => ({ value: e.path === START.cwd || files.has(name(e.path)) }))
   on('fs.list', (_$, e) => ({

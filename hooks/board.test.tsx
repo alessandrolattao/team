@@ -150,6 +150,7 @@ test("a tech lead's board reads the mode its repository recorded, before the dis
     return { value: text }
   })
   on('fs.write', () => ({ value: undefined }))
+  on('fs.rename', () => ({ value: undefined }))
   on('fs.list', () => ({ value: [] }))
   on('session.start', () => ({ cwd: '/repo' }))
   on('session.cwd', () => ({ value: '/repo' }))
@@ -194,6 +195,7 @@ test('a tech lead registered from a folder that is gone: its board says so and h
   })
   on('fs.exists', (_$, e) => ({ value: !e.path.startsWith('/home/u/old-name') }))
   on('fs.write', () => ({ value: undefined }))
+  on('fs.rename', () => ({ value: undefined }))
   on('fs.list', () => ({ value: [] }))
   on('session.start', () => ({ cwd: '/home/u/old-name/.claude/worktrees/x' }))
   on('session.cwd', () => ({ value: '/home/u/old-name/.claude/worktrees/x' }))
