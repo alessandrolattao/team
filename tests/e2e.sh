@@ -294,7 +294,11 @@ agents)
 	under=$(prev=""; for a in "$@"; do [ "$prev" != --cwd ] || printf '%s' "$a"; prev=$a; done)
 	{ cat "$TT/agents.json" 2>/dev/null || echo '[]'; } | jq --arg u "$under" --arg root "$TT/repo" \
 		'[.[] | ((.cwd // $root) | sub("/\\.claude/worktrees/.*$"; "")) as $c | select($u == "" or $c == $u or ($c | startswith($u + "/")))]' ;;
---bg) echo "$*" >>"$TT/claude.log"; echo "backgrounded · abcd1234 · started" ;;
+# With bg-stdin, what a background session gets on its stdin goes there: what it would read as more of its prompt.
+--bg)
+	echo "$*" >>"$TT/claude.log"
+	[ ! -f "$TT/bg-stdin" ] || cat >>"$TT/bg-stdin"
+	echo "backgrounded · abcd1234 · started" ;;
 plugin)
 	echo "$*" >>"$TT/claude.log"
 	[ "$2" = update ] || exit 0
@@ -1451,6 +1455,33 @@ echo '{"session_id":"x"}' | sh "$W/hooks/migrate.sh"
 ok "a planner becomes a tech lead" "$(cat "$S/aaaa-planner/role" 2>/dev/null)" "tech-lead"
 ok "a release manager is dropped" "$([ -d "$S/bbbb-manager" ] && echo yes || echo no)" "no"
 ok "notes move" "$(cat "$T/data/team/notes/test_repo/a.md" 2>/dev/null)" "note"
+
+echo "== revive.sh: after a restart, a tech lead resumed with its skill, the hook's stdin not its own"
+# A state folder of its own: revive.sh removes the folders of the sessions stopped before the machine went down.
+RV="$T/revive"
+TLR=11111111-0000-0000-0000-000000000099
+mkdir -p "$RV/team/sessions/$TLR"
+echo tech-lead >"$RV/team/sessions/$TLR/role"
+echo "$ROOT" >"$RV/team/sessions/$TLR/cwd"
+if [ -r /proc/stat ]; then
+	boot=$(awk '/^btime/ {print $2}' /proc/stat)
+else
+	boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/.*sec = \([0-9]*\).*/\1/p')
+fi
+# Its last heartbeat a minute before this boot: it was running when the machine went down.
+echo $((boot - 60)) >"$RV/team/sessions/$TLR/alive"
+saved_agents=$(cat "$T/agents.json" 2>/dev/null || echo '[]')
+echo '[]' >"$T/agents.json"
+: >"$T/claude.log"
+: >"$T/bg-stdin"
+# The hook's stdin: the SessionStart payload of the session that runs it, another one.
+printf '{"session_id":"44444444-0000-0000-0000-000000000001","hook_event_name":"SessionStart","source":"startup"}\n' |
+	XDG_STATE_HOME="$RV" sh "$W/hooks/revive.sh"
+ok "the tech lead is resumed in the background, with its skill" "$(grep -c -x -- "--bg --resume $TLR /team:tech-lead" "$T/claude.log")" "1"
+ok "its stdin is not the hook's: the SessionStart payload never reaches it" "$(wc -c <"$T/bg-stdin" | tr -d ' ')" "0"
+rm -f "$T/bg-stdin"
+rm -rf "$RV"
+printf '%s\n' "$saved_agents" >"$T/agents.json"
 
 echo "== dispatch.sh starts a developer on the next workable issue"
 cd "$ROOT" || exit 1

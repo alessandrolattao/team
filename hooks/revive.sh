@@ -5,7 +5,7 @@
 # dispatcher resumes the developers, reviewers and QA agents that died with the machine.
 # "Running when it went down": its heartbeat (hooks/sessions.tsx writes it every minute) is from before
 # this boot and within 3 minutes of the last heartbeat of that boot. One stopped earlier stays stopped.
-#   revive.sh   (hook payload on stdin, unused)
+#   revive.sh   (hook payload on stdin, unused: a tech lead it resumes reads /dev/null, never that payload)
 set -eu
 
 # shellcheck source=scripts/session-dir.sh
@@ -72,5 +72,7 @@ for folder in "$sessions_dir"/*; do
 	running=$(as_account claude agents --json 2>/dev/null |
 		jq -r --arg s "$id" '[.[] | select(.sessionId == $s and .status != null)] | length' 2>/dev/null || echo 0)
 	[ "${running:-0}" -eq 0 ] || continue
-	(cd "$cwd" && as_account claude --bg --resume "$id" "$skill") >/dev/null 2>&1 || true
+	# Its stdin from /dev/null, as resume-agents.sh does: the hook's stdin holds the SessionStart payload of the
+	# session that runs it, which the tech lead would read as more of its prompt, the skill's arguments.
+	(cd "$cwd" && as_account claude --bg --resume "$id" "$skill") </dev/null >/dev/null 2>&1 || true
 done
