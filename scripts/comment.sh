@@ -35,10 +35,10 @@
 # in a tech lead, only one by the user, or one by the one it writes to that had reached it already (delivered in
 # a wake or listed by mentions.sh).
 # Prints the comment's link; to another repository's tech lead, then what tell.sh prints. To a developer (dev,
-# "dev #<n>") of an issue with no live developer session here (alive and not done), then one more line: NOT READ
-# HERE when another machine took the issue (claim.sh who), whose dispatcher delivers it to its developer there;
-# otherwise NOT READ YET: no session reads the comment, and whether the dispatcher starts one (the issue's
-# `workable` in queue.sh), or why not and that start-dev.sh <n> starts one.
+# "dev #<n>") of an issue with no live developer session here (alive or running, and not done), then one more
+# line: NOT READ HERE when another machine took the issue (claim.sh who), whose dispatcher delivers it to its
+# developer there; otherwise NOT READ YET: no session reads the comment, and whether the dispatcher starts one
+# (the issue's `workable` in queue.sh), or why not and that start-dev.sh <n> starts one.
 set -eu
 
 usage() {
@@ -189,12 +189,14 @@ fi
 # Another repository's dispatcher does not read this one: its tech lead hears of the answer in its inbox.
 [ -z "$other" ] || printf 'Wrote to you on %s#%s%s: %s\n' "$repo_full" "$target" "$marker" "$link" | sh "$here/tell.sh" "$other" info
 
-# A comment to a developer when the issue has none live (alive and not done) wakes nobody: the writer hears it
-# now, with whether the dispatcher starts one, which reads the issue's comments when it starts.
+# A comment to a developer when the issue has none live (live, repo.sh: alive or running, as the dispatcher counts
+# it, and not done) wakes nobody: the writer hears it now, with whether the dispatcher starts one, which reads the
+# issue's comments when it starts. An idle developer waiting for an answer can let its heartbeat pass 3 minutes:
+# the agent list still shows it running.
 case "$address" in "dev #"*)
 	n=${address#dev #}
 	for id in $(sessions_of dev "$n"); do
-		alive "$id" && [ "$(jq -r .state "$sessions_dir/$id/status")" != done ] && exit 0
+		live "$id" && exit 0
 	done
 	# The sessions folder is this machine's: an issue another machine took (claim.sh) has its developer there.
 	taken=$(sh "$here/claim.sh" who "$n" 2>/dev/null || true)

@@ -41,10 +41,9 @@ tab=$(printf '\t')
 listing=$(agents_here)
 jobs_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/jobs"
 
-# job_of <session-id>: the short id the agent list knows the session by, if it lists it.
+# job_of <session-id>: the short id the agent list knows the session by, if it lists it. The same list says
+# whether a process is behind a session (running, repo.sh).
 job_of() { printf '%s' "$listing" | jq -r --arg s "$1" '[.[] | select(.sessionId == $s) | .id][0] // empty'; }
-# running <session-id>: the agent list shows a process behind the session.
-running() { [ "$(printf '%s' "$listing" | jq -r --arg s "$1" '[.[] | select(.sessionId == $s and .status != null)] | length')" != 0 ]; }
 # wake <session-id> <time> <from> <text> <link>: the hooks module of that session wakes it between turns.
 # The time is the comment's (epoch seconds): a session that answered on its thread after it is not woken.
 wake() { printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$(printf '%s' "$4" | tr '\t\n' '  ' | cut -c1-200)" "$5" >>"$sessions_dir/$1/wake"; }
@@ -56,10 +55,10 @@ note() {
 	mkdir -p "$repo_dir/activity"
 	{ cat "$f" 2>/dev/null || echo '{}'; } | jq -c --argjson now "$now" "$@" >"$f.$$" && mv "$f.$$" "$f"
 }
-# live_of <role> [issue]: the sessions of that role (and issue) alive and not done.
+# live_of <role> [issue]: the sessions of that role (and issue) live (repo.sh): alive or running, and not done.
 live_of() {
 	for id in $(sessions_of "$1" "${2:-}"); do
-		{ alive "$id" || running "$id"; } && [ "$(jq -r .state "$sessions_dir/$id/status")" != done ] && echo "$id"
+		live "$id" && echo "$id"
 	done
 }
 # open_of <role> [issue]: the sessions of that role (and issue) not done, alive or not: a comment for one

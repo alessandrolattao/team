@@ -172,6 +172,19 @@ alive() {
 	[ $(($(date +%s) - at)) -le 180 ]
 }
 
+# running <session-id>: the agent list (agents_here) shows a process behind the session, idle between turns too. The
+# list is read once per script, in $listing, the first time it is needed.
+running() {
+	[ -n "${listing:-}" ] || listing=$(agents_here)
+	[ "$(printf '%s' "$listing" | jq -r --arg s "$1" '[.[] | select(.sessionId == $s and .status != null)] | length')" != 0 ]
+}
+
+# live <session-id>: the session is live as the dispatcher counts it: its heartbeat (alive), which an idle session
+# can let pass 3 minutes, or a process behind it (running); and it is not done.
+live() {
+	{ alive "$1" || running "$1"; } && [ "$(jq -r .state "$sessions_dir/$1/status" 2>/dev/null)" != done ]
+}
+
 # merge_method [--merge|--rebase|--squash]: the method a merge in this repository uses (merge.sh). The one asked
 # for, which the repository's own instructions name; without one, a merge commit when the repository allows it,
 # else the method it allows. Fails on anything else.

@@ -465,6 +465,22 @@ echo '{"role":"dev","repo":"test/repo","issue":90,"state":"stuck"}' >"$S/$D90/st
 echo $(($(date +%s) - 600)) >"$S/$D90/alive"
 out=$(echo "x" | sh "$SC/comment.sh" 90 dev --fyi)
 ok "nor a dead one" "$(printf '%s\n' "$out" | grep -c 'NOT READ YET: no developer session of #90')" "1"
+# Live as the dispatcher counts it: a developer idle since its question can let its heartbeat pass 3 minutes, and
+# the agent list still shows a process behind it.
+saved_agents=$(cat "$T/agents.json" 2>/dev/null || echo '[]')
+echo '{"role":"dev","repo":"test/repo","issue":90,"state":"others","waits_on":"tech lead"}' >"$S/$D90/status"
+echo '[{"id":"d90job01","sessionId":"'"$D90"'","status":"idle","state":"blocked"}]' >"$T/agents.json"
+out=$(echo "x" | sh "$SC/comment.sh" 90 dev --fyi)
+ok "a developer waiting past its heartbeat, that the agent list shows running, reads it: no line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+echo '[{"id":"d90job01","sessionId":"'"$D90"'","status":null,"state":"failed"}]' >"$T/agents.json"
+out=$(echo "x" | sh "$SC/comment.sh" 90 dev --fyi)
+ok "one the agent list shows with no process behind it, its heartbeat stopped, is dead" "$(printf '%s\n' "$out" | grep -c 'NOT READ YET: no developer session of #90')" "1"
+echo '[{"id":"d90job01","sessionId":"'"$D90"'","status":"idle","state":"done"}]' >"$T/agents.json"
+echo '{"role":"dev","repo":"test/repo","issue":90,"state":"done"}' >"$S/$D90/status"
+out=$(echo "x" | sh "$SC/comment.sh" 90 dev --fyi)
+ok "and a done one running still is no live one" "$(printf '%s\n' "$out" | grep -c 'NOT READ YET: no developer session of #90')" "1"
+printf '%s\n' "$saved_agents" >"$T/agents.json"
+echo '{"role":"dev","repo":"test/repo","issue":90,"state":"stuck"}' >"$S/$D90/status"
 date +%s >"$S/$D90/alive"
 out=$(echo "x" | sh "$SC/comment.sh" 90 dev --fyi)
 ok "a live one, on its issue, reads it: no line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
