@@ -37,8 +37,9 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 //     note still waiting for its request when the process ends goes with it: the new process reads it back as
 //     not carried, and a wake delivers its comment.
 //   - a session whose turn ended on an API error, the usage limit among them, is alive and waits: it wakes it
-//     once the limit has reset, at the reset time the dispatcher reads for the board's usage line, once per
-//     stop, in every role; a done one, never.
+//     once the limit has reset, at the reset time the dispatcher reads for the board's usage line, the first
+//     one found after the stop and kept for it, or 5 hours after the stop while none is found; once per stop,
+//     in every role; a done one, never.
 //   - a prompt the user writes to a team session means working with them, whatever it waited on; a done
 //     session is left as it is.
 //   - in a tech lead it draws the board (/team opens it): the agents of the repository by state, and a
@@ -75,6 +76,9 @@ const STUCK_AFTER_S = 20 * 60
 const WAKE_QUIET_S = 5
 // What a session stopped on the usage limit is woken with, once the limit has reset.
 const LIMIT_WAKE = 'The usage limit has reset: go on where you stopped.'
+// A session stopped on the usage limit with no reset found for the stop is woken this long after it: the
+// longest the 5-hour window lasts.
+const LIMIT_LONGEST_S = 5 * 60 * 60
 // A tech lead the user comes back to after this long hears that its inbox holds messages.
 const INBOX_PAUSE_S = 15 * 60
 const EXPECT_MS = 15000
@@ -1736,8 +1740,8 @@ async function heardUser($: EngineInterface): Promise<string | undefined> {
 // A turn of the main loop that ended on an API error: the session may be stopped on the usage limit, alive and
 // waiting for it to reset. The turn's end says `error` alone, not which one; the StopFailure that names it never
 // reaches the module on an account whose organization seats Claude Code's built-in sec-default, which runs first
-// and does not pass it on. `limited`, in its folder, holds when it stopped, until the wake or the next turn that
-// starts.
+// and does not pass it on. `limited`, in its folder, holds when it stopped and, once found, beside it the reset
+// its wake waits for (limitWake), until the wake or the next turn that starts.
 async function stoppedOnError($: EngineInterface): Promise<void> {
   const folder = await folderOf($)
   if ((await readText($, `${folder}/role`)) === '') {
@@ -1775,15 +1779,27 @@ async function resetOf($: EngineInterface, stop: number): Promise<number | null>
   return chosen !== undefined && chosen.reset > stop ? chosen.reset : null
 }
 
-// Wakes a session stopped on the usage limit once the limit has reset, once per stop: true when it did.
+// Wakes a session stopped on the usage limit once the limit has reset, once per stop: true when it did. The
+// reset is the first one resetOf finds after the stop, kept in `limited` beside the stop, "<stop>\t<reset>":
+// a later read of the plan usage no longer moves it, as one that shows another account signed in on the same
+// config folder, or the account's next window, would, later or to none. While none is found, the session is
+// woken 5 hours after the stop.
 async function limitWake($: EngineInterface, folder: string, now: number): Promise<boolean> {
-  const stop = Number(await readText($, `${folder}/limited`))
+  const [stopText = '', keptText = ''] = (await readText($, `${folder}/limited`)).split('\t')
+  const stop = Number(stopText)
   const idleSince = Number(await readText($, `${folder}/idle`))
   if (!(stop > 0) || !(idleSince > 0)) {
     return false
   }
-  const reset = await resetOf($, stop)
-  if (reset === null || now < reset) {
+  let reset = Number(keptText)
+  if (!(reset > 0)) {
+    const found = await resetOf($, stop)
+    if (found !== null) {
+      reset = found
+      await $.fs.write(`${folder}/limited`, `${stop}\t${found}\n`)
+    }
+  }
+  if (now < (reset > 0 ? reset : stop + LIMIT_LONGEST_S)) {
     return false
   }
   await $.fs.write(`${folder}/limited`, '')

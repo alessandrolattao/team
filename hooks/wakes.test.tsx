@@ -1118,14 +1118,14 @@ test("the effort of the session's requests to the model is kept for the summary"
 
 const LIMIT_WAKE = 'The usage limit has reset: go on where you stopped.'
 
-type Window = { window: string; outcome: string; used: number; resets_at: string }
+type Window = { window: string; outcome: string; used: number | null; resets_at: string | null }
 
-// The plan usage the dispatcher keeps for the board (clessidra --json) for the config folder /home/u/.claude,
-// with these windows, each reset written as clessidra writes a time.
-function plan(windows: Window[]): Record<string, string> {
+// The plan usage the dispatcher keeps for the board (clessidra --json) for a config folder, /home/u/.claude
+// unless given, with these windows, each reset written as clessidra writes a time.
+function plan(windows: Window[], config = '/home/u/.claude'): Record<string, string> {
   return {
-    '_home_u_.claude.json': JSON.stringify({
-      account: '/home/u/.claude',
+    [`${config.replace(/\//g, '_')}.json`]: JSON.stringify({
+      account: config,
       windows: windows.map(w => ({ ...w, runs_out_at: null, short_by_minutes: null })),
     }),
   }
@@ -1135,6 +1135,7 @@ function plan(windows: Window[]): Record<string, string> {
 const IN_A_MINUTE = '2027-01-15T09:01:00.873694+01:00'
 const IN_FIVE_MINUTES = '2027-01-15T09:05:00.000000+01:00'
 const A_MINUTE_AGO = '2027-01-15T08:59:00.873694+01:00'
+const IN_FOUR_HOURS = '2027-01-15T13:00:00.000000+01:00'
 const NEXT_WEEK = '2027-01-20T09:00:00.000000+01:00'
 
 // The 5-hour window at its limit, resetting at `reset`, the weekly one far from it.
@@ -1245,6 +1246,39 @@ for (const [who, after] of [['first', 0], ['second', 150000]] as const) {
   })
 }
 
+// A session of another account's config folder stops on the 5-hour limit; a minute later the user signs in to
+// another account on that folder (/login in another of its sessions, which goes on working), and the
+// dispatcher's next read of the plan usage shows that account: no window at its limit, its 5-hour window
+// resetting hours later. The limit the session stopped on still resets when it did.
+test('a session stopped on the 5-hour limit is woken once it has reset, though the plan usage read after the stop shows another account signed in on its config folder', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const config = '/home/u/.claude-work'
+  mock.env(on, { HOME: '/home/u', CLAUDE_CONFIG_DIR: config })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  const before = plan([
+    { window: '5h', outcome: 'runs_out', used: 99, resets_at: IN_FIVE_MINUTES },
+    { window: '7d', outcome: 'lasts', used: 40, resets_at: NEXT_WEEK },
+  ], config)
+  const files = folder(on, { role: 'dev', status: JSON.stringify({ role: 'dev', issue: 42, state: 'working', detail: 'at work' }), ...before })
+  const seen = prompts(on)
+  engine(on)
+  turns(on)
+
+  await $.session.start(START)
+  await failingTurn($)
+  await clock.advance(120000)
+  // The reset found for the stop, kept beside it.
+  expect(files.get('limited')).toBe(`${NOW / 1000}\t${NOW / 1000 + 300}\n`)
+  for (const [name, text] of Object.entries(plan([
+    { window: '5h', outcome: 'lasts', used: 15, resets_at: IN_FOUR_HOURS },
+    { window: '7d', outcome: 'lasts', used: 12, resets_at: NEXT_WEEK },
+  ], config))) {
+    files.set(name, text)
+  }
+  await clock.advance(182000)
+  expect(seen).toEqual([LIMIT_WAKE])
+})
+
 test("no wake for a subagent's turn that ended on the usage limit", async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', usage(IN_A_MINUTE))
@@ -1295,7 +1329,7 @@ test('with no window at its limit, no wake when the 5-hour window reset before t
   expect(seen).toEqual([])
 })
 
-test('no wake with no plan usage to read', async ($, on) => {
+test('no wake right after the stop with no plan usage to read, and nothing logged', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen, logs } = limited(on, 'dev', {})
 
@@ -1304,6 +1338,48 @@ test('no wake with no plan usage to read', async ($, on) => {
   await clock.advance(120000)
   expect(seen).toEqual([])
   expect(logs).toEqual([])
+})
+
+// The plan usage of an account whose 5-hour window has not started, so has no reset, the weekly one too early
+// to say.
+const NOT_STARTED = plan([
+  { window: '5h', outcome: 'no_data', used: null, resets_at: null },
+  { window: '7d', outcome: 'too_early', used: 2, resets_at: NEXT_WEEK },
+])
+
+// A session stopped on the usage limit a minute short of 5 hours ago, no reset found for the stop yet.
+const ALMOST_FIVE_HOURS_AGO = NOW / 1000 - 5 * 3600 + 60
+
+for (const [what, usage] of [['a plan usage that knows no reset for the stop', NOT_STARTED], ['no plan usage to read', {}]] as const) {
+  test(`with ${what}, a session stopped on the usage limit is woken 5 hours after the stop, once`, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const { seen, files } = limited(on, 'dev', { limited: `${ALMOST_FIVE_HOURS_AGO}\n`, ...usage })
+
+    await $.session.start(START)
+    await clock.advance(58000)
+    expect(seen).toEqual([])
+    await clock.advance(4000)
+    expect(seen).toEqual([LIMIT_WAKE])
+    expect(files.get('limited')).toBe('')
+    await clock.advance(60000)
+    expect(seen.length).toBe(1)
+  })
+}
+
+test('a session stopped on the weekly limit is woken at the reset found for the stop, not 5 hours after it', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const { seen, files } = limited(on, 'dev', {
+    limited: `${ALMOST_FIVE_HOURS_AGO}\n`,
+    ...plan([
+      { window: '5h', outcome: 'lasts', used: 10, resets_at: IN_FOUR_HOURS },
+      { window: '7d', outcome: 'limit_reached', used: 100, resets_at: NEXT_WEEK },
+    ]),
+  })
+
+  await $.session.start(START)
+  await clock.advance(120000)
+  expect(seen).toEqual([])
+  expect(files.get('limited')).toBe(`${ALMOST_FIVE_HOURS_AGO}\t${Date.parse('2027-01-20T08:00:00Z') / 1000}\n`)
 })
 
 // Done is final: what the module sets after done.sh leaves a done session done, so the dispatcher removes it.
