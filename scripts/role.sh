@@ -35,7 +35,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
 
-# "checkout" is only for the session holding the main checkout's lock (checkout.sh); a session that merely
+# "checkout" is only for the session holding the main checkout's lock (checkout-scheduler.sh); a session that merely
 # runs in the main checkout's folder (a tech lead, a spike, a reviewer, a QA agent before it takes the lock) has none.
 place=""
 ! is_worktree "$(pwd)" || place="worktree $(basename "$(pwd)" | cut -d- -f1)"

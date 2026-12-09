@@ -179,7 +179,7 @@ test('a session on the newest version without the mark does nothing, though a ne
   expect(all.has('reloading')).toBe(false)
 })
 
-// A QA agent of o/r, and the main checkout's lock as scripts/checkout.sh writes it: holder, since, branch.
+// A QA agent of o/r, and the main checkout's lock as scripts/checkout-scheduler.sh writes it: holder, since, branch.
 const tester = { role: 'qa', status: JSON.stringify({ role: 'qa', repo: 'o/r', state: 'working', detail: 'testing in the checkout' }) }
 const lock = (holder: string) => `${holder}\n1800000000\n42-x\n`
 
@@ -195,7 +195,7 @@ test('a session behind that holds the main checkout reloads only once it has giv
   expect(reloads(commands)).toEqual([])
   expect(restarts(runs)).toEqual([])
   expect(all.has('reloading')).toBe(false)
-  // checkout.sh give removes the lock.
+  // checkout-scheduler.sh checkout-release removes the lock.
   all.delete('checkout')
   await clock.advance(2000)
   expect(reloads(commands)).toEqual(['/reload-plugins --force'])

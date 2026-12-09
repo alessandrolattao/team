@@ -69,7 +69,7 @@ request)
 		# The comment sets your wait on it, until its outcome. It names the code review only on a `review` issue.
 		where=""
 		[ "$review_needed" != yes ] || where=", where the code review passed"
-		printf 'QA again on `%s` at %s%s. Go on from where you stopped: first what failed, then the criteria you had not reached yet; take the main checkout again (checkout.sh take --minutes N).\n' "$branch" "$short" "$where" |
+		printf 'QA again on `%s` at %s%s. Go on from where you stopped: first what failed, then the criteria you had not reached yet; take the main checkout again (checkout-scheduler.sh checkout-request --minutes N).\n' "$branch" "$short" "$where" |
 			sh "$here/comment.sh" "$issue" qa >/dev/null
 		echo "QA requested for issue #$issue on $branch at $short: its QA agent ($(address_of "$tester")) is woken to go on"
 	else
@@ -79,9 +79,9 @@ request)
 	fi
 	;;
 pass | fail)
-	# The head the QA agent tested in the main checkout (checkout.sh take records it); a push made while it
-	# tested is not passed with it. Without one, the branch's pushed head: the session's branch, else the
-	# one the request names.
+	# The head the QA agent tested in the main checkout (checkout-scheduler.sh checkout-request records it); a
+	# push made while it tested is not passed with it. Without one, the branch's pushed head: the session's branch,
+	# else the one the request names.
 	head=$(jq -r '.tested_head // empty' "$sessions_dir/$me/status" 2>/dev/null || true)
 	if [ -z "$head" ]; then
 		branch=$(jq -r '.branch // empty' "$sessions_dir/$me/status" 2>/dev/null || true)
@@ -92,7 +92,7 @@ pass | fail)
 		fi
 	fi
 	[ -n "$head" ] || {
-		echo "no head to record: take the checkout (checkout.sh take --minutes N) and test there" >&2
+		echo "no head to record: take the checkout (checkout-scheduler.sh checkout-request --minutes N) and test there" >&2
 		exit 1
 	}
 	printf '%s\t%s\t%s\n' "$action" "$head" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$record"

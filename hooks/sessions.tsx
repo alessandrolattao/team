@@ -217,9 +217,9 @@ async function readText($: EngineInterface, path: string): Promise<string> {
 }
 
 // Writes a file in one step, as scripts/session-dir.sh does: the whole text to a temporary file beside it, named
-// for this write alone, then moved onto the file. A plain $.fs.write is not one step: a reader (checkout.sh or
-// revive.sh reading `alive`, a script reading `status`) can find the file empty or part written. Every write of
-// the module goes through here. A write that fails takes its temporary file away.
+// for this write alone, then moved onto the file. A plain $.fs.write is not one step: a reader
+// (checkout-scheduler.sh or revive.sh reading `alive`, a script reading `status`) can find the file empty or part
+// written. Every write of the module goes through here. A write that fails takes its temporary file away.
 async function writeText($: EngineInterface, path: string, text: string): Promise<void> {
   const temporary = `${path}.${crypto.randomUUID()}.tmp`
   try {
@@ -666,7 +666,7 @@ async function addressOf($: EngineInterface, id: string): Promise<string> {
   return status.role === 'spike' ? `spike ${status.topic ?? ''}`.trim() : 'team'
 }
 
-// The main checkout's lock (scripts/checkout.sh): who holds it, with as-is after its name when it took it
+// The main checkout's lock (scripts/checkout-scheduler.sh): who holds it, with as-is after its name when it took it
 // as it is (its fourth line), and this session's place in its queue.
 async function checkoutOf($: EngineInterface, dir: string, me: string): Promise<string> {
   const lock = (await readText($, `${dir}/checkout`)).split('\n')
@@ -1084,11 +1084,11 @@ async function installedOf($: EngineInterface, folder: string): Promise<{ versio
 // The version this module reloaded the session to, or fell back to a restart for: once per version.
 let reloadedTo = ''
 
-// The from of the wake line scripts/checkout.sh writes when the main checkout is free for the session.
+// The from of the wake line scripts/checkout-scheduler.sh writes when the main checkout is free for the session.
 const CHECKOUT = 'checkout'
 
-// Whether the main checkout is free and this session still waits in its queue (scripts/checkout.sh: the lock's
-// first line names its holder, the queue holds one waiting session per line): only then is its "the main
+// Whether the main checkout is free and this session still waits in its queue (scripts/checkout-scheduler.sh: the
+// lock's first line names its holder, the queue holds one waiting session per line): only then is its "the main
 // checkout is free" line delivered. With no repository known it cannot tell: the line is delivered.
 async function waitsForCheckout($: EngineInterface, repo: string): Promise<boolean> {
   if (repo === '') {
@@ -1101,7 +1101,7 @@ async function waitsForCheckout($: EngineInterface, repo: string): Promise<boole
   return (await readText($, `${dir}/checkout.queue`)).split('\n').includes(await $.session.id())
 }
 
-// This session holds its repository's main checkout: the lock's first line is its id (scripts/checkout.sh).
+// This session holds its repository's main checkout: the lock's first line is its id (scripts/checkout-scheduler.sh).
 async function holdsCheckout($: EngineInterface, repo: string): Promise<boolean> {
   if (repo === '') {
     return false
@@ -1290,7 +1290,7 @@ async function tick($: EngineInterface): Promise<void> {
   }
 }
 
-// A wake line as dispatch.sh and checkout.sh write it: time, from, what, link. A GitHub comment's from is
+// A wake line as dispatch.sh and checkout-scheduler.sh write it: time, from, what, link. A GitHub comment's from is
 // "<author> on #<issue>", the issue being its thread (an issue and the pull requests that close it), its
 // time is the comment's and its link the comment's own.
 type WakeLine = { time: number; from: string; link: string; text: string }

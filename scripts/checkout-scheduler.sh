@@ -1,32 +1,36 @@
 #!/bin/sh
-# The main checkout is one, and only one stack (sst dev and the like) runs on it: an agent that needs it to
-# test takes it here, the others wait their turn.
-#   checkout.sh take --minutes N   puts the main checkout on your pushed branch (detached) and holds it for you; N is
-#                      your estimate of how long you hold it, in minutes. When another agent holds it, or it is kept
-#                      for the one chosen next, you join the queue (exit 3): the plugin wakes you when it is yours.
-#                      A git command still holding the index there (a give finishing) is waited for, a few seconds.
-#   checkout.sh take --minutes N --as-is   holds it the same way, without changing what is checked out there: to try
-#                      what already runs in it (your change, pushed, on a stack running on the default branch)
-#   checkout.sh give   stop what you started there first: the checkout goes back to the default branch and
-#                      the next one is chosen
-#   checkout.sh who    who holds it (with as-is after its name when it took it as-is), its minutes, since when; or
-#                      whom the free checkout is kept for; then who waits, in the order they would be chosen now
-#   checkout.sh next   the dispatcher: lets the time the checkout is kept for the chosen one run out, and chooses
+# The checkout scheduler. The main checkout is one, and only one stack (sst dev and the like) runs on it: an agent
+# that needs it to test requests it here, the others wait their turn.
+#   checkout-scheduler.sh checkout-request --minutes N   puts the main checkout on your pushed branch (detached) and
+#                      holds it for you (GRANTED); N is your estimate of how long you hold it, in minutes. When another
+#                      agent holds it, or it is kept for the one chosen next, you join the queue (QUEUED, exit 3): the
+#                      plugin wakes you when it is yours. A git command still holding the index there (a
+#                      checkout-release finishing) is waited for, a few seconds.
+#   checkout-scheduler.sh checkout-request --as-is --minutes N   holds it the same way, without changing what is
+#                      checked out there: to try what already runs in it (your change, pushed, on a stack running on
+#                      the default branch)
+#   checkout-scheduler.sh checkout-release   stop what you started there first: the checkout goes back to the default
+#                      branch and the next one is chosen
+#   checkout-scheduler.sh checkout-status    who holds it (with as-is after its name when it got it as-is), its
+#                      minutes, since when; or whom the free checkout is kept for; then who waits, in the order they
+#                      would be chosen now
+#   checkout-scheduler.sh checkout-schedule  the dispatcher: lets the time the checkout is kept for the chosen one run
+#                      out, and chooses
 # The queue's order is Highest Response Ratio Next: when the checkout is free, of the waiting ones still usable the
 # next is the one with the highest (minutes waited + its minutes) / its minutes, on a tie the one that joined first.
-# It is woken, and the checkout is kept for it 5 minutes; not taken by then, or no longer usable, it leaves the queue
-# and the next is chosen.
+# It is woken, and the checkout is kept for it 5 minutes; not granted by then, or no longer usable, it leaves the
+# queue and the next is chosen.
 set -eu
 
-action=${1:?take, give, who or next}
-# take --minutes N [--as-is]: N is a whole number of at least 1. Anything else after take is refused, so a mistyped
-# option never moves the checkout.
+action=${1:?checkout-request, checkout-release, checkout-status or checkout-schedule}
+# checkout-request [--as-is] --minutes N: N is a whole number of at least 1. Anything else after checkout-request is
+# refused, so a mistyped option never moves the checkout.
 as_is="" minutes=""
 misused() {
-	echo "usage: checkout.sh take --minutes N [--as-is]" >&2
+	echo "usage: checkout-scheduler.sh checkout-request [--as-is] --minutes N" >&2
 	exit 2
 }
-if [ "$action" = take ]; then
+if [ "$action" = checkout-request ]; then
 	shift
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -39,7 +43,7 @@ if [ "$action" = take ]; then
 	# Leading zeros go, so 05 is 5.
 	minutes=${minutes#"${minutes%%[!0]*}"}
 	case "$minutes" in "" | *[!0-9]*)
-		echo "checkout.sh take needs --minutes N, N your estimate of how long you hold the checkout: a whole number of minutes, at least 1" >&2
+		echo "checkout-scheduler.sh checkout-request needs --minutes N, N your estimate of how long you hold the checkout: a whole number of minutes, at least 1" >&2
 		exit 2
 		;;
 	esac
@@ -48,13 +52,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
 me=${CLAUDE_CODE_SESSION_ID:-}
-# A take of a branch fetches it from the repository's remote: with none, it stops before the lock, the queue or
-# the checkout change. A give pulls the default branch from it, and with none gives the checkout back all the
-# same, without the pull, as take --as-is holds it without one: a checkout taken as-is is never left locked.
+# A checkout-request of a branch fetches it from the repository's remote: with none, it stops before the lock, the
+# queue or the checkout change. A checkout-release pulls the default branch from it, and with none gives the checkout
+# back all the same, without the pull, as checkout-request --as-is holds it without one: a checkout held as-is is
+# never left locked.
 remote=""
 case "$action" in
-take) [ -n "$as_is" ] || remote=$(repo_remote) || exit 1 ;;
-give) remote=$(repo_remote 2>/dev/null) || remote="" ;;
+checkout-request) [ -n "$as_is" ] || remote=$(repo_remote) || exit 1 ;;
+checkout-release) remote=$(repo_remote 2>/dev/null) || remote="" ;;
 esac
 # The files are described in repo.sh, beside the helpers that show them.
 lock="$repo_dir/checkout"
@@ -111,8 +116,8 @@ leave() {
 
 # ordered: the queue's ids in the order the scheduler would choose them now. The one the checkout is kept for
 # first; then the ones that waited forever (queued by the previous version: no line of times, or joined at 0 once they
-# took again), in their order; then the highest (minutes waited + its minutes) / its minutes, which orders as minutes waited / its minutes, on a
-# tie the one that joined first.
+# requested again), in their order; then the highest (minutes waited + its minutes) / its minutes, which orders as
+# minutes waited / its minutes, on a tie the one that joined first.
 ordered() {
 	awk -F'\t' -v now="$(date +%s)" -v kept="$kept" -v timesfile="$times" '
 		function before(a, b) {
@@ -168,7 +173,7 @@ keep() {
 	done
 	next=$(ordered | head -1)
 	[ -n "$next" ] || return 0
-	printf '%s\tcheckout\tthe main checkout is free: take it now with checkout.sh take --minutes N\t\n' "$(date +%s)" >>"$sessions_dir/$next/wake"
+	printf '%s\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t\n' "$(date +%s)" >>"$sessions_dir/$next/wake"
 	at=$(date +%s)
 	printf '%s\n%s\n' "$next" "$at" >"$woken"
 	kept=$next kept_until=$((at + kept_s))
@@ -207,7 +212,7 @@ kept="" kept_until=""
 reorder
 
 case "$action" in
-who)
+checkout-status)
 	if [ -n "$holder" ]; then
 		echo "held by $(holder_shown), on $(sed -n 3p "$lock")"
 	elif [ -n "$kept" ]; then
@@ -219,10 +224,10 @@ who)
 		[ -n "$waiting" ] && echo "waiting: $(waiting_shown "$waiting")"
 	done <"$queue"
 	;;
-next)
+checkout-schedule)
 	# What it does, every run does: the time kept for the chosen one runs out, the next is chosen.
 	;;
-take)
+checkout-request)
 	[ -n "$me" ] || {
 		echo "run it from an agent's session" >&2
 		exit 2
@@ -252,7 +257,7 @@ take)
 	fi
 	if [ -z "$as_is" ]; then
 		git -C "$root" fetch -q "$remote" "$branch"
-		# Another git command on the main checkout (a give still finishing) may hold git's index.lock: tried again
+		# Another git command on the main checkout (a checkout-release still finishing) may hold git's index.lock: tried again
 		# for a few seconds. Any other failure, or a lock that stays, is git's own.
 		tries=0
 		until out=$(git -C "$root" switch -q --detach FETCH_HEAD 2>&1); do
@@ -282,12 +287,12 @@ take)
 	status_set "$me" --arg p checkout --arg h "$tested" '.place = $p | .tested_head = $h'
 	state_set "$me" working "testing in the checkout"
 	if [ -z "$as_is" ]; then
-		echo "TAKEN: the main checkout $root is on $branch at $(git -C "$root" rev-parse --short HEAD), detached; test there, then checkout.sh give"
+		echo "GRANTED: the main checkout $root is on $branch at $(git -C "$root" rev-parse --short HEAD), detached; test there, then checkout-scheduler.sh checkout-release"
 	else
-		echo "TAKEN as-is: the main checkout $root stays on $branch at $(git -C "$root" rev-parse --short HEAD); test there, then checkout.sh give"
+		echo "GRANTED as-is: the main checkout $root stays on $branch at $(git -C "$root" rev-parse --short HEAD); test there, then checkout-scheduler.sh checkout-release"
 	fi
 	;;
-give)
+checkout-release)
 	[ -n "$me" ] && [ "$holder" = "$me" ] || {
 		echo "you do not hold the checkout" >&2
 		exit 1
@@ -312,7 +317,7 @@ give)
 	echo "given back: the checkout is on $base${kept:+, $(address_of "$kept") is next}"
 	;;
 *)
-	echo "usage: checkout.sh take --minutes N [--as-is]|give|who|next" >&2
+	echo "usage: checkout-scheduler.sh checkout-request [--as-is] --minutes N|checkout-release|checkout-status|checkout-schedule" >&2
 	exit 2
 	;;
 esac

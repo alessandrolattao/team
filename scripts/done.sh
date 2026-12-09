@@ -15,7 +15,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 for lock in "$team_state"/repos/*/checkout; do
 	[ -f "$lock" ] || continue
 	[ "$(sed -n 1p "$lock")" != "$me" ] || {
-		echo "you still hold the main checkout: checkout.sh give first" >&2
+		echo "you still hold the main checkout: checkout-scheduler.sh checkout-release first" >&2
 		exit 1
 	}
 done

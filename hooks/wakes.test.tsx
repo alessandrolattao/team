@@ -125,7 +125,7 @@ test('the main checkout freed for a session is delivered only while it is free a
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
-  const free = `${NOW / 1000}\tcheckout\tthe main checkout is free: take it now with checkout.sh take\t\n`
+  const free = `${NOW / 1000}\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t\n`
   // A QA agent that took the checkout itself before the wake reached it: it holds it.
   const files = folder(on, {
     role: 'qa',
@@ -162,7 +162,7 @@ test('the main checkout freed for a session is delivered only while it is free a
   files.set('wake', `${files.get('wake')}${free}`)
   await clock.advance(6000)
   expect(logs).toEqual([])
-  expect(seen).toEqual(['for you on GitHub: checkout: the main checkout is free: take it now with checkout.sh take'])
+  expect(seen).toEqual(['for you on GitHub: checkout: the main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N'])
   expect(files.get('wake-read')).toBe('4\n')
 })
 
@@ -414,7 +414,7 @@ test('an agent\'s comment is answered only by a later comment to that agent; the
       `${at}\tdev #42 on #42\tQuale tabella?\thttps://x/42#c301`,
       `${at}\tqa #42 on #42\tLa pagina non carica\thttps://x/50#c302`,
       `${at}\tthe user on #45\taltro tema\thttps://x/45#c303`,
-      `${at}\tcheckout\tthe main checkout is free: take it now with checkout.sh take\t`,
+      `${at}\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t`,
       '',
     ].join('\n'),
     // The main checkout is free, and the session waits in its queue.
@@ -441,7 +441,7 @@ test('an agent\'s comment is answered only by a later comment to that agent; the
   await clock.advance(6000)
   expect(logs).toEqual([])
   expect(seen).toEqual([
-    'for you on GitHub: dev #42 on #42: Quale tabella? (https://x/42#c301); the user on #45: altro tema (https://x/45#c303); checkout: the main checkout is free: take it now with checkout.sh take',
+    'for you on GitHub: dev #42 on #42: Quale tabella? (https://x/42#c301); the user on #45: altro tema (https://x/45#c303); checkout: the main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N',
   ])
   expect(files.get('wake-read')).toBe('4\n')
 })
@@ -623,7 +623,7 @@ test('a queued wake with another comment left is delivered with that one only', 
       `${at + 20}\ttech lead on #42\tUsa la tabella users\t${link(103)}`,
       // GitHub failing otherwise tells nothing: the comment stays.
       `${at + 20}\tqa #42 on #42\tLa pagina non carica\t${link(104, 'pull/50')}`,
-      `${at + 30}\tcheckout\tthe main checkout is free: take it now with checkout.sh take\t`,
+      `${at + 30}\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t`,
       '',
     ].join('\n'),
     commented: `${at + 10}\t42\t\n`,
@@ -636,7 +636,7 @@ test('a queued wake with another comment left is delivered with that one only', 
   await clock.advance(10000)
   expect(logs).toEqual([])
   expect(seen).toEqual([
-    `for you on GitHub: tech lead on #42: Usa la tabella users (${link(103)}); qa #42 on #42: La pagina non carica (${link(104, 'pull/50')}); checkout: the main checkout is free: take it now with checkout.sh take`,
+    `for you on GitHub: tech lead on #42: Usa la tabella users (${link(103)}); qa #42 on #42: La pagina non carica (${link(104, 'pull/50')}); checkout: the main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N`,
   ])
   expect(files.get('wake-read')).toBe('5\n')
   // The answered comment is never looked up; each other comment once.
@@ -698,7 +698,7 @@ test('a question to a tech lead holding for the user goes into its conversation 
   const files = folder(on, {
     role: 'tech-lead',
     status: JSON.stringify({ role: 'tech-lead', repo: 'acme/shop', state: 'you', detail: 'Come lo chiamiamo?' }),
-    wake: [`${at}\tdev #42 on #42\tQuale tabella?\t${link(301)}`, `${at + 10}\tcheckout\tthe main checkout is free: take it now with checkout.sh take\t`, ''].join('\n'),
+    wake: [`${at}\tdev #42 on #42\tQuale tabella?\t${link(301)}`, `${at + 10}\tcheckout\tthe main checkout is free: take it now with checkout-scheduler.sh checkout-request --minutes N\t`, ''].join('\n'),
     'checkout.queue': 'abc-123\n',
     'dispatcher.alive': String(NOW / 1000),
     'plugin.json': MANIFEST,
@@ -738,7 +738,7 @@ test('a question to a tech lead holding for the user goes into its conversation 
   await clock.advance(6000)
   expect(logs).toEqual([])
   expect(seen.length).toBe(2)
-  expect(seen[1]).toMatch(/^for you on GitHub: checkout: the main checkout is free: take it now with checkout\.sh take; 1 message\(s\) from other repositories: sh ".*\/scripts\/inbox\.sh" read$/)
+  expect(seen[1]).toMatch(/^for you on GitHub: checkout: the main checkout is free: take it now with checkout-scheduler\.sh checkout-request --minutes N; 1 message\(s\) from other repositories: sh ".*\/scripts\/inbox\.sh" read$/)
   expect(files.get('wake-read')).toBe('2\n')
   expect(files.get('carried')).toBe('')
   expect(notes(session).length).toBe(1)

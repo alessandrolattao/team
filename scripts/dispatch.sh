@@ -366,8 +366,8 @@ if [ -n "$next" ]; then
 fi
 
 # 6. The checkout: the time it is kept for the one chosen runs out, and a free one with someone waiting is kept for
-# the next chosen (checkout.sh next); then the board's summary.
-sh "$here/checkout.sh" next >/dev/null 2>&1 || true
+# the next chosen (checkout-scheduler.sh checkout-schedule); then the board's summary.
+sh "$here/checkout-scheduler.sh" checkout-schedule >/dev/null 2>&1 || true
 base=$(base_branch)
 # The default branch's CI, asked at most every 5 minutes: every machine shares one GitHub account and its
 # hourly API allowance.

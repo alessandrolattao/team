@@ -373,6 +373,44 @@ test('a checkout taken as it is shows as-is after its holder', async ($, on) => 
   await ui.unmount()
 })
 
+test('you are N of M in the queue gives the order checkout.queue has, as the scheduler wrote it', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  // Five waiting, this session third: checkout-scheduler.sh writes them in the order it would choose them now.
+  const files = seeded(on, {
+    'sessions/abc-123/github': JSON.stringify({ at: NOW / 1000, status: 'In progress', qa: false, runs: null }),
+    'repos/acme_shop/checkout.queue': 'qa-70\ndev-30\nabc-123\ndev-60\nqa-2\n',
+  })
+  engine(on)
+  // row: the summary's checkout row, as the pane draws it now.
+  const row = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const text = (await ui.find({ type: 'Text', text: /║ checkout/ }))?.text
+    await ui.unmount()
+    return text
+  }
+
+  await $.session.start(START)
+  await clock.advance(2000)
+  expect(await row()).toMatch(/║ checkout +held by dev #7 · you are 3 of 5 in the queue +║▓$/)
+
+  // The scheduler's next run, its ratio grown while it waited: first.
+  files.set('repos/acme_shop/checkout.queue', 'abc-123\nqa-70\ndev-30\ndev-60\nqa-2\n')
+  await clock.advance(4000)
+  expect(await row()).toMatch(/║ checkout +held by dev #7 · you are 1 of 5 in the queue +║▓$/)
+
+  // Passed by the others: last.
+  files.set('repos/acme_shop/checkout.queue', 'qa-70\ndev-30\ndev-60\nqa-2\nabc-123\n')
+  await clock.advance(4000)
+  expect(await row()).toMatch(/║ checkout +held by dev #7 · you are 5 of 5 in the queue +║▓$/)
+
+  // The checkout freed and kept for this session, the first of the four left.
+  files.set('repos/acme_shop/checkout', '')
+  files.set('repos/acme_shop/checkout.queue', 'abc-123\nqa-70\ndev-30\ndev-60\n')
+  await clock.advance(4000)
+  expect(await row()).toMatch(/║ checkout +free · you are 1 of 4 in the queue +║▓$/)
+})
+
 test('a review or a QA outcome counts for the worktree HEAD only', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })

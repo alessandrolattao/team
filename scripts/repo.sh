@@ -123,7 +123,7 @@ address_of() {
 		else "team" end' "$sessions_dir/$1/status" 2>/dev/null || echo team
 }
 
-# The main checkout's files (checkout.sh), in the repository's state folder:
+# The main checkout's files (checkout-scheduler.sh), in the repository's state folder:
 #   checkout              the lock: holder, since, branch, as-is (an empty line when taken otherwise), its minutes
 #   checkout.queue        the waiting ones, one id per line, in the scheduler's order
 #   checkout.queue.times  <id> TAB <when it joined> TAB <its minutes>, one line per waiting id
@@ -133,9 +133,9 @@ kept_s=300
 # clock <epoch>: the time of day the checkout's lines show, 14:05.
 clock() { date -d "@$1" +%H:%M 2>/dev/null || echo "$1"; }
 
-# holder_shown: the main checkout's holder as `checkout.sh who` and the board show it, "dev #42 as-is (30m) since
-# 14:05": as-is after its name when it took the checkout as it is, then its minutes (none in a lock of the previous
-# version). Nothing when the checkout is free.
+# holder_shown: the main checkout's holder as `checkout-scheduler.sh checkout-status` and the board show it, "dev #42
+# as-is (30m) since 14:05": as-is after its name when it got the checkout as it is, then its minutes (none in a lock of
+# the previous version). Nothing when the checkout is free.
 holder_shown() {
 	_lock="$repo_dir/checkout"
 	_id=$(sed -n 1p "$_lock" 2>/dev/null || true)
@@ -155,7 +155,7 @@ waiting_shown() {
 }
 
 # kept_shown: "qa #3 until 14:10", while the free main checkout is kept for the one the scheduler chose; nothing
-# otherwise. As checkout.sh left it at its last run.
+# otherwise. As checkout-scheduler.sh left it at its last run.
 kept_shown() {
 	[ -z "$(sed -n 1p "$repo_dir/checkout" 2>/dev/null)" ] || return 0
 	_id=$(sed -n 1p "$repo_dir/checkout.woken" 2>/dev/null || true)

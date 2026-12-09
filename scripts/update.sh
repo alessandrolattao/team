@@ -8,7 +8,7 @@
 #      (hooks/sessions.tsx): the update waits for its `version` to reach the new one. One on an older version,
 #      or with none recorded, cannot: it is restarted on the new version once it is quiet (between turns for
 #      5 seconds, so no turn is cut; one started by a version that does not record its turns, its conversation
-#      unchanged for 90 seconds) and not holding its repository's main checkout (scripts/checkout.sh: testing
+#      unchanged for 90 seconds) and not holding its repository's main checkout (scripts/checkout-scheduler.sh: testing
 #      there, a restart would lose what it built, a browser's signed-in sessions): the quiet ones at once, the
 #      busy ones as soon as they go quiet, the ones holding the checkout as soon as they give it back, the one
 #      that started the update last; resumed with no flags (a flag would start a copy) and a message with the
@@ -92,12 +92,12 @@ installed() {
 behind() { [ -z "$1" ] || { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }; }
 # reloads <session id>: the version it recorded reloads a new one by itself.
 reloads() { ! behind "$(cat "$sessions_dir/$1/version" 2>/dev/null || true)" "$RELOADS"; }
-# holding <session id>: it holds its repository's main checkout, the lock's first line (scripts/checkout.sh).
+# holding <session id>: it holds its repository's main checkout, the lock's first line (scripts/checkout-scheduler.sh).
 holding() {
 	lock="$team_state/repos/$(jq -r '.repo // ""' "$sessions_dir/$1/status" 2>/dev/null | tr '/' '_')/checkout"
 	[ "$(sed -n 1p "$lock" 2>/dev/null)" = "$1" ]
 }
-# queued <session id>: it waits in its repository's queue for the main checkout (scripts/checkout.sh).
+# queued <session id>: it waits in its repository's queue for the main checkout (scripts/checkout-scheduler.sh).
 queued() {
 	grep -qx "$1" "$team_state/repos/$(jq -r '.repo // ""' "$sessions_dir/$1/status" 2>/dev/null | tr '/' '_')/checkout.queue" 2>/dev/null
 }
@@ -189,7 +189,7 @@ look() {
 		;;
 	esac
 	# Waiting in the queue for the main checkout, which may have been freed for it around the restart.
-	! queued "$id" || waiting="$waiting You are in the queue for the main checkout: run checkout.sh take --minutes N now, N your estimate of how long you hold it (TAKEN when it is free, QUEUED otherwise)."
+	! queued "$id" || waiting="$waiting You are in the queue for the main checkout: run checkout-scheduler.sh checkout-request --minutes N now, N your estimate of how long you hold it (GRANTED when it is free, QUEUED otherwise)."
 	prompt="The team plugin was updated to $(basename "$plugin") and this session was restarted to load it. Its scripts are now in $plugin/scripts: use this path from now on. Your role's rules may have changed: read $told again now, whole, and follow it from here on (its {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. Commands you started in the background before the restart (a \`main-ci.sh --wait\`, a spike's wait) keep running and their end still reaches you: do not start them again. $waiting"
 	out=$( (cd "$dir" && as "$cfg" claude --bg --resume "$id" "$prompt") </dev/null 2>&1 | head -1)
 	echo "$name: $out"

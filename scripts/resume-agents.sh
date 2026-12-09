@@ -3,7 +3,7 @@
 # each in its own folder, with the conversation it had. The dispatcher runs it; safe to run at any time.
 # It leaves alone a live session, one stopped on purpose (`claude stop`), one that is done, and one whose
 # issue the user parked (closed, or back in the backlog). One that waits in the queue for the main checkout
-# (checkout.sh) is told to take it: the checkout may have been freed for it around the restart.
+# (checkout-scheduler.sh) is told to take it: the checkout may have been freed for it around the restart.
 #   resume-agents.sh      (from the main checkout)
 set -eu
 
@@ -11,7 +11,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=scripts/repo.sh
 . "$here/repo.sh"
 prompt="Your session was cut off by a restart of the machine or a crash, and it is now resumed: go on with your work from where you stopped."
-queued="You are in the queue for the main checkout: run checkout.sh take --minutes N now, N your estimate of how long you hold it (TAKEN when it is free, QUEUED otherwise)."
+queued="You are in the queue for the main checkout: run checkout-scheduler.sh checkout-request --minutes N now, N your estimate of how long you hold it (GRANTED when it is free, QUEUED otherwise)."
 unset_args=$(env | grep -o -E '^CLAUDE[A-Z_]*' | grep -v '^CLAUDE_CONFIG_DIR$' | sed 's/^/-u /' | tr '\n' ' ')
 listing=$(agents_here)
 
