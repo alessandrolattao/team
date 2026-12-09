@@ -10,7 +10,9 @@
 #     head that needs its code review and its QA again;
 #   - a push refused because the default branch moved is fetched, rebased and pushed again; any other refusal
 #     (the pre-push hook, a rule of the remote) stops it, with git's own words;
-#   - once pushed, it deletes the issue's branch on the remote.
+#   - once pushed, it deletes the issue's branch on the remote, through GitHub's API: the pre-push hook runs once
+#     (delete_branch, repo.sh). When the deletion fails, one line says the work is on the default branch at the
+#     commit pushed, and how to delete the branch.
 # A red default branch stops nobody: it is red for many reasons, most of them someone else's.
 # The session's status keeps the commit pushed and when (pushed, pushed_at): done.sh tells the tech lead, the
 # developer's pane shows it, main-ci.sh starts its 5 minutes from it.
@@ -44,6 +46,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/repo.sh"
 # shellcheck source=scripts/passes.sh
 . "$here/passes.sh"
+# shellcheck source=scripts/rest.sh
+. "$here/rest.sh"
 me=${CLAUDE_CODE_SESSION_ID:-}
 refuse() {
 	echo "NOT PUSHED: $1" >&2
@@ -117,5 +121,5 @@ if [ -n "$me" ]; then
 fi
 echo "pushed $(short "$pushed") to $base"
 [ -z "$tag" ] || echo "tagged $(short "$pushed") $tag on $remote"
-delete_branch "$remote" "$branch"
+delete_branch "$remote" "$branch" "$pushed" "$base"
 echo "next: sh \"$here/main-ci.sh\" $pushed --wait, in the background"

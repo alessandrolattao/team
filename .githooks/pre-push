@@ -10,7 +10,7 @@ set -u
 # local ref "(delete)" for a ref it deletes. A push with nothing to send ("Everything up-to-date") lists none,
 # and runs the checks.
 refs=$(cat)
-# Only deletions, such as push.sh's deletion of the issue's branch once it is pushed: nothing runs.
+# Only deletions, such as a branch deleted by hand once its work is on the default branch: nothing runs.
 if [ -n "$refs" ] && ! printf '%s\n' "$refs" | grep -qv '^(delete) '; then
 	exit 0
 fi

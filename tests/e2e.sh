@@ -112,6 +112,10 @@ case "$*" in
 	if [ -f "$G/race-$n" ] && [ "$all" != "[]" ]; then all=$(printf '%s' "$all" | jq --arg n "$n" '[{id: 0.5, user: {login: "tester"}, body: "**dispatcher · other-9999** takes #\($n)"}] + .'); fi
 	printf '%s\n' "$all" ;;
 "api -X DELETE repos/test/repo/issues/comments/"*) rm -f "$G/comments/"*".${4##*/}" ;;
+# A branch deleted through the REST API: gone from origin. GitHub decodes the percent-encoding of its name.
+"api -X DELETE repos/test/repo/git/refs/heads/"*)
+	b=$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "${4#repos/test/repo/git/refs/heads/}")
+	git -C "$TT/test/repo.git" update-ref -d "refs/heads/$b" ;;
 # An issue closed through the REST API: closed-<n>, which its state then says. With close-fails, GitHub refuses.
 "api -X PATCH repos/test/repo/issues/"*" -f state=closed "*)
 	[ ! -f "$G/close-fails" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -908,7 +912,8 @@ rm -f "$ROOT/.git/index.lock"
 echo "== code review, QA and push: on the pushed branch, before the push to the default branch"
 stamp='^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$'
 # The repository's pre-push hook, which the main checkout and its worktrees share: each push to main it sees
-# is a line of hook-runs; it refuses every push while hook-refuses is there. With race, the first push to main
+# is a line of hook-runs, each ref it sees deleted a line of hook-deletes; it refuses every push while hook-refuses
+# is there. With race, the first push to main
 # it sees finds main moved meanwhile: another clone pushed to it.
 git clone -q "$T/test/repo.git" "$T/landed" 2>/dev/null
 # The developer's identity, which a rebase needs for the commits it writes.
@@ -917,6 +922,7 @@ git -C "$ROOT" config user.name t
 cat >"$ROOT/.git/hooks/pre-push" <<'EOF'
 #!/bin/sh
 while read -r lref lsha rref rsha; do
+	[ "$lref" != "(delete)" ] || echo "$rref" >>"$G/hook-deletes"
 	[ "$rref" != refs/heads/main ] || [ "$lref" = "(delete)" ] || echo "$lsha" >>"$G/hook-runs"
 done
 [ ! -f "$G/hook-refuses" ] || { echo "pre-push: the checks failed" >&2; exit 1; }
@@ -1117,6 +1123,8 @@ review_time=$(cut -f2 "$R/review/42")
 # Meanwhile main moved again, with no conflict; and while the push runs, another clone pushes to main first.
 before_race=$(landed other.txt "other" )
 touch "$G/race"
+: >"$G/hook-deletes"
+: >"$G/rest.log"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
 pushed=$(git rev-parse HEAD)
 raced=$(git -C "$T/landed" rev-parse HEAD)
@@ -1125,6 +1133,7 @@ ok "on top of both commits that reached main, with no merge commit" "$(git rev-p
 ok "through the repository's pre-push hook, run again for the second push" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
 ok "the passes go with the rebased head, their times kept" "$(cut -f1,2 "$R/review/42") $(cut -f1,2,3 "$R/qa/42")" "$pushed	$review_time pass	$pushed	$qa_time"
 ok "the issue's branch is deleted on the remote" "$(git ls-remote origin refs/heads/42-feature | wc -l | tr -d ' ') $(printf '%s' "$out" | grep -c '^deleted 42-feature on origin$')" "0 1"
+ok "through GitHub's API, not a git push: the pre-push hook does not run for it" "$(cat "$G/rest.log") | $(wc -l <"$G/hook-deletes" | tr -d ' ')" "api -X DELETE repos/test/repo/git/refs/heads/42-feature | 0"
 ok "the session keeps the commit pushed and when" "$(st "$DEV" pushed) $(st "$DEV" pushed_at | grep -c -E '^[0-9]{10}$')" "$pushed 1"
 ok "and waits for its run" "$(st "$DEV" state) | $(st "$DEV" detail)" "working | pushed ${pushed%"${pushed#???????}"} to main, waits for its run"
 ok "with the next step, main-ci.sh on the commit pushed" "$(printf '%s\n' "$out" | grep -c "^next: sh \".*/main-ci.sh\" $pushed --wait, in the background$")" "1"
@@ -1137,8 +1146,28 @@ echo small >small.txt
 git add small.txt
 git -c user.email=t@t -c user.name=t commit -q -m small
 out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
-ok "an issue with neither review nor qa, its branch not on the remote: pushed, no branch to delete" "$code $(on_main) $(printf '%s' "$out" | grep -c -e deleted -e 'could not delete')" "0 pushed 0"
+ok "an issue with neither review nor qa, its branch not on the remote: pushed, no branch to delete" "$code $(on_main) $(printf '%s' "$out" | grep -c -e deleted -e 'could not be deleted')" "0 pushed 0"
+# Its branch on the remote, whose deletion GitHub refuses: the work is on main all the same, and one line says so.
+echo more >>small.txt
+git -c user.email=t@t -c user.name=t commit -q -am "small more"
+git push -q origin 42-feature
+echo "gh: Resource not accessible by integration (HTTP 403)" >"$G/fail-next"
+: >"$G/hook-deletes"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV sh "$SC/push.sh" 42 2>&1); code=$?
 pushed=$(git rev-parse HEAD)
+ok "a deletion GitHub refuses: pushed all the same, the branch left on the remote" "$code $(on_main) $(git ls-remote origin refs/heads/42-feature | wc -l | tr -d ' ')" "0 pushed 1"
+ok "one line says the work is on main at the commit pushed, why, and how to delete the branch" "$(printf '%s\n' "$out" | grep -v -e '^pushed ' -e '^next: ')" "the work is on main at ${pushed%"${pushed#???????}"}, but 42-feature could not be deleted on origin (gh: Resource not accessible by integration (HTTP 403)): delete it with gh api -X DELETE repos/test/repo/git/refs/heads/42-feature"
+ok "with no failed to push from git, and no git push for the deletion" "$(printf '%s' "$out" | grep -c 'failed to push') $(wc -l <"$G/hook-deletes" | tr -d ' ')" "0 0"
+rm -f "$G/fail-next"
+git -C "$T/test/repo.git" update-ref -d refs/heads/42-feature
+# A branch whose name has a # or a % in it: its own deletion, never the one of another ref the URL would name.
+git -C "$ROOT" push -q origin "main:refs/heads/fix" "main:refs/heads/fix#1%" "main:refs/heads/team/fix#1"
+: >"$G/rest.log"
+out=$(cd "$ROOT" && scripts=$SC && . "$SC/repo.sh" 2>/dev/null && . "$SC/rest.sh" && { delete_branch origin 'fix#1%' "$pushed" main && delete_branch origin 'team/fix#1' "$pushed" main; } 2>&1)
+ok "a # or a % in the branch's name: percent-encoded in the URL, its / kept" "$(cat "$G/rest.log" | paste -sd'|' -)" "api -X DELETE repos/test/repo/git/refs/heads/fix%231%25|api -X DELETE repos/test/repo/git/refs/heads/team/fix%231"
+ok "those branches go, and the one the bare name would have named stays" "$(git ls-remote origin 'refs/heads/fix*' 'refs/heads/team/*' | cut -f2 | paste -sd' ' -) | $out" "refs/heads/fix | deleted fix#1% on origin
+deleted team/fix#1 on origin"
+git -C "$T/test/repo.git" update-ref -d refs/heads/fix
 
 echo "== push.sh --tag: the head pushed is tagged, and main and the tag go in one atomic push"
 # tag_on <name>: the commit the tag <name> names on origin, then here; none where there is no such tag.
@@ -1279,10 +1308,13 @@ ok "checks that cannot be read: refused" "$code | $out | $(way)" "1 | NOT MERGED
 rm -f "$G/checks-broken"
 out=$(merge92 --fast); code=$?
 ok "an unknown option: the usage" "$code | $out | $(way)" "2 | usage: merge.sh <pr> [--merge|--rebase|--squash] [--tag <name>] | not-merged"
+: >"$G/hook-deletes"
+: >"$G/rest.log"
 out=$(merge92); code=$?
 merged91=$(cat "$G/merged-92")
 ok "its code review, its QA and its checks passed: merged with a merge commit" "$code $(way) $(printf '%s\n' "$out" | grep -c '^merged #92 to main (merge)$') $(git -C "$T/landed" rev-parse "$merged91^2")" "0 merge 1 $head91"
 ok "its branch deleted on the remote" "$(branch91) $(printf '%s\n' "$out" | grep -c '^deleted 91-flow on origin$')" "0 1"
+ok "through GitHub's API, not a git push: the pre-push hook does not run for it" "$(cat "$G/rest.log") | $(wc -l <"$G/hook-deletes" | tr -d ' ')" "api -X DELETE repos/test/repo/git/refs/heads/91-flow | 0"
 ok "the session keeps the pull request merged, and waits for its run" "$(st "$FLW" merged) | $(st "$FLW" state) | $(st "$FLW" detail)" "92 | working | merged #92 to main, waits for its run"
 ok "with the next step, main-ci.sh on the pull request" "$(printf '%s\n' "$out" | grep -c '^next: sh ".*/main-ci.sh" 92 --wait, in the background$')" "1"
 out=$(merge92); code=$?
@@ -1291,8 +1323,13 @@ ok "merged already: refused" "$code | $out" "1 | NOT MERGED: #92 is not open"
 rm -f "$G/review-91" "$G/qa-91" "$G/decided-91"
 git fetch -q origin main && git merge -q --ff-only origin/main
 flow_work two
+# GitHub refuses the deletion of its branch: merged all the same, and one line says so.
+echo "gh: Resource not accessible by integration (HTTP 403)" >"$G/fail-next"
 out=$(merge92 --squash); code=$?
 ok "neither review nor qa: merged with no pass, the method the repository asks for" "$code $(way)" "0 squash"
+squashed=$(cat "$G/merged-92")
+ok "a deletion GitHub refuses: the branch left, one line says the work is on main at the merge commit, why, and how to delete it" "$(branch91) | $(printf '%s\n' "$out" | grep -v -e '^merged ' -e '^next: ' -e '^no check')" "1 | the work is on main at ${squashed%"${squashed#???????}"}, but 91-flow could not be deleted on origin (gh: Resource not accessible by integration (HTTP 403)): delete it with gh api -X DELETE repos/test/repo/git/refs/heads/91-flow"
+rm -f "$G/fail-next"
 git fetch -q origin main && git reset -q --hard origin/main
 flow_work three
 # No check reported yet: it waits for them, and decides on them once they start.

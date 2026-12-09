@@ -239,14 +239,19 @@ merge_commit_of() {
 	printf '%s' "$_sha"
 }
 
-# delete_branch <remote> <branch>: deletes an issue's branch on the remote, done with once its work is on the
-# default branch; its code review and its QA read it there.
+# delete_branch <remote> <branch> <commit> <into>: deletes an issue's branch on the remote, done with once its work
+# is on <into> (the default branch, or the branch a pull request merged into) at <commit> (pushed, or merged); its
+# code review and its QA read it there. Through GitHub's REST API (rest, rest.sh: the script sources it), not a
+# second git push, so the repository's pre-push hook runs once. The branch's name goes in the URL's path each part
+# percent-encoded, its / kept: a # or a % in it (fix#12) never names another ref (fix). When the deletion fails, one
+# line says the work is on <into> at <commit>, why it failed, and how to delete the branch.
 delete_branch() {
 	[ -n "$(git ls-remote "$1" "refs/heads/$2" 2>/dev/null)" ] || return 0
-	if git push -q "$1" --delete "$2"; then
+	_ref="repos/$repo_full/git/refs/heads/$(jq -rn --arg b "$2" '$b | split("/") | map(@uri) | join("/")')"
+	if _said=$(rest -X DELETE "$_ref" 2>&1 >/dev/null); then
 		echo "deleted $2 on $1"
 	else
-		echo "could not delete $2 on $1: delete it with git push $1 --delete $2" >&2
+		echo "the work is on $4 at ${3%"${3#???????}"}, but $2 could not be deleted on $1 ($(printf '%s\n' "$_said" | head -1)): delete it with gh api -X DELETE $_ref" >&2
 	fi
 }
 

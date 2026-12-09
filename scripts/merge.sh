@@ -12,9 +12,10 @@
 # commit when the repository allows it, else the method it allows.
 # When gh pr merge fails, the merge may have landed all the same (GitHub failing to answer during an incident):
 # its merge commit says so (merge_commit_of, repo.sh), and it goes on as after a merge. With none it fails, with
-# gh's error. Once merged, the pull request's branch is deleted on the remote, only when the pull request comes from
-# this repository (isCrossRepository false): a fork's branch is the fork's, and a branch of ours with its name is not
-# the one merged.
+# gh's error. Once merged, the pull request's branch is deleted on the remote, through GitHub's API (delete_branch,
+# repo.sh), only when the pull request comes from this repository (isCrossRepository false): a fork's branch is the
+# fork's, and a branch of ours with its name is not the one merged. When the deletion fails, one line says the work
+# is on the branch it merged into at the merge commit, and how to delete the branch.
 # The session's status keeps the pull request merged: done.sh tells the tech lead, main-ci.sh says how its run went.
 # Then run main-ci.sh <pr> --wait in the background: it follows the CI and deploy of the merge commit.
 #   merge.sh <pr> [--merge|--rebase|--squash] [--tag <name>]
@@ -51,6 +52,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/repo.sh"
 # shellcheck source=scripts/passes.sh
 . "$here/passes.sh"
+# shellcheck source=scripts/rest.sh
+. "$here/rest.sh"
 me=${CLAUDE_CODE_SESSION_ID:-}
 refuse() {
 	echo "NOT MERGED: $1" >&2
@@ -132,6 +135,6 @@ if [ -n "$tag" ]; then
 		code=1
 	fi
 fi
-[ "$(printf '%s' "$info" | jq -r .isCrossRepository)" != false ] || delete_branch "$remote" "$branch"
+[ "$(printf '%s' "$info" | jq -r .isCrossRepository)" != false ] || delete_branch "$remote" "$branch" "$sha" "$base"
 echo "next: sh \"$here/main-ci.sh\" $pr --wait, in the background"
 exit "$code"
