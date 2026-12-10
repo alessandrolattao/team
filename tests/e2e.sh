@@ -66,7 +66,15 @@ answer() {
 	q=$(prev=""; for a in "$@"; do [ "$prev" != --jq ] || printf '%s' "$a"; prev=$a; done)
 	if [ -n "$q" ]; then printf '%s' "$J" | jq -r "$q"; else printf '%s\n' "$J"; fi
 }
-next_id() { n=$(cat "$G/next-id" 2>/dev/null || echo 1); echo $((n + 1)) >"$G/next-id"; echo "$n"; }
+# next_id: a new id, unique and greater than the ones before, as GitHub gives them: one at a time, since the machines
+# of the cluster's sections write at once.
+next_id() {
+	until mkdir "$G/next-id.lock" 2>/dev/null; do sleep 0.05; done
+	n=$(cat "$G/next-id" 2>/dev/null || echo 1)
+	echo $((n + 1)) >"$G/next-id"
+	rmdir "$G/next-id.lock"
+	echo "$n"
+}
 case "$*" in
 # With repo-view-broken, gh cannot reach GitHub and resolves no repository.
 "repo view --json nameWithOwner --jq .nameWithOwner")
@@ -2147,14 +2155,28 @@ as_machine() {
 	shift
 	XDG_STATE_HOME="$M/$m/state" XDG_DATA_HOME="$M/$m/data" TEAM_MACHINE="$m" "$@"
 }
-# start_daemon <machine> [<peers>]: that machine's daemon, detached.
+# start_daemon <machine> [<peers>]: that machine's daemon, detached, what it prints kept in daemon.out beside it.
 start_daemon() {
 	mkdir -p "$M/$1/state" "$M/$1/data"
 	as_machine "$1" env TEAM_PORT=0 TEAM_LOOPBACK=on TEAM_MDNS=off TEAM_PEERS="${2:-}" DAEMON_CYCLE=1 \
 		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/test/repo.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:test/repo.git" \
-		sh -c 'cd / && team daemon >/dev/null 2>&1 </dev/null & echo $!' >"$M/$1/pid"
+		sh -c 'cd / && team daemon >>"$0" 2>&1 </dev/null & echo $!' "$M/$1/daemon.out" >"$M/$1/pid"
 }
 dlog() { cat "$M/$1/state/team/cluster/daemon.log" 2>/dev/null; }
+# dump_logs <failed before> <machine...>: when a check failed since, each machine's daemon log and what its daemon
+# printed, for the failure to say why.
+dump_logs() {
+	[ "$fail" != "$1" ] || return 0
+	shift
+	for m in "$@"; do
+		echo "---- $m: daemon.log"
+		dlog "$m"
+		echo "---- $m: daemon.out"
+		cat "$M/$m/daemon.out" 2>/dev/null
+	done
+	echo "----"
+}
+failed_before=$fail
 # addr <machine>: its daemon's address on the loopback with its peer ID, from its log.
 addr() {
 	l=$(dlog "$1" | grep -m1 ' listening on ')
@@ -2206,23 +2228,48 @@ ok "none of the others runs a repository's cycle: none has a session" "$(ls "$M/
 out=$(as_machine box-b team cluster list); code=$?
 ok "team cluster list: every machine, on, this one marked" "$code | $(printf '%s\n' "$out" | awk '{print $1, $2}' | tr '\n' '|') $(printf '%s\n' "$out" | grep '^box-b ' | grep -c ' here')" "0 | box-a on|box-b on|box-c on| 1"
 
-# Three ready issues: one on each machine, the least loaded first; each machine takes its own and starts its
-# developer, the two without the repository after cloning it.
+# Three ready issues, in the queue at once: one on each machine, the least loaded first; each machine takes its own
+# and starts its developer, the two without the repository after cloning it. GitHub's take is the lock: a start
+# that fails there is placed again, on another machine, and each issue ends with one take standing and one
+# developer, on the machine it was placed on last.
 printf '%s\n' \
 	'{"number":71,"title":"Cluster one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
 	'{"number":72,"title":"Cluster two","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
-	'{"number":73,"title":"Cluster three","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/queue"
+	'{"number":73,"title":"Cluster three","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
 waits 60 dev_count 3
-placed=$(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#\(7[123]\) on \([a-z-]*\)$/\1 \2/p' | sort)
-ok "the scheduler places the three issues, one on each machine" "$(printf '%s\n' "$placed" | cut -d' ' -f2 | sort | tr '\n' ' ')" "box-a box-b box-c "
-took="" started=""
+# starts: what the scheduler says of each issue's start, in its order: "<n> placed <machine>", and "<n> failed
+# <machine>" when its start failed there.
+starts() {
+	dlog "$sched" | sed -n -e 's/.* scheduler: placed test\/repo#\(7[123]\) on \([a-z-]*\)$/\1 placed \2/p' \
+		-e 's/.* scheduler: test\/repo#\(7[123]\) not started on \([a-z-]*\): .*/\1 failed \2/p'
+}
+# last_on <n>: the machine the issue was placed on last.
+last_on() { starts | awk -v n="$1" '$1 == n && $2 == "placed" { m = $3 } END { print m }'; }
+# placed_again: for each issue, yes when each of its placements after the first came after its start failed on the
+# machine placed on before, went to a machine where none of its starts failed, and its last start did not fail.
+placed_again() {
+	starts | awk '
+	$2 == "placed" {
+		if (($1 in last) && fail[$1] != last[$1]) bad[$1] = 1
+		if (index(failed[$1], " " $3 " ")) bad[$1] = 1
+		last[$1] = $3; fail[$1] = ""
+	}
+	$2 == "failed" {
+		if ($3 != last[$1] || fail[$1] != "") bad[$1] = 1
+		fail[$1] = $3; failed[$1] = failed[$1] " " $3 " "
+	}
+	END { for (i = 71; i <= 73; i++) printf "%d:%s ", i, ((i in last) && !(i in bad) && fail[i] == "") ? "yes" : "no" }'
+}
+ok "the scheduler places the three issues at once, one on each machine" "$(starts | awk '$2 == "placed" && !seen[$1]++ { print $3 }' | sort | tr '\n' ' ')" "box-a box-b box-c "
+took="" started="" want=""
 for n in 71 72 73; do
-	m=$(printf '%s\n' "$placed" | sed -n "s/^$n //p")
+	m=$(last_on "$n")
 	took="$took$n:$(cat "$G/comments/$n".* 2>/dev/null | grep -c '^\*\*dispatcher · ')$(cat "$G/comments/$n".* 2>/dev/null | grep -c "^\*\*dispatcher · $m\*\* takes #$n$") "
-	started="$started$n:$(devs "$m")"
+	started="$started$n:$(for x in box-a box-b box-c; do devs "$x" | grep -qw "$n" && echo "$x"; done | paste -sd, -) "
+	want="$want$n:${m:-none} "
 done
-ok "each machine takes its issue on GitHub, once, with the take of team claim" "$took" "71:11 72:11 73:11 "
-ok "and starts its developer there" "$started" "71:71 72:72 73:73 "
+ok "each issue ends with one take standing on GitHub, the take of team claim by the machine it was placed on last" "$took" "71:11 72:11 73:11 "
+ok "and with one developer, started on that machine" "$started" "$want"
 # What the boards read of the other machines: each developer's session in its machine's presence, with its stage
 # and since when it is in its state.
 presenced() { view "$sched" '[.members[].presence.repos[]? | select(.repo == "test/repo") | .sessions[] | select(.role == "dev") | "\(.issue) \(.stage) \(.since | tostring | test("^[0-9]{10}$"))"] | sort | join(",")'; }
@@ -2232,7 +2279,7 @@ ok "each developer in its machine's presence, with its stage and since when, for
 jq -c 'if .number == 71 or .number == 72 or .number == 73 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
 ok "a machine without the repository clones it over SSH, into the team's data folder" "$(for m in box-b box-c; do git -C "$M/$m/data/team/repos/test/repo" remote get-url origin; done | sort -u)" "git@github.com:test/repo.git"
 sleep 3
-ok "an issue placed is placed once" "$(dlog "$sched" | grep -c 'scheduler: placed test/repo#7[123] on ')" "3"
+ok "an issue is placed once, again only after its start failed, on another machine" "$(placed_again)" "71:yes 72:yes 73:yes "
 
 # A machine paused gets no new issue; a start asked for it waits, kept by the machine it was asked on, and is
 # placed once it is on again.
@@ -2291,6 +2338,7 @@ for m in box-a box-b box-c; do
 	waits 10 eval '! kill -0 "$p" 2>/dev/null'
 done
 ok "a daemon stops on a signal" "$(for m in box-a box-b box-c; do kill -0 "$(cat "$M/$m/pid")" 2>/dev/null && echo alive; done | wc -l | tr -d ' ')" "0"
+dump_logs "$failed_before" box-a box-b box-c
 printf '%s\n' "$saved_queue" >"$G/queue"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 rm -f "$T/bg-unique" "$G"/develop-7*
