@@ -112,6 +112,8 @@ linux)
 			echo "ExecStart=$exec_start"
 			echo "Restart=always"
 			echo "RestartSec=5"
+			# A stop or restart signals the daemon alone: the Claude sessions and processes it started stay up.
+			echo "KillMode=process"
 			echo "Environment=\"PATH=$(unit_value "$PATH")\""
 			# The team's state and data folders, where the sessions have them.
 			for v in XDG_STATE_HOME XDG_DATA_HOME; do

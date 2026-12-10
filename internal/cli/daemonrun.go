@@ -192,7 +192,13 @@ func (d *daemonState) start() error {
 	d.node.AddKnown(cluster.ReadKnown(clusterFile("peers.json")))
 	// A machine that connects is told this one's presence right away, not at the next round: a second later,
 	// once the two have told each other the topics they follow.
-	h.Network().Notify(&network.NotifyBundle{ConnectedF: func(network.Network, network.Conn) { time.AfterFunc(time.Second, d.announceNow) }})
+	h.Network().Notify(&network.NotifyBundle{ConnectedF: func(network.Network, network.Conn) {
+		go func() {
+			if clock.Sleep(d.ctx, time.Second) == nil {
+				d.announceNow()
+			}
+		}()
+	}})
 	d.node.Handle(d.ctx, cluster.AssignProtocol, d.onAssign)
 	d.node.Handle(d.ctx, cluster.ControlProtocol, d.onControl)
 	if os.Getenv("TEAM_MDNS") != "off" {
@@ -297,11 +303,19 @@ func (d *daemonState) presenceLoop() {
 		}
 		go d.node.Dial(d.ctx, d.memberPeers(), 5*time.Second)
 		d.writeCluster()
-		select {
-		case <-d.ctx.Done():
+		// The next round: after cluster.Every, or at once when asked.
+		round, next := context.WithCancel(d.ctx)
+		go func() {
+			select {
+			case <-d.announce:
+				next()
+			case <-round.Done():
+			}
+		}()
+		_ = clock.Sleep(round, cluster.Every) // ended early by a request, or by the daemon's end, checked below
+		next()
+		if d.ctx.Err() != nil {
 			return
-		case <-d.announce:
-		case <-time.After(cluster.Every):
 		}
 	}
 }

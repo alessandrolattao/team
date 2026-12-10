@@ -2917,6 +2917,7 @@ Darwin)
 *)
 	unit="$XDG_CONFIG_HOME/systemd/user/team.service"
 	ok "a systemd user unit runs team daemon from where it installed team, restarted always, at login" "$(grep -cxF "ExecStart=\"$T/inst/team\" daemon" "$unit") $(grep -cx 'Restart=always' "$unit") $(grep -cx 'WantedBy=default.target' "$unit")" "1 1 1"
+	ok "and a stop or restart of it signals the daemon alone, the sessions it started left up" "$(grep -cx 'KillMode=process' "$unit")" "1"
 	ok "with this PATH, and the state and data folders the sessions have" "$(grep -cxF "Environment=\"PATH=$PATH\"" "$unit") $(grep -cxF "Environment=\"XDG_STATE_HOME=$XDG_STATE_HOME\"" "$unit") $(grep -cxF "Environment=\"XDG_DATA_HOME=$XDG_DATA_HOME\"" "$unit")" "1 1 1"
 	ok "systemd reads it again, and the service restarts on the team installed" "$(tr '\n' '|' <"$T/service.log") $(cat "$XDG_STATE_HOME/team/cluster/daemon.version")" "systemctl --user daemon-reload|systemctl --user enable team.service|systemctl --user restart team.service| 0.9.0"
 	touch "$T/systemd-quiet"

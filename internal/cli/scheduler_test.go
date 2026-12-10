@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/cluster"
 )
 
@@ -88,5 +89,49 @@ func TestClusterLines(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("clusterLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// An issue placed is not placed again while its machine starts it, 5 minutes on the clock; refused, it is placed
+// again at once.
+func TestPlacedWindow(t *testing.T) {
+	fake := clock.NewFake(time.Date(2026, 5, 10, 15, 0, 0, 0, time.UTC))
+	defer clock.Use(fake)()
+	d := &daemonState{placed: map[string]time.Time{}}
+	if d.recently("acme/a#1") {
+		t.Fatal("an issue never placed counts as placed")
+	}
+	fake.Advance(placedFor - time.Second)
+	if !d.recently("acme/a#1") {
+		t.Fatal("an issue placed 4 minutes 59 ago is placed again")
+	}
+	fake.Advance(time.Second)
+	if d.recently("acme/a#1") {
+		t.Fatal("an issue placed 5 minutes ago is still held")
+	}
+	d.unplace("acme/a#1")
+	if d.recently("acme/a#1") {
+		t.Fatal("an issue refused is still held")
+	}
+}
+
+// A window of clessidra --json as the presence carries it: its outcome, a whole percentage and when it resets,
+// empty when the usage has no such window or none was read.
+func TestWindowOf(t *testing.T) {
+	usage := `{"account": "/x", "windows": [
+  {"window": "5h", "outcome": "lasts", "used": 41.7, "resets_at": "2026-05-10T18:00:00Z", "runs_out_at": null},
+  {"window": "7d", "outcome": "too_early", "used": 3}
+]}`
+	if got, want := windowOf(usage, "5h"), (cluster.Window{Outcome: "lasts", Used: 41, ResetsAt: "2026-05-10T18:00:00Z"}); got != want {
+		t.Fatalf("5h: %+v, want %+v", got, want)
+	}
+	if got, want := windowOf(usage, "7d"), (cluster.Window{Outcome: "too_early", Used: 3}); got != want {
+		t.Fatalf("7d: %+v, want %+v", got, want)
+	}
+	if got := windowOf(usage, "1h"); got != (cluster.Window{}) {
+		t.Fatalf("a window not there: %+v", got)
+	}
+	if got := windowOf("", "5h"); got != (cluster.Window{}) {
+		t.Fatalf("no usage: %+v", got)
 	}
 }

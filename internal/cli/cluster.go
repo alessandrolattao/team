@@ -19,8 +19,8 @@ func askDaemon(req request, within time.Duration) (reply, error) {
 	if err != nil {
 		return ans, err
 	}
-	defer func() { _ = c.Close() }()          // answered, or the error says why not
-	_ = c.SetDeadline(time.Now().Add(within)) // a socket without deadlines still answers
+	defer func() { _ = c.Close() }()           // answered, or the error says why not
+	_ = c.SetDeadline(clock.Now().Add(within)) // a socket without deadlines still answers
 	if err := json.NewEncoder(c).Encode(req); err != nil {
 		return ans, err
 	}

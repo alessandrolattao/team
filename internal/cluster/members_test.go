@@ -1,6 +1,8 @@
 package cluster
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"os"
 	"path/filepath"
@@ -227,3 +229,39 @@ type conn struct{ remote ma.Multiaddr }
 
 func (c conn) LocalMultiaddr() ma.Multiaddr  { return nil }
 func (c conn) RemoteMultiaddr() ma.Multiaddr { return c.remote }
+
+// The account is the sha256 of its accountUuid, read in the folder named or in the home folder for the default
+// one; never the email, and "" when nothing says it.
+func TestAccountHash(t *testing.T) {
+	home, named := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	write := func(dir, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := AccountHash(""); got != "" {
+		t.Fatalf("no .claude.json: %q", got)
+	}
+	write(home, `{"oauthAccount": {"accountUuid": "uuid-1", "emailAddress": "someone@example.com"}}`)
+	write(named, `{"oauthAccount": {"accountUuid": "uuid-2"}}`)
+	sum := func(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
+	if got := AccountHash(""); got != sum("uuid-1") {
+		t.Fatalf("default account: %q", got)
+	}
+	if got := AccountHash(named); got != sum("uuid-2") {
+		t.Fatalf("named folder: %q", got)
+	}
+	if got := AccountHash(named); got == sum("someone@example.com") || strings.Contains(got, "example") {
+		t.Fatalf("the email in the hash: %q", got)
+	}
+	write(named, `{"oauthAccount": {}}`)
+	if got := AccountHash(named); got != "" {
+		t.Fatalf("no accountUuid: %q", got)
+	}
+	write(named, `not json`)
+	if got := AccountHash(named); got != "" {
+		t.Fatalf("unreadable: %q", got)
+	}
+}

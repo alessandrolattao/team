@@ -13,6 +13,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/cluster"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/gh"
@@ -37,10 +38,11 @@ const assignWait = 10 * time.Minute
 func (d *daemonState) recently(key string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if at, ok := d.placed[key]; ok && time.Since(at) < placedFor {
+	now := clock.Now()
+	if at, ok := d.placed[key]; ok && now.Sub(at) < placedFor {
 		return true
 	}
-	d.placed[key] = time.Now()
+	d.placed[key] = now
 	return false
 }
 
@@ -128,7 +130,7 @@ func (d *daemonState) schedule() {
 		d.mu.Lock()
 		at, ok := d.placed[i.Key()]
 		d.mu.Unlock()
-		if !ok || time.Since(at) >= placedFor {
+		if !ok || clock.Now().Sub(at) >= placedFor {
 			fresh = append(fresh, i)
 		}
 	}
