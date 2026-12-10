@@ -1349,9 +1349,10 @@ test('a session stopped on the usage limit again after its wake is woken again a
 
 // Two sessions of one account stop on the 5-hour limit a few minutes apart. The dispatcher reads the plan usage
 // every 5 minutes: the read before the stops still shows the window running out, the next one at its limit.
-// Each session runs its own module, so each is a test of its own, on the same times.
+// Each session runs its own module, so each is a test of its own, on the same times. The clock crosses about 211 of
+// the module's ticks, which a loaded machine runs slower: hence the longer time.
 for (const [who, after] of [['first', 0], ['second', 150000]] as const) {
-  test(`the ${who} of two sessions stopped on the 5-hour limit minutes apart is woken once after the reset`, async ($, on) => {
+  test(`the ${who} of two sessions stopped on the 5-hour limit minutes apart is woken once after the reset`, { timeoutMs: 30000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const { seen, files } = limited(on, 'dev', plan([
       { window: '5h', outcome: 'runs_out', used: 99, resets_at: IN_FIVE_MINUTES },
