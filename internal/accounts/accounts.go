@@ -55,14 +55,21 @@ func Parse(text []byte) (Map, error) {
 
 // Read reads the accounts file: none listed when there is none, an error when it is not valid.
 func Read() (Map, error) {
+	m, _, err := Load()
+	return m, err
+}
+
+// Load reads the accounts file as Read does, and tells whether it is there.
+func Load() (m Map, there bool, err error) {
 	b, err := os.ReadFile(File())
 	if errors.Is(err, os.ErrNotExist) {
-		return Map{}, nil
+		return Map{}, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	return Parse(b)
+	m, err = Parse(b)
+	return m, true, err
 }
 
 // home is the user's home folder.

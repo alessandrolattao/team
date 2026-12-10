@@ -2561,7 +2561,8 @@ waits 60 eval 'devs box-g | grep -qw 77'
 ok "a machine without the repository clones it over SSH at the path the cluster knows, and starts its developer there" "$(git -C "$P" remote get-url origin 2>/dev/null) $(dlog box-g | grep -c " cloning git@github.com:test/repo.git into $P\$") $(grep -c "^$M/box-g/home/.claude-test $P.worktrees/77-cluster\$" "$T/bg-accounts.log")" "git@github.com:test/repo.git 1 1"
 
 # box-g's accounts file goes wrong: the daemon goes by the last good one, which it keeps on disk, across a restart
-# too; with none known, box-g starts nothing, every account of it not ready, until the file is valid again.
+# too. With no file, no owner is listed and no good one is kept; a file that is not valid then finds none, and
+# box-g starts nothing, every account of it not ready, until the file is valid again.
 good="$M/box-g/state/team/cluster/accounts.good.json"
 # restart_g: box-g's daemon stopped and started again, alone.
 restart_g() {
@@ -2579,8 +2580,10 @@ ok "a file that is not valid is not used: the last good one stays, and the log s
 restart_g
 waits 20 eval '[ "$(account_of box-g box-g "~/.claude-test")" = ready ]'
 ok "and across a restart, from the good one kept on disk" "$(account_of box-g box-g '~/.claude-test') $(view box-g "[.members[] | select(.machine == \"box-g\") | .presence.accounts[] | select(.folder == \"~/.claude-test\") | .owners[]] | join(\" \")")" "ready test"
-rm "$good"
-restart_g
+rm "$M/box-g/home/.config/team/accounts.json"
+waits 10 eval '[ ! -e "$good" ]'
+ok "with no accounts file, no owner is listed and no good one is kept" "$([ -e "$good" ] && echo kept || echo none) $(account_of box-g box-g '~/.claude')" "none ready"
+echo '{"test": ' >"$M/box-g/home/.config/team/accounts.json"
 waits 20 eval 'dlog box-g | grep -q "box-g starts nothing until it is valid: "'
 waits 20 eval '[ "$(account_of box-g box-g "~/.claude")" = "not ready" ]'
 ok "with none known, the machine starts nothing, every account of it not ready, and the log says why" "$(dlog box-g | grep -c "box-g starts nothing until it is valid: .*/team/accounts.json is not valid, and no good one is known here: ") $(account_of box-g box-g '~/.claude') $(account_of box-g box-g '~/.claude-test')" "1 not ready "
@@ -2591,7 +2594,7 @@ out=$(cd "$ROOT" && as_machine box-g team start-dev 78 --on box-g 2>&1); code=$?
 ok "a start asked for it waits" "$code | $out" "0 | #78 waits for box-g"
 echo '{"test": "~/.claude-test"}' >"$M/box-g/home/.config/team/accounts.json"
 waits 90 eval 'devs box-g | grep -qw 78'
-ok "once the file is valid, the start is placed there, on the account it lists" "$(dlog box-g | grep -c '/team/accounts.json is used again$') $(grep -c "^$M/box-g/home/.claude-test $P.worktrees/78-cluster\$" "$T/bg-accounts.log") $(jq -r .test "$good" 2>/dev/null)" "1 1 ~/.claude-test"
+ok "once the file is valid, the start is placed there, on the account it lists" "$(dlog box-g | grep -c '/team/accounts.json is used again$') $(grep -c "^$M/box-g/home/.claude-test $P.worktrees/78-cluster\$" "$T/bg-accounts.log") $(jq -r .test "$good" 2>/dev/null)" "2 1 ~/.claude-test"
 for m in box-f box-g; do
 	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
 	[ -z "$p" ] || kill "$p" 2>/dev/null

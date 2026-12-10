@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"slices"
@@ -40,11 +41,22 @@ func loadGoodAccounts(path string) goodAccounts {
 	return g
 }
 
-// take takes the accounts file as accounts.Read gave it (readErr its error): a valid one, no file included, is the
-// good one from then on, written to disk when it changed; one that is not valid leaves the good one as it was.
-// The error is the write's.
-func (g *goodAccounts) take(m accounts.Map, readErr error) error {
-	if readErr != nil || (g.known && maps.Equal(g.m, m) && fsx.IsFile(g.path)) {
+// take takes the accounts file as accounts.Load gave it (there whether it is there, readErr its error): a valid
+// one that is there is the good one from then on, written to disk when it changed; a missing one lists no owner
+// but is no good one, and removes the one kept, so that a file written later that is not valid blocks the
+// machine instead of falling back; one that is not valid leaves the good one as it was. The error is the write's
+// or the removal's.
+func (g *goodAccounts) take(m accounts.Map, there bool, readErr error) error {
+	switch {
+	case readErr != nil:
+		return nil
+	case !there:
+		g.m, g.known = accounts.Map{}, false
+		if err := os.Remove(g.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	case g.known && maps.Equal(g.m, m) && fsx.IsFile(g.path):
 		return nil
 	}
 	g.m, g.known = m, true
@@ -54,16 +66,17 @@ func (g *goodAccounts) take(m accounts.Map, readErr error) error {
 // notReadYet is why a daemon that knows no good accounts file starts nothing before its first read of the file.
 const notReadYet = "the accounts file is not read yet"
 
-// refreshAccounts reads the accounts file again: a valid one is the good one, kept on disk; one that is not valid
-// is not used, the last good one stays, and the log says why once; with no good one known, the machine starts
+// refreshAccounts reads the accounts file again: a valid one is the good one, kept on disk (a missing one lists no
+// owner, and keeps none); one that is not valid is not used, the last good one stays, and the log says why once;
+// with no good one known, the machine starts
 // nothing until the file is valid, every account here not ready, and the log says why once. Then it reads how
 // each account stands here (the default one, the file's, its tech leads' here), and hands the memory sync the
 // default account and the file's whose folder is here.
 func (d *daemonState) refreshAccounts() {
-	m, err := accounts.Read()
+	m, there, err := accounts.Load()
 	d.mu.Lock()
-	if werr := d.good.take(m, err); werr != nil {
-		d.say(d.good.path + " is not written: " + werr.Error())
+	if werr := d.good.take(m, there, err); werr != nil {
+		d.say(d.good.path + " is not kept: " + werr.Error())
 	}
 	blocked := ""
 	switch {
@@ -84,7 +97,9 @@ func (d *daemonState) refreshAccounts() {
 			d.say(d.name + " starts nothing until it is valid: " + blocked)
 		}
 	}
-	m = d.good.m
+	if err != nil {
+		m = d.good.m
+	}
 	d.accts, d.blocked = m, blocked
 	repos := localRepos(d.roots, m)
 	d.mu.Unlock()

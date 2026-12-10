@@ -17,25 +17,39 @@ func TestGoodAccounts(t *testing.T) {
 	if g.known || len(g.m) != 0 {
 		t.Fatalf("none kept yet: %+v", g)
 	}
-	if err := g.take(nil, errors.New("not valid")); err != nil || g.known {
+	if err := g.take(nil, true, errors.New("not valid")); err != nil || g.known {
 		t.Fatalf("a file that is not valid, with none known: %+v %v", g, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("written with nothing valid read")
 	}
-	if err := g.take(accounts.Map{"acme": "~/.claude-acme"}, nil); err != nil || !g.known || g.m["acme"] != "~/.claude-acme" {
+	if err := g.take(accounts.Map{"acme": "~/.claude-acme"}, true, nil); err != nil || !g.known || g.m["acme"] != "~/.claude-acme" {
 		t.Fatalf("a valid one: %+v %v", g, err)
 	}
-	if err := g.take(nil, errors.New("not valid")); err != nil || g.m["acme"] != "~/.claude-acme" {
+	if err := g.take(nil, true, errors.New("not valid")); err != nil || g.m["acme"] != "~/.claude-acme" {
 		t.Fatalf("not valid after a good one: %+v %v", g, err)
 	}
 	again := loadGoodAccounts(path)
 	if !again.known || again.m["acme"] != "~/.claude-acme" || len(again.m) != 1 {
 		t.Fatalf("after a restart: %+v", again)
 	}
-	// No accounts file is a valid one, listing no owner: it is the good one from then on.
-	if err := g.take(accounts.Map{}, nil); err != nil || len(loadGoodAccounts(path).m) != 0 || !loadGoodAccounts(path).known {
-		t.Fatalf("no file: %+v %v", loadGoodAccounts(path), err)
+	// No accounts file lists no owner, but is no good one: the one kept goes, and a file that is not valid after it
+	// finds none.
+	if err := g.take(accounts.Map{}, false, nil); err != nil || g.known || len(g.m) != 0 {
+		t.Fatalf("no file: %+v %v", g, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("the good one kept after the file went")
+	}
+	if err := g.take(nil, true, errors.New("not valid")); err != nil || g.known || loadGoodAccounts(path).known {
+		t.Fatalf("not valid after no file: %+v %v", g, err)
+	}
+	if err := g.take(accounts.Map{}, false, nil); err != nil {
+		t.Fatalf("no file, with none kept: %v", err)
+	}
+	// An empty file that is there is a good one, listing no owner.
+	if err := g.take(accounts.Map{}, true, nil); err != nil || !g.known || !loadGoodAccounts(path).known {
+		t.Fatalf("an empty file: %+v %v", g, err)
 	}
 	if err := os.WriteFile(path, []byte(`{"acme": "relative"}`), 0o644); err != nil {
 		t.Fatal(err)
