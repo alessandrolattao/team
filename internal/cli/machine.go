@@ -177,7 +177,7 @@ func liveIn(id string, list []*ojson.Object) bool {
 }
 
 // presenceOf is the presence of this machine: its name, version, state and load, its accounts, and for each
-// repository with a session here its live sessions and its checkout. agents are the agent lists by account.
+// repository with a session here its live sessions, the addresses of its sessions not done and its checkout. agents are the agent lists by account.
 func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*ojson.Object) cluster.Presence {
 	cpu, ram := cluster.Load()
 	p := cluster.Presence{Machine: name, Version: Version, State: cluster.On, CPU: cpu, RAM: ram, Repos: []cluster.RepoLoad{}}
@@ -206,6 +206,13 @@ func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*o
 			load.Account = cluster.AccountHash(r.config)
 		}
 		for _, id := range r.sessions {
+			// Where the messages to it go, live or not: a dead one reads them once resumed.
+			switch a := repo.AddressOf(id); {
+			case a == "tech lead", strings.HasPrefix(a, "dev #"), strings.HasPrefix(a, "review #"), strings.HasPrefix(a, "qa #"):
+				if !slices.Contains(load.Addresses, a) {
+					load.Addresses = append(load.Addresses, a)
+				}
+			}
 			if !liveIn(id, agents[fsx.Read(state.File(id, "config"))]) {
 				continue
 			}
@@ -219,6 +226,7 @@ func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*o
 			}
 			load.Sessions = append(load.Sessions, s)
 		}
+		slices.Sort(load.Addresses)
 		dir := state.RepoDir(state.Key(full))
 		if holder := fsx.Line(filepath.Join(dir, "checkout"), 1); holder != "" {
 			load.Checkout.Holder = repo.AddressOf(holder)

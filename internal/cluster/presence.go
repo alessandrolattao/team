@@ -61,13 +61,15 @@ type Window struct {
 func (w Window) RunOut() bool { return w.Outcome == "limit_reached" }
 
 // RepoLoad is one repository on a machine: whether a tech lead is registered there and on which account (the
-// one its developers start on there), its live sessions and its main checkout.
+// one its developers start on there), its live sessions, the addresses of its sessions not done, live or not
+// (where the messages to them go: "tech lead", "dev #42"), and its main checkout.
 type RepoLoad struct {
-	Repo     string    `json:"repo"`
-	TechLead bool      `json:"tech_lead,omitempty"`
-	Account  string    `json:"account,omitempty"`
-	Sessions []Session `json:"sessions"`
-	Checkout Checkout  `json:"checkout"`
+	Repo      string    `json:"repo"`
+	TechLead  bool      `json:"tech_lead,omitempty"`
+	Account   string    `json:"account,omitempty"`
+	Sessions  []Session `json:"sessions"`
+	Addresses []string  `json:"addresses,omitempty"`
+	Checkout  Checkout  `json:"checkout"`
 }
 
 // Session is one live session of a repository on a machine: its role, issue, state and stage, and since when it
