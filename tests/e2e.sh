@@ -2581,7 +2581,8 @@ restart_g
 waits 20 eval '[ "$(account_of box-g box-g "~/.claude-test")" = ready ]'
 ok "and across a restart, from the good one kept on disk" "$(account_of box-g box-g '~/.claude-test') $(view box-g "[.members[] | select(.machine == \"box-g\") | .presence.accounts[] | select(.folder == \"~/.claude-test\") | .owners[]] | join(\" \")")" "ready test"
 rm "$M/box-g/home/.config/team/accounts.json"
-waits 10 eval '[ ! -e "$good" ]'
+# The daemon takes the good one away before it logs why: both are waited for.
+waits 10 eval '[ ! -e "$good" ] && dlog box-g | grep -q "/team/accounts.json is gone: no owner is listed$"'
 ok "with no accounts file, no owner is listed and no good one is kept, the log says so" "$([ -e "$good" ] && echo kept || echo none) $(account_of box-g box-g '~/.claude') $(dlog box-g | grep -c '/team/accounts.json is gone: no owner is listed$')" "none ready 1"
 echo '{"test": ' >"$M/box-g/home/.config/team/accounts.json"
 waits 20 eval 'dlog box-g | grep -q "box-g starts nothing until it is valid: "'
