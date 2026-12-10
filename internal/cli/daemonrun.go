@@ -187,6 +187,19 @@ func daemonRun(io run.IO) error {
 	return d.cycles()
 }
 
+// clusterPort is the port the cluster listens on, TCP and UDP: TEAM_PORT, else cluster.Port.
+func clusterPort() (int, error) {
+	p := os.Getenv("TEAM_PORT")
+	if p == "" {
+		return cluster.Port, nil
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil {
+		return 0, errors.New("TEAM_PORT is not a port: " + p)
+	}
+	return port, nil
+}
+
 // start makes this machine's node: its key, its host behind the gater, its presences, its discovery, its
 // streams; and its entry on the members list.
 func (d *daemonState) start() error {
@@ -197,11 +210,9 @@ func (d *daemonState) start() error {
 	if d.me, err = cluster.PeerOf(key); err != nil {
 		return err
 	}
-	port := cluster.Port
-	if p := os.Getenv("TEAM_PORT"); p != "" {
-		if port, err = strconv.Atoi(p); err != nil {
-			return errors.New("TEAM_PORT is not a port: " + p)
-		}
+	port, err := clusterPort()
+	if err != nil {
+		return err
 	}
 	d.gate = cluster.NewGater(cluster.LocalLAN(os.Getenv("TEAM_LOOPBACK") == "on"))
 	h, err := cluster.NewHost(key, port, d.gate)

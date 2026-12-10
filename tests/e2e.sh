@@ -383,6 +383,15 @@ auth)
 	fi ;;
 plugin)
 	echo "$*" >>"$TT/claude.log"
+	# claude plugin install: version 1.0.0 on the account it runs on, in plugin-install.log with that account's
+	# CLAUDE_CONFIG_DIR ("default" for none); with install-fails, the marketplace cannot be reached.
+	if [ "$2" = install ]; then
+		echo "${CLAUDE_CONFIG_DIR:-default} $*" >>"$TT/plugin-install.log"
+		[ ! -f "$TT/install-fails" ] || { echo "Failed to add marketplace: could not reach github.com" >&2; exit 1; }
+		mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache/team/team/1.0.0"
+		echo "Successfully installed plugin: team@team"
+		exit 0
+	fi
 	[ "$2" = update ] || exit 0
 	home=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 	got=""
@@ -3999,6 +4008,130 @@ ok "from a folder inside the checkout, the checks run in its root" "$code $(hran
 out=$(cd / && PATH="$H/bin:$PATH" git -C "$HK/tests" push -q origin main 2>&1); code=$?
 ok "and with git -C <folder> from anywhere" "$code $(hran)" "1 go-vet clone GIT_DIR=,go-test clone GIT_DIR=,golangci-lint-run clone GIT_DIR=,e2e clone GIT_DIR=,plugin-test. clone GIT_DIR=,plugin-validate. clone GIT_DIR="
 rm -f "$H/fails-e2e"
+
+echo "== team setup: the firewall and the accounts of a new machine, in one step"
+# A fake firewalld: it runs while fw/running is there; its default zone's rules, one per line ("service mdns",
+# "port 47100/tcp"), in fw/runtime, its permanent ones in fw/permanent, which a reload makes the runtime's. A change
+# needs root, which sudo gives (SUDO_USER). Each call in fw.log, sudo's too; with sudo-refuses, no password is given.
+cat >"$T/bin/firewall-cmd" <<'EOF'
+#!/bin/sh
+echo "firewall-cmd $*" >>"$TT/fw.log"
+f="$TT/fw"
+[ -f "$f/running" ] || { echo "not running"; exit 252; }
+rule() { if grep -qxF "$1" "$f/runtime" 2>/dev/null; then echo yes; else echo no; exit 1; fi; }
+case "$1" in
+--state) echo running ;;
+--query-service=*) rule "service ${1#--query-service=}" ;;
+--query-port=*) rule "port ${1#--query-port=}" ;;
+--permanent)
+	[ -n "${SUDO_USER:-}" ] || { echo "Authorization failed." >&2; exit 252; }
+	shift
+	for a in "$@"; do
+		case "$a" in
+		--add-service=*) echo "service ${a#--add-service=}" ;;
+		--add-port=*) echo "port ${a#--add-port=}" ;;
+		esac
+	done >>"$f/permanent"
+	echo success ;;
+--reload)
+	[ -n "${SUDO_USER:-}" ] || { echo "Authorization failed." >&2; exit 252; }
+	sort -u "$f/permanent" >"$f/runtime" 2>/dev/null
+	echo success ;;
+esac
+EOF
+cat >"$T/bin/sudo" <<'EOF'
+#!/bin/sh
+echo "sudo $*" >>"$TT/fw.log"
+[ ! -f "$TT/sudo-refuses" ] || { echo "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper" >&2; exit 1; }
+SUDO_USER=$(id -un) exec "$@"
+EOF
+chmod +x "$T/bin/firewall-cmd" "$T/bin/sudo"
+# A machine of its own: its home, with the default account (~/.claude) and an accounts file listing ~/.claude-work,
+# neither with the plugin, ~/.claude-work not logged in; firewalld running with none of the cluster's rules, the
+# daemon's service running.
+SU="$T/setup"
+mkdir -p "$SU/home/.claude" "$SU/home/.claude-work" "$SU/home/.config/team" "$SU/state" "$T/fw"
+echo '{"work": "~/.claude-work"}' >"$SU/home/.config/team/accounts.json"
+touch "$SU/home/.claude-work/logged-out" "$T/fw/running" "$T/service-active"
+: >"$T/fw.log"
+: >"$T/plugin-install.log"
+# on_new <command...>: the command on that machine, the team under test.
+on_new() { HOME="$SU/home" XDG_CONFIG_HOME="$SU/home/.config" XDG_STATE_HOME="$SU/state" "$@" 2>&1; }
+# svc_since <line count>: the service manager's calls after that many lines of its log.
+svc_since() { tail -n +$(($1 + 1)) "$T/service.log"; }
+svc0=$(wc -l <"$T/service.log")
+out=$(on_new "$T/bin/team" setup); code=$?
+ok "team setup, rules missing: sudo adds mDNS and the port, TCP and UDP, permanently, and reloads firewalld" "$(grep '^sudo ' "$T/fw.log") | $(tr '\n' ',' <"$T/fw/runtime")" "sudo firewall-cmd --permanent --add-service=mdns --add-port=47100/tcp --add-port=47100/udp
+sudo firewall-cmd --reload | port 47100/tcp,port 47100/udp,service mdns,"
+ok "then the daemon, running, restarts" "$(svc_since "$svc0" | grep -c '^systemctl --user restart team.service$')" "1"
+ok "the plugin installed on each account without it, with its CLAUDE_CONFIG_DIR, none for the default account" "$(cat "$T/plugin-install.log")" "default plugin install team --marketplace alessandrolattao/team
+$SU/home/.claude-work plugin install team --marketplace alessandrolattao/team"
+ok "one line per step, how to log in to the account that is not, and what is left: exit 1" "$code | $out" "1 | firewall: mDNS and port 47100 (TCP and UDP) opened in firewalld's default zone
+daemon: restarted on the new rules
+account ~/.claude: plugin installed (1.0.0)
+account ~/.claude-work: plugin installed (1.0.0)
+account ~/.claude: logged in
+account ~/.claude-work: not logged in: run CLAUDE_CONFIG_DIR=$SU/home/.claude-work claude, then /login
+left: the login of ~/.claude-work"
+rm "$SU/home/.claude-work/logged-out"
+: >"$T/fw.log"
+: >"$T/plugin-install.log"
+svc0=$(wc -l <"$T/service.log")
+out=$(on_new "$T/bin/team" setup); code=$?
+ok "run again once logged in: rules there, nothing runs; plugin there, nothing installed; exit 0" "$code | $(grep -c '^sudo ' "$T/fw.log") $(svc_since "$svc0" | grep -c restart) $(grep -c . "$T/plugin-install.log") | $out" "0 | 0 0 0 | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
+account ~/.claude: plugin already installed (1.0.0)
+account ~/.claude-work: plugin already installed (1.0.0)
+account ~/.claude: logged in
+account ~/.claude-work: logged in
+ready: this machine is set up for the cluster"
+rm "$T/fw/running"
+: >"$T/fw.log"
+out=$(on_new "$T/bin/team" setup); code=$?
+ok "no firewalld running: nothing changed, the port and mDNS to open said, and it counts as ready" "$code | $(grep -c '^sudo ' "$T/fw.log") | $(printf '%s\n' "$out" | head -1) | $(printf '%s\n' "$out" | tail -1)" "0 | 0 | firewall: no firewalld running, nothing changed: where a firewall runs, open port 47100 (TCP and UDP) and mDNS (UDP 5353) to the LAN | ready: this machine is set up for the cluster"
+# TEAM_PORT, with mDNS already there and the port not: the whole command, the daemon stopped left as it is.
+touch "$T/fw/running"
+echo "service mdns" >"$T/fw/runtime"
+echo "service mdns" >"$T/fw/permanent"
+rm -f "$T/service-active"
+: >"$T/fw.log"
+svc0=$(wc -l <"$T/service.log")
+out=$(on_new env TEAM_PORT=47200 "$T/bin/team" setup); code=$?
+ok "TEAM_PORT: its port, the whole command for one rule missing; the daemon not running is left as it is" "$code | $(grep '^sudo ' "$T/fw.log" | head -1) | $(tr '\n' ',' <"$T/fw/runtime") | $(svc_since "$svc0" | grep -c restart) | $(printf '%s\n' "$out" | head -2)" "0 | sudo firewall-cmd --permanent --add-service=mdns --add-port=47200/tcp --add-port=47200/udp | port 47200/tcp,port 47200/udp,service mdns, | 0 | firewall: mDNS and port 47200 (TCP and UDP) opened in firewalld's default zone
+daemon: not running, left as it is"
+out=$(on_new env TEAM_PORT=port "$T/bin/team" setup); code=$?
+ok "a TEAM_PORT that is not a port: exit 2, nothing done" "$code | $out" "2 | team setup: TEAM_PORT is not a port: port"
+# sudo gets no password: nothing changes, the firewall is left.
+: >"$T/fw/runtime"
+: >"$T/fw/permanent"
+touch "$T/sudo-refuses"
+: >"$T/fw.log"
+out=$(on_new "$T/bin/team" setup); code=$?
+rm "$T/sudo-refuses"
+ok "sudo refused: no reload, the firewall said not opened and left, exit 1" "$code | $(grep -c 'reload' "$T/fw.log") | $(printf '%s\n' "$out" | head -1) | $(printf '%s\n' "$out" | tail -1)" "1 | 0 | firewall: mDNS and port 47100 (TCP and UDP) not opened: sudo firewall-cmd --permanent --add-service=mdns --add-port=47100/tcp --add-port=47100/udp: sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper | left: the firewall"
+# The accounts: one of the file's whose folder is missing, one whose install fails, the default one with no folder.
+on_new "$T/bin/team" setup >/dev/null
+echo '{"work": "~/.claude-work", "gone": "~/.claude-gone", "new": "~/.claude-new"}' >"$SU/home/.config/team/accounts.json"
+mkdir -p "$SU/home/.claude-new"
+mv "$SU/home/.claude" "$SU/home/.claude-away"
+touch "$T/install-fails"
+: >"$T/plugin-install.log"
+out=$(on_new "$T/bin/team" setup); code=$?
+rm "$T/install-fails"
+ok "folders missing (the default account's too) said so, nothing installed there; an install that fails said why; exit 1" "$code | $(cat "$T/plugin-install.log") | $out" "1 | $SU/home/.claude-new plugin install team --marketplace alessandrolattao/team | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
+account ~/.claude: its folder is missing, nothing set up on it
+account ~/.claude-gone: its folder is missing, nothing set up on it
+account ~/.claude-new: plugin not installed: Failed to add marketplace: could not reach github.com
+account ~/.claude-work: plugin already installed (1.0.0)
+account ~/.claude-new: logged in
+account ~/.claude-work: logged in
+left: the folder of ~/.claude; the folder of ~/.claude-gone; the plugin on ~/.claude-new"
+mv "$SU/home/.claude-away" "$SU/home/.claude"
+echo '{"work": ' >"$SU/home/.config/team/accounts.json"
+out=$(on_new "$T/bin/team" setup); code=$?
+ok "an accounts file that is not valid: said so, the default account set up, the file left" "$code | $(printf '%s\n' "$out" | sed -n 2p | sed 's/: unexpected .*//') | $(printf '%s\n' "$out" | tail -1)" "1 | accounts: $SU/home/.config/team/accounts.json is not valid, only the default account is set up: not one object of a GitHub owner to its account folder | left: the accounts file"
+out=$(on_new "$T/bin/team" setup now); code=$?
+ok "team setup takes no argument" "$code | $out" "2 | usage: team setup"
+rm -f "$T/fw/running"
 
 echo "== no write through GitHub's GraphQL API where REST has an endpoint"
 ok "no gh issue comment, issue create, issue edit or label create" "$(cat "$G/unhandled" 2>/dev/null | grep -c -E '^(issue (comment|create|edit)|label create) ')" "0"
