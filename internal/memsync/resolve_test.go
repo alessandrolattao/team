@@ -96,11 +96,19 @@ func TestMergeLines(t *testing.T) {
 }
 
 func TestConflictName(t *testing.T) {
-	if got := ConflictName("feedback_x.md", "box-b"); got != "feedback_x.conflict-box-b.md" {
-		t.Fatal(got)
-	}
-	if got := ConflictName("notes", "box-b"); got != "notes.conflict-box-b.md" {
-		t.Fatal(got)
+	for _, c := range []struct {
+		name string
+		n    int
+		want string
+	}{
+		{"feedback_x.md", 1, "feedback_x.conflict-box-b.md"},
+		{"notes", 1, "notes.conflict-box-b.md"},
+		{"feedback_x.md", 2, "feedback_x.conflict-box-b.2.md"},
+		{"feedback_x.md", 3, "feedback_x.conflict-box-b.3.md"},
+	} {
+		if got := ConflictName(c.name, "box-b", c.n); got != c.want {
+			t.Errorf("ConflictName(%s, %d) = %s, want %s", c.name, c.n, got, c.want)
+		}
 	}
 }
 

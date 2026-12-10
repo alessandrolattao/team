@@ -232,6 +232,53 @@ func TestSyncAConflictWhileApart(t *testing.T) {
 		eb := p.by["PB"].entry(Index)
 		return ea.Agreed["PB"] == ea.Hash && eb.Agreed["PA"] == eb.Hash
 	})
+	// In conflict again, box-a's version losing again, before the first conflict file was merged: the new one
+	// goes beside it, numbered, on both machines; the first is kept.
+	p.eventually("user.md agreed", func() bool {
+		ea, eb := p.by["PA"].entry("user.md"), p.by["PB"].entry("user.md")
+		return ea.Agreed["PB"] == ea.Hash && eb.Agreed["PA"] == eb.Hash && ea.Hash != ""
+	})
+	p.setOnline(false)
+	p.write("PA", "user.md", "again a\n", 40)
+	p.write("PB", "user.md", "again b\n", 50)
+	p.scan("PA")
+	p.scan("PB")
+	p.setOnline(true)
+	p.by["PB"].ExchangeWith(p.ctx, Peer{ID: "PA", Machine: "box-a", Accounts: []string{"~/.claude"}})
+	for _, id := range []string{"PA", "PB"} {
+		p.eventually(id+" resolved again", func() bool {
+			return p.read(id, "user.md") == "again b\n" && p.read(id, "user.conflict-box-a.md") == "from a\n" &&
+				p.read(id, "user.conflict-box-a.2.md") == "again a\n"
+		})
+	}
+	if p.read("PA", "user.conflict-box-a.3.md") != "-" || p.read("PB", "user.conflict-box-a.3.md") != "-" {
+		t.Fatal("a third conflict file for one conflict")
+	}
+}
+
+// The name of a conflict's losing version: the first name free, or the one that holds that version already; a
+// conflict file with other content is never written over.
+func TestConflictNameIsFree(t *testing.T) {
+	mem := t.TempDir()
+	loser := v("lost\n", 1, "box-b")
+	if c, there := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.md" || there {
+		t.Fatalf("none there: %s %v", c, there)
+	}
+	if err := os.WriteFile(filepath.Join(mem, "user.conflict-box-b.md"), []byte("an older one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c, there := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.2.md" || there {
+		t.Fatalf("one not merged yet: %s %v", c, there)
+	}
+	if err := os.WriteFile(filepath.Join(mem, "user.conflict-box-b.2.md"), loser.Data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c, there := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.2.md" || !there {
+		t.Fatalf("the same conflict, resolved before: %s %v", c, there)
+	}
+	if c, _ := conflictName(mem, "user.md", v("other\n", 1, "box-b")); c != "user.conflict-box-b.3.md" {
+		t.Fatalf("a third: %s", c)
+	}
 }
 
 // A change goes once its file has been quiet for Quiet: a change meanwhile waits again.

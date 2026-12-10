@@ -417,8 +417,11 @@ func (s *Syncer) settle(p Peer, f, theirs File) []sending {
 		}
 	case out.File.Hash:
 		if out.Loser != nil {
-			l := *out.Loser
-			conflict = &File{Account: f.Account, Project: f.Project, Name: ConflictName(f.Name, l.Machine), Hash: l.Hash, MTime: l.MTime, Data: l.Data}
+			var err error
+			if conflict, err = s.keepLoser(f.Account, folder, f.Project, f.Name, *out.Loser, p.Machine); err != nil {
+				s.cfg.Log("memory: " + f.Account + "/" + Key(f.Project, f.Name) + " not written: " + err.Error())
+				return nil
+			}
 		}
 	default:
 		return nil // changed here since: the next exchange sends it
@@ -448,16 +451,46 @@ func (s *Syncer) apply(account, folder, project, name string, ours Version, out 
 	if out.Loser == nil {
 		return nil, nil
 	}
-	cname := ConflictName(name, out.Loser.Machine)
+	return s.keepLoser(account, folder, project, name, *out.Loser, with)
+}
+
+// keepLoser keeps the losing version of a conflict on a file, the other machine with, beside the winner under
+// conflictName: written and logged unless it is there already (the same conflict, resolved here before). It
+// returns it as the file to send.
+func (s *Syncer) keepLoser(account, folder, project, name string, loser Version, with string) (*File, error) {
+	mem := memoryOf(folder, project)
+	cname, there := conflictName(mem, name, loser)
 	if !validPart(cname) {
 		return nil, errPart // a machine name that would put it outside the memory folder
 	}
-	if err := put(mem, cname, *out.Loser); err != nil {
-		return nil, err
+	if !there {
+		if err := put(mem, cname, loser); err != nil {
+			return nil, err
+		}
+		s.record(account, project, cname, loser)
+		s.cfg.Log("memory: " + account + "/" + Key(project, name) + " changed here and on " + with + ": the newer stays, the other is " + cname)
 	}
-	s.record(account, project, cname, *out.Loser)
-	s.cfg.Log("memory: " + account + "/" + Key(project, name) + " changed here and on " + with + ": the newer stays, the other is " + cname)
-	return &File{Account: account, Project: project, Name: cname, Hash: out.Loser.Hash, MTime: out.Loser.MTime, Data: out.Loser.Data}, nil
+	return &File{Account: account, Project: project, Name: cname, Hash: loser.Hash, MTime: loser.MTime, Data: loser.Data}, nil
+}
+
+// conflictName is the name the losing version of a conflict on a file goes under, in its memory folder (mem), and
+// whether it is there already: the first of ConflictName's names that is free or holds that version. A conflict
+// file with other content (one not merged yet) is never written over. Machines with the same files give the same
+// name.
+func conflictName(mem, name string, loser Version) (string, bool) {
+	for n := 1; ; n++ {
+		c := ConflictName(name, loser.Machine, n)
+		if !validPart(c) {
+			return c, false
+		}
+		v, ok := readVersion(filepath.Join(mem, c), "")
+		switch {
+		case ok && v.Gone():
+			return c, false
+		case ok && v.Hash == loser.Hash:
+			return c, true
+		}
+	}
 }
 
 // record makes the index say the file is that version. The caller holds s.mu.

@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"strings"
 )
 
@@ -125,8 +126,13 @@ func lines(b []byte) []string {
 	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 }
 
-// ConflictName is the name of the file that lost a conflict, beside the winner: <name>.conflict-<machine>.md, the
-// name without its .md, the machine the losing version was on.
-func ConflictName(name, machine string) string {
-	return strings.TrimSuffix(name, ".md") + ".conflict-" + machine + ".md"
+// ConflictName is the n-th name of a file that lost a conflict, beside the winner: <name>.conflict-<machine>.md
+// for the first, <name>.conflict-<machine>.<n>.md from the second on; the name without its .md, the machine the
+// losing version was on.
+func ConflictName(name, machine string, n int) string {
+	c := strings.TrimSuffix(name, ".md") + ".conflict-" + machine
+	if n > 1 {
+		c += "." + strconv.Itoa(n)
+	}
+	return c + ".md"
 }

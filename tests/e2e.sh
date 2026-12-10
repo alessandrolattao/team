@@ -2582,7 +2582,7 @@ waits 20 eval '[ "$(account_of box-g box-g "~/.claude-test")" = ready ]'
 ok "and across a restart, from the good one kept on disk" "$(account_of box-g box-g '~/.claude-test') $(view box-g "[.members[] | select(.machine == \"box-g\") | .presence.accounts[] | select(.folder == \"~/.claude-test\") | .owners[]] | join(\" \")")" "ready test"
 rm "$M/box-g/home/.config/team/accounts.json"
 waits 10 eval '[ ! -e "$good" ]'
-ok "with no accounts file, no owner is listed and no good one is kept" "$([ -e "$good" ] && echo kept || echo none) $(account_of box-g box-g '~/.claude')" "none ready"
+ok "with no accounts file, no owner is listed and no good one is kept, the log says so" "$([ -e "$good" ] && echo kept || echo none) $(account_of box-g box-g '~/.claude') $(dlog box-g | grep -c '/team/accounts.json is gone: no owner is listed$')" "none ready 1"
 echo '{"test": ' >"$M/box-g/home/.config/team/accounts.json"
 waits 20 eval 'dlog box-g | grep -q "box-g starts nothing until it is valid: "'
 waits 20 eval '[ "$(account_of box-g box-g "~/.claude")" = "not ready" ]'
@@ -2594,7 +2594,7 @@ out=$(cd "$ROOT" && as_machine box-g team start-dev 78 --on box-g 2>&1); code=$?
 ok "a start asked for it waits" "$code | $out" "0 | #78 waits for box-g"
 echo '{"test": "~/.claude-test"}' >"$M/box-g/home/.config/team/accounts.json"
 waits 90 eval 'devs box-g | grep -qw 78'
-ok "once the file is valid, the start is placed there, on the account it lists" "$(dlog box-g | grep -c '/team/accounts.json is used again$') $(grep -c "^$M/box-g/home/.claude-test $P.worktrees/78-cluster\$" "$T/bg-accounts.log") $(jq -r .test "$good" 2>/dev/null)" "2 1 ~/.claude-test"
+ok "once the file is valid, the start is placed there, on the account it lists" "$(dlog box-g | grep -c '/team/accounts.json is used again$') $(grep -c "^$M/box-g/home/.claude-test $P.worktrees/78-cluster\$" "$T/bg-accounts.log") $(jq -r .test "$good" 2>/dev/null)" "1 1 ~/.claude-test"
 for m in box-f box-g; do
 	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
 	[ -z "$p" ] || kill "$p" 2>/dev/null
@@ -2651,6 +2651,19 @@ ok "changed on both while apart: the newer wins on both, the other beside it as 
 ok "MEMORY.md is never in conflict: the newer's lines, then the other's it lacks" "$(for m in box-h box-i; do cat "$(mem "$m")/MEMORY.md" 2>/dev/null | paste -sd, -; done | sort -u) $(ls "$(mem box-h)" "$(mem box-i)" | grep -c 'MEMORY.conflict')" "- [I](i.md),- [User](user.md),- [H](h.md) 0"
 ok "the daemon that kept the newer says which file is the other" "$(cat "$M"/box-[hi]/state/team/cluster/daemon.log | grep -c 'memory: ~/.claude/-src-repo/user.md changed here and on box-h: the newer stays, the other is user.conflict-box-h.md$' | sed 's/^[1-9][0-9]*$/yes/')" "yes"
 
+# In conflict again, box-h's version losing again, before its first conflict file was merged: the new one goes
+# beside it, numbered, and the first is kept.
+p=$(cat "$M/box-i/state/team/cluster/daemon.pid")
+kill "$p"
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+put box-h user.md 50 "again h"
+put box-i user.md 30 "again i"
+sleep 2
+start_daemon box-i "$(addr box-h)"
+again() { [ "$(cat "$(mem "$1")/user.md" 2>/dev/null)" = "again i" ] && [ "$(cat "$(mem "$1")/user.conflict-box-h.2.md" 2>/dev/null)" = "again h" ]; }
+waits 60 eval 'again box-h && again box-i'
+ok "in conflict again before the first was merged: a numbered conflict file beside the first, which is kept" "$(for m in box-h box-i; do cat "$(mem "$m")/user.md" "$(mem "$m")/user.conflict-box-h.md" "$(mem "$m")/user.conflict-box-h.2.md" 2>/dev/null | paste -sd, -; done | sort -u)" "again i,from h,again h"
+
 # A removal on box-h reaches box-i, and does not come back when box-i's daemon starts again.
 rm "$(mem box-h)/old.md"
 waits 20 eval '[ ! -e "$(mem box-i)/old.md" ]'
@@ -2663,7 +2676,7 @@ waits 60 eval 'hears box-h 2 && hears box-i 2'
 sleep 3
 ok "and does not come back" "$(ls "$(mem box-h)/old.md" "$(mem box-i)/old.md" 2>/dev/null | wc -l | tr -d ' ')" "0"
 out=$(as_machine box-h team memory status); code=$?
-ok "team memory status: each account, its memory folders, its last sync with each machine, its conflict files" "$code | $(printf '%s\n' "$out" | sed -n '1p;/^  memory/p;/^  conflict/p' | tr -s ' ' | paste -sd'|' -) | $(printf '%s\n' "$out" | grep -c '^  synced *box-i *[0-9]')" "0 | ~/.claude| memory -src-repo 3 files| conflict -src-repo/user.conflict-box-h.md | 1"
+ok "team memory status: each account, its memory folders, its last sync with each machine, its conflict files" "$code | $(printf '%s\n' "$out" | sed -n '1p;/^  memory/p;/^  conflict/p' | tr -s ' ' | paste -sd'|' -) | $(printf '%s\n' "$out" | grep -c '^  synced *box-i *[0-9]')" "0 | ~/.claude| memory -src-repo 4 files| conflict -src-repo/user.conflict-box-h.2.md| conflict -src-repo/user.conflict-box-h.md | 1"
 for m in box-h box-i; do
 	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
 	[ -z "$p" ] || kill "$p" 2>/dev/null

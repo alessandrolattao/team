@@ -63,6 +63,32 @@ func (g *goodAccounts) take(m accounts.Map, there bool, readErr error) error {
 	return cluster.WriteJSON(g.path, m)
 }
 
+// accountsRead is what the daemon makes of a read of the accounts file (file its path, there whether it is there,
+// err why it is not valid), with a good one known or not, was why the read before was not used: why this one is
+// not used ("" when it is), why the machine starts nothing ("" when it may), and the line to log, "" when nothing
+// changed.
+func accountsRead(file, machine string, there bool, err error, known bool, was string) (why, blocked, line string) {
+	switch {
+	case err == nil && was == "":
+	case err == nil && !there:
+		line = file + " is gone: no owner is listed"
+	case err == nil:
+		line = file + " is used again"
+	case known:
+		why = err.Error()
+		if why != was {
+			line = file + " is not used, the last good one stays: " + why
+		}
+	default:
+		why = err.Error()
+		blocked = file + " is not valid, and no good one is known here: " + why
+		if why != was {
+			line = machine + " starts nothing until it is valid: " + blocked
+		}
+	}
+	return why, blocked, line
+}
+
 // notReadYet is why a daemon that knows no good accounts file starts nothing before its first read of the file.
 const notReadYet = "the accounts file is not read yet"
 
@@ -78,24 +104,10 @@ func (d *daemonState) refreshAccounts() {
 	if werr := d.good.take(m, there, err); werr != nil {
 		d.say(d.good.path + " is not kept: " + werr.Error())
 	}
-	blocked := ""
-	switch {
-	case err == nil:
-		if d.acctErr != "" {
-			d.acctErr = ""
-			d.say(accounts.File() + " is used again")
-		}
-	case d.good.known:
-		if why := err.Error(); why != d.acctErr {
-			d.acctErr = why
-			d.say(accounts.File() + " is not used, the last good one stays: " + why)
-		}
-	default:
-		blocked = accounts.File() + " is not valid, and no good one is known here: " + err.Error()
-		if why := err.Error(); why != d.acctErr {
-			d.acctErr = why
-			d.say(d.name + " starts nothing until it is valid: " + blocked)
-		}
+	var blocked, line string
+	d.acctErr, blocked, line = accountsRead(accounts.File(), d.name, there, err, d.good.known, d.acctErr)
+	if line != "" {
+		d.say(line)
 	}
 	if err != nil {
 		m = d.good.m

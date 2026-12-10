@@ -104,3 +104,34 @@ func TestReadNowStartsNothingWhileBlocked(t *testing.T) {
 		t.Fatalf("%+v", ans)
 	}
 }
+
+// What the daemon makes of each read of the accounts file, and what its log says, once per change.
+func TestAccountsRead(t *testing.T) {
+	bad := errors.New("unexpected end of JSON input")
+	for _, c := range []struct {
+		name               string
+		there              bool
+		err                error
+		known              bool
+		was                string
+		why, blocked, line string
+	}{
+		{name: "valid, as before", there: true},
+		{name: "no file, as before"},
+		{name: "valid again", there: true, was: "x", line: "f is used again"},
+		{name: "gone after one not valid", was: "x", line: "f is gone: no owner is listed"},
+		{name: "not valid, a good one known", there: true, err: bad, known: true,
+			why: bad.Error(), line: "f is not used, the last good one stays: " + bad.Error()},
+		{name: "not valid again, a good one known", there: true, err: bad, known: true, was: bad.Error(), why: bad.Error()},
+		{name: "not valid, none known", there: true, err: bad, why: bad.Error(),
+			blocked: "f is not valid, and no good one is known here: " + bad.Error(),
+			line:    "box-a starts nothing until it is valid: f is not valid, and no good one is known here: " + bad.Error()},
+		{name: "not valid again, none known", there: true, err: bad, was: bad.Error(), why: bad.Error(),
+			blocked: "f is not valid, and no good one is known here: " + bad.Error()},
+	} {
+		why, blocked, line := accountsRead("f", "box-a", c.there, c.err, c.known, c.was)
+		if why != c.why || blocked != c.blocked || line != c.line {
+			t.Errorf("%s: %q %q %q, want %q %q %q", c.name, why, blocked, line, c.why, c.blocked, c.line)
+		}
+	}
+}
