@@ -169,7 +169,7 @@ func envSeconds(name string, def float64) time.Duration {
 // release ends every take before it). The winner sets the issue In progress; a loser deletes its own take.
 // Every machine reads the same comments, so they all agree on the winner.
 //
-//	team claim take <issue>               exit 0 when this machine has it, 1 when another one does (said)
+//	team claim take <issue>               exit 0 when this machine has it, 1 when another one does or its take is not confirmed (said)
 //	team claim release <issue> "<why>"    ends the takes: the issue is Todo and free again (a takeover)
 //	team claim who <issue>                the machine that has it, or nothing
 //	team claim host                       this machine's name in the takes
@@ -228,6 +228,10 @@ func claim(io run.IO, args []string) error {
 			return nil
 		}
 		_ = gh.Rest(io.Cwd, "-X", "DELETE", "repos/"+r.Full+"/issues/comments/"+mine) // a take left behind loses to the older one all the same
+		if winner == "" {
+			io.Println("issue " + issue + ": take not confirmed, released") // its own take not read back: no machine has it
+			return run.Exit(1)
+		}
 		io.Println("issue " + issue + ": taken by " + winner)
 		return run.Exit(1)
 	case "release":

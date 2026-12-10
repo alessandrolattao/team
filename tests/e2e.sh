@@ -147,6 +147,8 @@ case "$*" in
 	all=$(for f in "$G/comments/$n".*; do [ -f "$f" ] || continue; jq -n --rawfile b "$f" --argjson id "${f##*.}" '{id: $id, user: {login: "tester"}, body: $b}'; done | jq -s '.')
 	# A race: another machine's older take shows up once this one has taken the issue.
 	if [ -f "$G/race-$n" ] && [ "$all" != "[]" ]; then all=$(printf '%s' "$all" | jq --arg n "$n" '[{id: 0.5, user: {login: "tester"}, body: "**dispatcher · other-9999** takes #\($n)"}] + .'); fi
+	# With unseen-<n>, the listing shows none of the issue's comments: a machine cannot read its own take back.
+	[ ! -f "$G/unseen-$n" ] || all='[]'
 	printf '%s\n' "$all" ;;
 "api -X DELETE repos/test/repo/issues/comments/"*) rm -f "$G/comments/"*".${4##*/}" ;;
 # A branch deleted through the REST API: gone from origin. GitHub decodes the percent-encoding of its name: here,
@@ -2579,6 +2581,11 @@ ok "a race lost to an older take: given up" "$code $(printf '%s' "$out" | grep -
 ok "and its own take deleted" "$(ls "$G/comments" | grep -c '^49\.')" "0"
 ok "through the REST API" "$(grep -c '^api -X DELETE repos/test/repo/issues/comments/[0-9]*$' "$G/rest.log")" "1"
 rm -f "$G/race-49"
+touch "$G/unseen-52"
+out=$(team claim take 52); code=$?
+ok "its own take not read back: the take not confirmed, released" "$code $out" "1 issue 52: take not confirmed, released"
+ok "its take posted, then deleted" "$(grep -c '^api repos/test/repo/issues/52/comments --jq .html_url -F body=@' "$G/rest.log") $(ls "$G/comments" | grep -c '^52\.')" "1 0"
+rm -f "$G/unseen-52"
 CLAUDE_CODE_SESSION_ID=$TL1 team claim release 46 "takeover: the machine is off" >/dev/null
 ok "a takeover: released by the tech lead, Todo again" "$(head -1 "$(grep -l 'releases #46' "$G/comments/"*)") $(cat "$G/status-last")" "**tech lead** releases #46 S_TODO"
 ok "the release posted through the REST API" "$(tail -1 "$G/rest.log" | sed 's/body=@.*/body=@/')" "api repos/test/repo/issues/46/comments -F body=@"
