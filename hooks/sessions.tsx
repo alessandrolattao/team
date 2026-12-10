@@ -19,7 +19,8 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //     waits for it to reach the newest version installed.
 //   - between turns, when a newer version of the plugin is installed on the session's account than the one
 //     it runs, it reloads the plugin in place (/reload-plugins), once per version, and does nothing more
-//     between those turns; the new version's module then has the session read its role's rules again, and
+//     between those turns; the new version's module then installs its `team` (install.sh --if-needed, which the
+//     SessionStart hook runs at a start but a reload does not), has the session read its role's rules again, and
 //     wakes it. A reload that fails restarts the session instead (team update restart). A session that
 //     holds the main checkout reloads once it has given it back; a done session neither reloads nor restarts.
 //   - between turns it wakes the session, with a prompt of its own, for what was written to it: a GitHub
@@ -75,6 +76,8 @@ const DISPATCHER_ALIVE_S = 660
 const DISPATCHER_RETRY_S = 300
 const UPDATE_CHECK_MS = 30 * 60 * 1000
 const UPDATE_START_MS = 30000
+// The install of the plugin's `team` after a reload (reloadedPrompt) gets as long as the SessionStart hook's (hooks.json).
+const INSTALL_MS = 120000
 const STUCK_AFTER_S = 20 * 60
 // A wake waits until the model has been stopped for this long.
 const WAKE_QUIET_S = 5
@@ -1346,8 +1349,28 @@ function reloadedText(root: string, version: string, role: string): string {
   return `The team plugin was updated to ${version} and this session reloaded it in place. Your role's rules may have changed: read ${told} again now, whole, and follow it from here on (its {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. ${waiting}`
 }
 
+// The plugin's `team` for this version, installed as its SessionStart hook installs it (install.sh --if-needed),
+// which a reload in place does not run. Empty when it is there, else the first line of the install's error.
+async function installTeam($: EngineInterface): Promise<string> {
+  try {
+    const ran = await $.process.run(['sh', `${$.plugin.root}/install.sh`, '--if-needed'], { timeoutMs: INSTALL_MS })
+    if (ran.exitCode === 0) {
+      return ''
+    }
+    return firstLine(ran.stderr) || firstLine(ran.stdout) || `exit status ${ran.exitCode}`
+  } catch (err) {
+    return firstLine(String(err))
+  }
+}
+
+function firstLine(text: string): string {
+  return (text.trim().split('\n')[0] ?? '').trim()
+}
+
 // At session start, after a reload to this version (`reloading` names it, reloadIfBehind): the prompt that has
-// the session read its role's rules again, once. A session done meanwhile is told nothing: its work is over.
+// the session read its role's rules again, once, submitted once the plugin's `team` is installed (installTeam),
+// since every step of those rules is a `team` command; an install that failed opens the prompt with its error and
+// how to install it. A session done meanwhile is told nothing: its work is over.
 async function reloadedPrompt($: EngineInterface, folder: string, role: string): Promise<void> {
   try {
     const version = await versionOf($)
@@ -1358,7 +1381,9 @@ async function reloadedPrompt($: EngineInterface, folder: string, role: string):
     if ((await readStatus($, folder)).state === 'done') {
       return
     }
-    void $.prompt.submit({ text: reloadedText($.plugin.root, version, role) }).catch(err => $.ui.log(`team: ${String(err)}`))
+    const failed = await installTeam($)
+    const opening = failed === '' ? '' : `team could not be installed: ${failed}. Run sh ${$.plugin.root}/install.sh before you follow the rules.\n`
+    void $.prompt.submit({ text: opening + reloadedText($.plugin.root, version, role) }).catch(err => $.ui.log(`team: ${String(err)}`))
   } catch (err) {
     $.ui.log(`team: reloaded: ${String(err)}`)
   }

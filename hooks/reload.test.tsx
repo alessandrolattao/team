@@ -1,4 +1,4 @@
-import type { On } from 'claude-code'
+import type { On, ProcessRunResult } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 const NOW = 1_800_000_000_000
@@ -51,14 +51,23 @@ function files(
   return { files: all, listed }
 }
 
+const OK: ProcessRunResult = { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
+
 // The engine beneath the plugin. Each slash command the module runs is recorded as `/<command> <args>`;
 // /reload-plugins answers as `reload` says (its output, or a rejection when it throws), the others as /color
-// and /rename do. Each process is recorded, its command line joined by spaces, and succeeds. The prompts the
-// module submits are recorded.
-function engine(on: On, reload: () => string = () => RELOADED): { commands: string[]; runs: string[]; prompts: string[] } {
+// and /rename do. Each process is recorded, its command line joined by spaces, with its timeout, and succeeds,
+// but the plugin's install.sh, which ends as `install` says. The prompts the module submits are recorded, and
+// `order` has the processes and the prompts in the order they came, a prompt as `prompt`.
+function engine(
+  on: On,
+  reload: () => string = () => RELOADED,
+  install: () => Promise<ProcessRunResult> = () => Promise.resolve(OK),
+): { commands: string[]; runs: string[]; timeouts: Map<string, number | undefined>; prompts: string[]; order: string[] } {
   const commands: string[] = []
   const runs: string[] = []
+  const timeouts = new Map<string, number | undefined>()
   const prompts: string[] = []
+  const order: string[] = []
   on('session.start', () => ({ cwd: '/repo' }))
   on('ui.log', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
@@ -71,21 +80,26 @@ function engine(on: On, reload: () => string = () => RELOADED): { commands: stri
     commands.push(`/${e.command} ${e.args}`)
     return { text: e.command === 'reload-plugins' ? reload() : '' }
   })
-  on('process.run', (_$, e) => {
-    runs.push(e.argv.join(' '))
-    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  on('process.run', async (_$, e) => {
+    const run = e.argv.join(' ')
+    runs.push(run)
+    timeouts.set(run, e.init?.timeoutMs)
+    order.push(run)
+    return { value: e.argv[0] === 'sh' && e.argv[1]?.endsWith('/install.sh') === true ? await install() : OK }
   })
   on('prompt.submit', (_$, e) => {
     prompts.push(e.text)
+    order.push('prompt')
     return { text: e.text }
   })
-  return { commands, runs, prompts }
+  return { commands, runs, timeouts, prompts, order }
 }
 
 const manifest = (version: string) => JSON.stringify({ name: 'team', version })
 const reviewer = { role: 'review', status: JSON.stringify({ role: 'review', state: 'working', detail: 'reads #42' }) }
 const reloads = (commands: string[]) => commands.filter(c => c.startsWith('/reload-plugins'))
 const restarts = (runs: string[]) => runs.filter(r => r.startsWith('team update restart'))
+const installs = (runs: string[]) => runs.filter(r => /^sh \S+\/install\.sh --if-needed$/.test(r))
 
 test('a session behind the newest version installed on its account reloads the plugin once, between turns', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
@@ -255,12 +269,83 @@ test('a session started on a version `reloading` does not name is told nothing',
   mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   const { files: all } = files(on, { 'plugin.json': manifest('1.2.3'), reloading: '1.2.10\n', ...reviewer })
-  const { prompts } = engine(on)
+  const { runs, prompts } = engine(on)
 
   await $.session.start(START)
   expect(prompts).toEqual([])
   expect(all.get('reloading')).toBe('1.2.10\n')
+  // Its SessionStart hook installed the `team` of its version.
+  expect(installs(runs)).toEqual([])
 })
+
+test('loaded by a reload, the session installs its version\'s team first and is told to read its rules only once the install has ended', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  files(on, { 'plugin.json': manifest('1.2.10'), reloading: '1.2.10\n', role: 'dev', status: JSON.stringify({ role: 'dev', state: 'working', detail: 'builds' }) })
+  // The install, held until the test ends it.
+  let isInstalling: () => void = () => undefined
+  const installing = new Promise<void>(resolve => {
+    isInstalling = resolve
+  })
+  let end: (result: ProcessRunResult) => void = () => undefined
+  const ended = new Promise<ProcessRunResult>(resolve => {
+    end = resolve
+  })
+  const { runs, timeouts, prompts, order } = engine(on, undefined, () => {
+    isInstalling()
+    return ended
+  })
+
+  // A reload in place runs no SessionStart hook: the module runs install.sh as that hook does, with its 120 s.
+  const started = $.session.start(START)
+  await installing
+  const [run = ''] = installs(runs)
+  expect(installs(runs).length).toBe(1)
+  expect(timeouts.get(run)).toBe(120000)
+  expect(prompts).toEqual([])
+  end(OK)
+  await started
+  expect(installs(runs).length).toBe(1)
+  expect(prompts.length).toBe(1)
+  expect(prompts[0]).toMatch(/^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\./)
+  expect(order.filter(x => x === 'prompt' || x === run)).toEqual([run, 'prompt'])
+})
+
+// What a test reads as a regular expression: the text itself.
+const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+for (const [how, install, error] of [
+  [
+    'exits with an error',
+    () =>
+      Promise.resolve({
+        ...OK,
+        exitCode: 1,
+        stderr: 'team install: cannot download https://github.com/o/r/releases/download/v1.2.10/team_linux_amd64\ncurl: (22) 404\n',
+      }),
+    literally('team install: cannot download https://github.com/o/r/releases/download/v1.2.10/team_linux_amd64'),
+  ],
+  // A hook beneath that throws is skipped, and the call rejects with the engine's own error, whatever its words, as
+  // when sh cannot start or is still running after its 120 s.
+  ['rejects', () => Promise.reject(new Error('sh: still running after 120000 ms')), '\\S[^\\n]*'],
+] as const) {
+  test(`loaded by a reload, with an install of team that ${how}, the session's prompt opens with the install's error and how to install it`, async ($, on) => {
+    mock.clock(on, { now: NOW })
+    mock.env(on, { HOME: '/home/u' })
+    files(on, { 'plugin.json': manifest('1.2.10'), reloading: '1.2.10\n', role: 'dev', status: JSON.stringify({ role: 'dev', state: 'working', detail: 'builds' }) })
+    const { runs, prompts } = engine(on, undefined, install)
+
+    await $.session.start(START)
+    expect(installs(runs).length).toBe(1)
+    expect(prompts.length).toBe(1)
+    const [run = ''] = installs(runs)
+    const root = run.slice('sh '.length, -'/install.sh --if-needed'.length)
+    const [opening, ...rest] = (prompts[0] ?? '').split('\n')
+    expect(opening).toMatch(new RegExp(`^team could not be installed: ${error}\\. Run sh ${literally(root)}/install\\.sh before you follow the rules\\.$`))
+    // The rest of the prompt, as without the error.
+    expect(rest.join('\n')).toMatch(/^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\. Your role's rules may have changed: read \S+\/briefs\/dev\.md again now/)
+  })
+}
 
 for (const [how, reload] of [
   ['answers no Reloaded: line', () => 'Plugin reload failed: team: hooks module did not load'],
@@ -336,11 +421,12 @@ test('a session done by the time a reload loaded it is not told to go on', async
     { 'plugin.json': manifest('1.2.10'), reloading: '1.2.10\n', role: 'dev', status: JSON.stringify({ role: 'dev', state: 'done', detail: 'pushed 1a2b3c4 to main, its run green' }) },
     { [CACHE]: ['1.2.3', '1.2.10'] },
   )
-  const { prompts } = engine(on)
+  const { runs, prompts } = engine(on)
 
   await $.session.start(START)
   await clock.advance(10000)
   expect(prompts).toEqual([])
+  expect(installs(runs)).toEqual([])
   expect(all.get('reloading')).toBe('')
 })
 
