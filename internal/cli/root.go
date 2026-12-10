@@ -49,6 +49,7 @@ func Root() *cobra.Command {
 			io.Println(Version)
 			return nil
 		}),
+		command("accounts", "The accounts file, and whether each account is ready on this machine", accountsCmd),
 		command("automode", "The auto mode rules that let the developers push and merge", automode),
 		command("block", "Adds or removes a blocked-by relationship between two issues", block),
 		command("checkout-scheduler", "The main checkout's lock and queue", checkoutScheduler),
@@ -62,6 +63,7 @@ func Root() *cobra.Command {
 		command("issue-status", "Sets an issue's own status, and its cards' on the project boards", issueStatus),
 		command("main-ci", "Follows the CI and deploy runs of a push or a merge", mainCI),
 		command("mentions", "The comments written to this tech lead not answered yet", mentions),
+		command("memory", "The accounts' memory sync on this machine: status", memoryCmd),
 		command("merge", "Merges the pull request of an issue with the label pr", merge),
 		command("mode", "How the issues of this repository reach its default branch", mode),
 		command("note", "A comment for the record, signed", note),

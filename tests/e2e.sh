@@ -356,11 +356,17 @@ agents)
 	under=$(prev=""; for a in "$@"; do [ "$prev" != --cwd ] || printf '%s' "$a"; prev=$a; done)
 	{ cat "$TT/agents.json" 2>/dev/null || echo '[]'; } | jq --arg u "$under" --arg root "$TT/repo" \
 		'[.[] | ((.cwd // $root) | sub("/\\.claude/worktrees/.*$"; "")) as $c | select($u == "" or $c == $u or ($c | startswith($u + "/")))]' ;;
+# claude auth status: logged in, unless the account's folder has a file logged-out.
+auth)
+	if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logged-out" ]; then echo '{"loggedIn": false}'; exit 1; fi
+	echo '{"loggedIn": true}' ;;
 # With bg-stdin, what a background session gets on its stdin goes there: what it would read as more of its prompt.
 # With bg-unique, each background session gets a job and a session id of its own, added to the agent list, as
-# when several machines start developers at once; one at a time.
+# when several machines start developers at once; one at a time. bg-accounts.log gets the account of each one
+# (its CLAUDE_CONFIG_DIR, "default" for none) and the folder it starts in.
 --bg)
 	echo "$*" >>"$TT/claude.log"
+	echo "${CLAUDE_CONFIG_DIR:-default} $PWD" >>"$TT/bg-accounts.log"
 	[ ! -f "$TT/bg-stdin" ] || cat >>"$TT/bg-stdin"
 	if [ -f "$TT/bg-unique" ]; then
 		until mkdir "$TT/bg.lock" 2>/dev/null; do sleep 0.05; done
@@ -2179,13 +2185,18 @@ ok "with no daemon running, team cluster says so and how to start it" "$code | $
 echo "== team daemon: three machines on one host, the scheduler places the issues on them"
 # Three daemons, each with its own state and data folders and machine name, its cycle a second long, any free
 # port, the loopback allowed (TEAM_LOOPBACK) and mDNS off: each finds the others at the addresses it is given
-# (TEAM_PEERS), all against the same fake GitHub. An SSH clone of test/repo comes from the local origin.
+# (TEAM_PEERS), all against the same fake GitHub. An SSH clone of test/repo comes from the local origin. The
+# default account's folder is in the one home of this host, logged in.
 M="$T/m"
-# as_machine <machine> <command...>: the command as on that machine.
+mkdir -p "$T/home/.claude"
+# as_machine <machine> <command...>: the command as on that machine, in its home when it has one ($M/<machine>/home,
+# its accounts file and its accounts' folders there), else in the one home of this host.
 as_machine() {
 	m=$1
 	shift
-	XDG_STATE_HOME="$M/$m/state" XDG_DATA_HOME="$M/$m/data" TEAM_MACHINE="$m" "$@"
+	h=$HOME
+	[ ! -d "$M/$m/home" ] || h="$M/$m/home"
+	HOME="$h" XDG_CONFIG_HOME="$h/.config" XDG_STATE_HOME="$M/$m/state" XDG_DATA_HOME="$M/$m/data" TEAM_MACHINE="$m" "$@"
 }
 # start_daemon <machine> [<peers>] [<cycle>]: that machine's daemon, detached, its minute <cycle> seconds long (1
 # by default), what it prints kept in daemon.out beside it.
@@ -2262,7 +2273,8 @@ out=$(as_machine box-b team cluster list); code=$?
 ok "team cluster list: every machine, on, this one marked" "$code | $(printf '%s\n' "$out" | awk '{print $1, $2}' | tr '\n' '|') $(printf '%s\n' "$out" | grep '^box-b ' | grep -c ' here')" "0 | box-a on|box-b on|box-c on| 1"
 
 # Three ready issues, in the queue at once: one on each machine, the least loaded first; each machine takes its own
-# and starts its developer, the two without the repository after cloning it. GitHub's take is the lock: a start
+# and starts its developer, the two without the repository in the checkout at the path box-a announces, which is
+# box-a's own on this host. GitHub's take is the lock: a start
 # that fails there is placed again, on another machine, and each issue ends with one take standing and one
 # developer, on the machine it was placed on last.
 printf '%s\n' \
@@ -2310,7 +2322,8 @@ waits 30 eval '[ "$(presenced)" = "71 in progress true,72 in progress true,73 in
 ok "each developer in its machine's presence, with its stage and since when, for the boards" "$(presenced)" "71 in progress true,72 in progress true,73 in progress true"
 # Taken, each issue is In progress on GitHub: out of the queue.
 jq -c 'if .number == 71 or .number == 72 or .number == 73 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
-ok "a machine without the repository clones it over SSH, into the team's data folder" "$(for m in box-b box-c; do git -C "$M/$m/data/team/repos/test/repo" remote get-url origin; done | sort -u)" "git@github.com:test/repo.git"
+ok "every machine keeps the path of the repository its tech lead's machine announces" "$(for m in box-a box-b box-c; do view "$m" '.repos["test/repo"] | "\(.root) \(.tech_lead)"'; done | sort -u)" "$M/box-a/repo true"
+ok "a machine without the repository starts its developers in the checkout at that path: nothing cloned" "$(jq -r '[.[] | select(.id | test("^bb")) | .cwd | sub("\\.worktrees/.*$"; "")] | unique | join(" ")' "$T/agents.json") $(cat "$M"/box-?/state/team/cluster/daemon.log | grep -c ' cloning ')" "$M/box-a/repo 0"
 sleep 3
 ok "an issue is placed once, again only after its start failed, on another machine" "$(placed_again)" "71:yes 72:yes 73:yes "
 
@@ -2330,14 +2343,15 @@ waits 15 eval 'view "$sched" "[.members[] | select(.machine == \"box-c\") | .iss
 out=$(cd "$ROOT" && as_machine box-b team start-dev 74 2>&1); code=$?
 ok "a start of an issue with a developer is refused, wherever it runs" "$code | $out" "1 | #74 already has a developer, on box-c"
 
-# A tech lead of test/repo on a machine that is not the scheduler's, in its clone: whichever machine has the lowest
-# peer ID (random keys) and dies next, a tech lead of it stays on, for the scheduler to read its queue.
+# A tech lead of test/repo on a machine that is not the scheduler's, in its checkout at the same path: whichever
+# machine has the lowest peer ID (random keys) and dies next, a tech lead of it stays on, for the scheduler to read
+# its queue.
 tl2=box-b
 [ "$sched" != box-b ] || tl2=box-c
 TLB=11111111-0000-0000-0000-00000000000b
-(cd "$M/$tl2/data/team/repos/test/repo" && as_machine "$tl2" team role "$TLB" tech-lead >/dev/null)
+(cd "$M/box-a/repo" && as_machine "$tl2" team role "$TLB" tech-lead >/dev/null)
 waits 30 eval '[ "$(view "$sched" "[.members[] | select(.machine == \"$tl2\") | .presence.repos[] | select(.repo == \"test/repo\") | .tech_lead] | any")" = true ]'
-ok "a tech lead registered in a machine's clone: its presence says so" "$(view "$sched" "[.members[] | select(.machine == \"$tl2\") | .presence.repos[] | select(.repo == \"test/repo\") | .tech_lead] | any")" "true"
+ok "a tech lead registered in a machine's checkout: its presence says so" "$(view "$sched" "[.members[] | select(.machine == \"$tl2\") | .presence.repos[] | select(.repo == \"test/repo\") | .tech_lead] | any")" "true"
 
 # The scheduler's machine dies: the others see it gone, keep its issues on it, and the next lowest peer ID
 # schedules.
@@ -2481,6 +2495,148 @@ done
 dump_logs "$failed_before" box-d box-e
 printf '%s\n' "$saved_queue" >"$G/queue"
 rm -f "$G/live-comments"
+
+echo "== team daemon: a repository at the same path on every machine, its sessions on the account listed for its owner"
+# box-f has a checkout of test/repo with its tech lead, box-g nothing of it; each has a home of its own, with its
+# default account and an accounts file listing the owner test for ~/.claude-test, whose folder only box-g has, not
+# logged in at first. An issue of test/repo waits while that account is ready nowhere; then it is placed on box-g,
+# in the checkout at the path box-f announces, which is box-f's own on this host. With box-f's daemon stopped and
+# its checkout moved away, a start on box-g clones test/repo at that path.
+failed_before=$fail
+saved_queue=$(cat "$G/queue")
+saved_agents=$(cat "$T/agents.json")
+: >"$G/queue"
+: >"$T/bg-accounts.log"
+touch "$T/bg-unique"
+for n in 76 77; do
+	git -C "$ROOT" push -q origin "main:refs/heads/$n-cluster"
+	printf '%s-cluster\thttps://x\n' "$n" >"$G/develop-$n"
+done
+for m in box-f box-g; do
+	mkdir -p "$M/$m/home/.config/team" "$M/$m/home/.claude"
+	echo '{"test": "~/.claude-test"}' >"$M/$m/home/.config/team/accounts.json"
+done
+mkdir -p "$M/box-g/home/.claude-test"
+touch "$M/box-g/home/.claude-test/logged-out"
+P="$M/box-f/repo"
+git clone -q "$T/test/repo.git" "$P"
+TLF=11111111-0000-0000-0000-00000000000f
+(cd "$P" && as_machine box-f team role "$TLF" tech-lead >/dev/null)
+out=$(as_machine box-g team accounts); code=$?
+ok "team accounts: each owner listed, its account's folder, and why it is not ready here" "$code | $out | $(as_machine box-f team accounts)" "0 | test  ~/.claude-test  not ready: not logged in | test  ~/.claude-test  not ready: its folder does not exist"
+printf '%s\n' '{"number":76,"title":"Account one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/queue"
+born=$(date +%s)
+start_daemon box-f
+waits 20 eval 'dlog box-f | grep -q " listening on "'
+start_daemon box-g "$(addr box-f)"
+waits 60 eval 'hears box-f 2 && hears box-g 2'
+ok "the two machines hear each other" "$(hears box-f 2 && hears box-g 2 && echo yes)" "yes"
+# account_of <machine> <of> <folder>: how that machine sees the other one's account: ready, not ready, missing.
+account_of() { view "$1" "[.members[] | select(.machine == \"$2\") | .presence.accounts[]? | select(.folder == \"$3\") | if .missing then \"missing\" elif .ready then \"ready\" else \"not ready\" end] | join(\" \")"; }
+waits 30 eval '[ "$(view box-g ".repos[\"test/repo\"].root")" = "$P" ] && [ "$(account_of box-f box-g "~/.claude-test")" = "not ready" ]'
+ok "each presence carries the accounts: the listed one, ready or not, and missing where its folder is" "$(account_of box-f box-g '~/.claude-test') | $(account_of box-g box-f '~/.claude-test') | $(view box-g "[.members[] | select(.machine == \"box-f\") | .presence.accounts[] | select(.folder == \"~/.claude-test\") | .owners[]] | join(\" \")")" "not ready | missing | test"
+ok "box-g keeps the path box-f announces, its tech lead's" "$(view box-g '.repos["test/repo"] | "\(.root) \(.tech_lead)"')" "$P true"
+sched=$(view box-f .scheduler)
+# The scheduler runs its first round once it has heard the others for a presence expiry (30 seconds); then a few.
+wait_s=$((born + 36 - $(date +%s)))
+[ "$wait_s" -le 0 ] || sleep "$wait_s"
+ok "an issue of a listed owner waits while its account is ready on no machine" "$(dlog "$sched" | grep -c 'placed test/repo#76') $(for m in box-f box-g; do devs "$m"; done | wc -w | tr -d ' ')" "0 0"
+rm "$M/box-g/home/.claude-test/logged-out"
+waits 60 eval 'devs box-g | grep -qw 76'
+ok "once it is ready on a machine, the issue is placed there and its developer started" "$(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#76 on \([a-z-]*\)$/\1/p' | sort -u | tr '\n' ' ')$(devs box-g)" "box-g 76 "
+ok "on that account, in the checkout at the path the cluster knows: nothing cloned" "$(grep -c "^$M/box-g/home/.claude-test $P.worktrees/76-cluster\$" "$T/bg-accounts.log") $(dlog box-g | grep -c ' cloning ')" "1 0"
+out=$(as_machine box-g team accounts)
+ok "team accounts: ready now" "$out" "test  ~/.claude-test  ready"
+jq -c '.status = {"name": "In progress", "category": {"key": "started"}}' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
+
+# box-f's daemon stops and its checkout goes away: box-g still keeps the path, and clones test/repo there for a
+# start asked for it.
+p=$(cat "$M/box-f/state/team/cluster/daemon.pid")
+kill "$p"
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+mv "$P" "$P.away"
+waits 45 eval '[ "$(status_of box-g box-f)" = gone ]'
+out=$(cd "$ROOT" && as_machine box-g team start-dev 77 --on box-g 2>&1); code=$?
+waits 60 eval 'devs box-g | grep -qw 77'
+ok "a machine without the repository clones it over SSH at the path the cluster knows, and starts its developer there" "$(git -C "$P" remote get-url origin 2>/dev/null) $(dlog box-g | grep -c " cloning git@github.com:test/repo.git into $P\$") $(grep -c "^$M/box-g/home/.claude-test $P.worktrees/77-cluster\$" "$T/bg-accounts.log")" "git@github.com:test/repo.git 1 1"
+for m in box-f box-g; do
+	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
+	[ -z "$p" ] || kill "$p" 2>/dev/null
+done
+for m in box-f box-g; do
+	p=$(cat "$M/$m/pid")
+	waits 10 eval '! kill -0 "$p" 2>/dev/null'
+done
+dump_logs "$failed_before" box-f box-g
+printf '%s\n' "$saved_queue" >"$G/queue"
+printf '%s\n' "$saved_agents" >"$T/agents.json"
+rm -f "$T/bg-unique" "$G"/develop-7*
+
+echo "== team daemon: the accounts' memory, kept in sync between the machines"
+# box-h and box-i, each with a home of its own and its default account there, with the memory folder of one
+# project. A memory written on one machine is on the other within seconds; changed on both while one daemon is
+# stopped, the newer wins on both, the other beside it as a conflict file named after its machine; MEMORY.md
+# merges; a removal reaches the other machine and does not come back.
+failed_before=$fail
+# mem <machine>: the memory folder of the project on that machine.
+mem() { echo "$M/$1/home/.claude/projects/-src-repo/memory"; }
+for m in box-h box-i; do mkdir -p "$(mem "$m")"; done
+# put <machine> <file> <seconds ago> <text>: the memory file written on that machine, modified that long ago, in
+# one move as Claude Code's own writes are.
+put() {
+	printf '%s\n' "$4" >"$T/tmp/put.md"
+	touch -d "@$(($(date +%s) - $3))" "$T/tmp/put.md"
+	mv "$T/tmp/put.md" "$(mem "$1")/$2"
+}
+start_daemon box-h
+waits 20 eval 'dlog box-h | grep -q " listening on "'
+start_daemon box-i "$(addr box-h)"
+waits 60 eval 'hears box-h 2 && hears box-i 2'
+put box-h user.md 600 "first"
+put box-h old.md 600 "outdated"
+put box-h MEMORY.md 600 "- [User](user.md)"
+waits 20 eval '[ "$(cat "$(mem box-i)/MEMORY.md" "$(mem box-i)/user.md" "$(mem box-i)/old.md" 2>/dev/null)" = "$(printf -- "- [User](user.md)\nfirst\noutdated")" ]'
+ok "a memory written on one machine is on the other within seconds, with its modification time" "$(cat "$(mem box-i)/user.md" 2>/dev/null) $([ "$(stat -c %Y "$(mem box-h)/user.md")" = "$(stat -c %Y "$(mem box-i)/user.md" 2>/dev/null)" ] && echo same)" "first same"
+
+# box-i's daemon stops; user.md and MEMORY.md change on both machines, newer on box-i.
+p=$(cat "$M/box-i/state/team/cluster/daemon.pid")
+kill "$p"
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+put box-h user.md 120 "from h"
+put box-h MEMORY.md 120 "$(printf -- '- [User](user.md)\n- [H](h.md)')"
+put box-i user.md 60 "from i"
+put box-i MEMORY.md 60 "$(printf -- '- [I](i.md)\n- [User](user.md)')"
+sleep 2
+start_daemon box-i "$(addr box-h)"
+merged=$(printf -- '- [I](i.md)\n- [User](user.md)\n- [H](h.md)')
+resolved() { [ "$(cat "$(mem "$1")/user.md" 2>/dev/null)" = "from i" ] && [ "$(cat "$(mem "$1")/user.conflict-box-h.md" 2>/dev/null)" = "from h" ] && [ "$(cat "$(mem "$1")/MEMORY.md" 2>/dev/null)" = "$merged" ]; }
+waits 60 eval 'resolved box-h && resolved box-i'
+ok "changed on both while apart: the newer wins on both, the other beside it as a conflict file named after its machine" "$(for m in box-h box-i; do cat "$(mem "$m")/user.md" "$(mem "$m")/user.conflict-box-h.md" 2>/dev/null | paste -sd, -; done | sort -u)" "from i,from h"
+ok "MEMORY.md is never in conflict: the newer's lines, then the other's it lacks" "$(for m in box-h box-i; do cat "$(mem "$m")/MEMORY.md" 2>/dev/null | paste -sd, -; done | sort -u) $(ls "$(mem box-h)" "$(mem box-i)" | grep -c 'MEMORY.conflict')" "- [I](i.md),- [User](user.md),- [H](h.md) 0"
+ok "the daemon that kept the newer says which file is the other" "$(cat "$M"/box-[hi]/state/team/cluster/daemon.log | grep -c 'memory: ~/.claude/-src-repo/user.md changed here and on box-h: the newer stays, the other is user.conflict-box-h.md$' | sed 's/^[1-9][0-9]*$/yes/')" "yes"
+
+# A removal on box-h reaches box-i, and does not come back when box-i's daemon starts again.
+rm "$(mem box-h)/old.md"
+waits 20 eval '[ ! -e "$(mem box-i)/old.md" ]'
+ok "a removal reaches the other machine within seconds" "$([ -e "$(mem box-i)/old.md" ] && echo there || echo gone)" "gone"
+p=$(cat "$M/box-i/state/team/cluster/daemon.pid")
+kill "$p"
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+start_daemon box-i "$(addr box-h)"
+waits 60 eval 'hears box-h 2 && hears box-i 2'
+sleep 3
+ok "and does not come back" "$(ls "$(mem box-h)/old.md" "$(mem box-i)/old.md" 2>/dev/null | wc -l | tr -d ' ')" "0"
+out=$(as_machine box-h team memory status); code=$?
+ok "team memory status: each account, its memory folders, its last sync with each machine, its conflict files" "$code | $(printf '%s\n' "$out" | sed -n '1p;/^  memory/p;/^  conflict/p' | tr -s ' ' | paste -sd'|' -) | $(printf '%s\n' "$out" | grep -c '^  synced *box-i *[0-9]')" "0 | ~/.claude| memory -src-repo 3 files| conflict -src-repo/user.conflict-box-h.md | 1"
+for m in box-h box-i; do
+	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
+	[ -z "$p" ] || kill "$p" 2>/dev/null
+done
+for m in box-h box-i; do
+	p=$(cat "$M/$m/pid")
+	waits 10 eval '! kill -0 "$p" 2>/dev/null'
+done
+dump_logs "$failed_before" box-h box-i
 
 echo "== a repository gh cannot resolve"
 cd "$ROOT" || exit 1

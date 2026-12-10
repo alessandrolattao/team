@@ -26,7 +26,10 @@ import (
 //	stopped       when the daemon was stopped by hand (team daemon stop), until it is started again by hand
 //	starts.json   the starts asked here (team start-dev) that wait for their machine
 //	peers.json    the last known addresses of the other machines
-//	cluster.json  the members with their presence and the scheduler's machine, for the board
+//	cluster.json  the members with their presence and the scheduler's machine, for the board, and each
+//	              repository's path, the last one announced, a tech lead's first, kept across restarts
+//	memory.json   the memory sync's index: each memory file's hash and modification time, the hash last agreed
+//	              with each machine, its removal for 30 days, and each account's last sync with each machine
 
 // clusterDir is <team state>/cluster.
 func clusterDir() string { return filepath.Join(state.TeamState(), "cluster") }

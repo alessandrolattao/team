@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
@@ -18,10 +19,12 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/alessandrolattao/team/internal/accounts"
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/cluster"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/gh"
+	"github.com/alessandrolattao/team/internal/memsync"
 	"github.com/alessandrolattao/team/internal/ojson"
 	"github.com/alessandrolattao/team/internal/proc"
 	"github.com/alessandrolattao/team/internal/run"
@@ -89,6 +92,12 @@ type daemonState struct {
 	joined   bool
 	agents   map[string][]*ojson.Object // the agent lists, by account
 	roots    map[string]string          // folder -> main checkout
+	accts    accounts.Map               // the accounts file, the last good one read
+	acctErr  string                     // why the accounts file is not used now, "" when it is
+	states   []accountState             // how the accounts stand here, at the last cycle
+	paths    map[string]cluster.Kept    // each repository's path, the last one announced, a tech lead's first
+	cannot   map[string]string          // the repositories whose path this machine cannot host, and why
+	mem      *memsync.Syncer            // the accounts' memory sync
 	placed   map[string]time.Time       // issues placed lately, by <repo>#<n>
 	refused  cluster.Refusals           // the machines that refused an issue lately, or lost its take
 	cloning  map[string]*sync.Mutex     // one clone at a time per repository
@@ -150,12 +159,14 @@ func daemonRun(io run.IO) error {
 	ctx, stop := signal.NotifyContext(io.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	d := &daemonState{io: io, ctx: ctx, name: machineHost(), born: clock.Now(), log: logFile, agents: map[string][]*ojson.Object{},
-		roots: map[string]string{}, placed: map[string]time.Time{}, refused: cluster.Refusals{}, cloning: map[string]*sync.Mutex{}, runs: map[string]*oneAtATime{}, announce: make(chan struct{}, 1)}
+		roots: map[string]string{}, accts: accounts.Map{}, paths: readPaths(), cannot: map[string]string{}, placed: map[string]time.Time{},
+		refused: cluster.Refusals{}, cloning: map[string]*sync.Mutex{}, runs: map[string]*oneAtATime{}, announce: make(chan struct{}, 1)}
 	if err := d.start(); err != nil {
 		d.say("the daemon did not start: " + err.Error())
 		return io.Fail(1, "the daemon did not start: "+err.Error())
 	}
 	defer func() { _ = d.node.Host.Close() }() // the process ends either way
+	defer func() { _ = d.mem.Close() }()       // the process ends either way
 	d.stopDispatchers()
 	sock, err := d.listen()
 	if err != nil {
@@ -163,6 +174,9 @@ func daemonRun(io run.IO) error {
 	} else {
 		defer func() { _ = sock.Close() }() // the process ends either way
 	}
+	d.refreshAccounts()
+	d.checkPaths()
+	go d.mem.Run(d.ctx)
 	go d.presenceLoop()
 	return d.cycles()
 }
@@ -207,9 +221,14 @@ func (d *daemonState) start() error {
 			}
 		}()
 	}})
+	if d.mem, err = memsync.New(memsync.Config{Machine: d.name, Path: clusterFile("memory.json"), Log: d.say, Ask: d.askMemory, Peers: d.memoryPeers}); err != nil {
+		_ = h.Close() // the error to tell is the one above
+		return err
+	}
 	d.node.Handle(d.ctx, cluster.AssignProtocol, d.onAssign)
 	d.node.Handle(d.ctx, cluster.ControlProtocol, d.onControl)
 	d.node.Handle(d.ctx, cluster.NudgeProtocol, d.onNudge)
+	d.node.HandleUpTo(d.ctx, cluster.MemoryProtocol, cluster.MaxMemoryMessage, d.onMemory)
 	if os.Getenv("TEAM_MDNS") != "off" {
 		if _, err := d.node.FindByMDNS(d.ctx); err != nil {
 			d.say("mDNS does not run, only the known addresses are dialled: " + err.Error())
@@ -303,15 +322,21 @@ func (d *daemonState) announceNow() {
 func (d *daemonState) presenceLoop() {
 	for {
 		d.mu.Lock()
-		repos := localRepos(d.roots)
+		repos := localRepos(d.roots, d.accts)
 		agents := d.agents
+		accts := accountsOf(d.states, d.accts)
+		cannot := slices.Sorted(maps.Keys(d.cannot))
 		d.mu.Unlock()
-		p := presenceOf(d.name, repos, agents)
+		p := presenceOf(d.name, repos, agents, accts, cannot)
 		if err := d.node.Announce(d.ctx, p); err != nil && d.ctx.Err() == nil {
 			d.say("presence not announced: " + err.Error())
 		}
 		go d.node.Dial(d.ctx, d.memberPeers(), 5*time.Second)
+		d.mu.Lock()
+		cluster.Keep(d.paths, d.node.Table.All())
+		d.mu.Unlock()
 		d.writeCluster()
+		d.mem.Tick(d.ctx)
 		// The next round: after cluster.Every, or at once when asked.
 		round, next := context.WithCancel(d.ctx)
 		go func() {
@@ -370,7 +395,10 @@ func (d *daemonState) writeCluster() {
 			sched = m.Machine
 		}
 	}
-	doc := map[string]any{"updated": clock.Unix(), "here": d.name, "scheduler": sched, "members": ms}
+	d.mu.Lock()
+	paths := maps.Clone(d.paths)
+	d.mu.Unlock()
+	doc := map[string]any{"updated": clock.Unix(), "here": d.name, "scheduler": sched, "members": ms, "repos": paths}
 	if err := cluster.WriteJSON(clusterFile("cluster.json"), doc); err != nil {
 		d.say("cluster.json not written: " + err.Error())
 	}
@@ -396,6 +424,8 @@ func (d *daemonState) cycles() error {
 			return nil
 		}
 		d.refreshMembers()
+		d.refreshAccounts()
+		d.checkPaths()
 		d.repoCycles()
 		alive()
 		d.handStarts(d.sendStarts)
@@ -431,7 +461,7 @@ func (d *daemonState) handStarts(send func()) bool {
 // reads of it (dispatcher.alive, dispatcher.version).
 func (d *daemonState) repoCycles() {
 	d.mu.Lock()
-	repos := localRepos(d.roots)
+	repos := localRepos(d.roots, d.accts)
 	d.mu.Unlock()
 	agents := map[string][]*ojson.Object{}
 	for _, r := range repos {

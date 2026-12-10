@@ -67,18 +67,19 @@ type Assignment struct {
 }
 
 // Place places the issues, in their order (the starts asked for first, then each repository's queue), and says
-// which wait. Pure: what the machines announced and the refusals as of now in, the assignments out.
+// which wait. Pure: what the machines announced, each repository's known path (roots: <owner>/<name> -> its main
+// checkout's path, absolute) and the refusals as of now in, the assignments out.
 //
 //   - An issue a developer already works on, on a machine on or paused, is not placed. A gone machine's issues
 //     stay In progress on GitHub, out of the queue, until the user releases one (a takeover): placed then.
-//   - An issue forced on a machine goes there when it is on; it waits while that machine is paused, gone or
-//     unknown.
+//   - An issue forced on a machine goes there when it is eligible but for the refusals; it waits while that
+//     machine is paused, gone, unknown or not eligible.
 //   - Any other goes to the eligible machine with the fewest live sessions, then the lowest CPU, then the lowest
 //     RAM (then the lowest peer ID, so every machine would choose alike); each issue placed counts as one more
-//     live session of its machine for the next ones. Eligible: on (not paused, not gone), the account a
-//     developer of that repository starts on there has not run out its 5-hour window, and the machine has not
-//     refused the issue, or lost its take, in the last RefusedFor. With none eligible it waits.
-func Place(issues []Issue, machines []Seen, refused Refusals, now time.Time) (placed []Assignment, waiting []Issue) {
+//     live session of its machine for the next ones. Eligible (Eligible): on, its account for that repository
+//     ready there, its checkout there or its known path one it can host; and the machine has not refused the
+//     issue, or lost its take, in the last RefusedFor. With none eligible it waits.
+func Place(issues []Issue, machines []Seen, roots map[string]string, refused Refusals, now time.Time) (placed []Assignment, waiting []Issue) {
 	live := map[string]int{}
 	for _, m := range machines {
 		live[m.Peer] = m.Live()
@@ -100,19 +101,17 @@ func Place(issues []Issue, machines []Seen, refused Refusals, now time.Time) (pl
 		if taken(i) {
 			continue
 		}
+		root := RootOf(roots, i.Repo)
 		var best *Seen
 		for k := range machines {
 			m := &machines[k]
-			if m.Status != On {
+			if !Eligible(*m, i.Repo, root) {
 				continue
 			}
 			if i.On != "" {
 				if m.Machine == i.On {
 					best = m
 				}
-				continue
-			}
-			if a := m.AccountFor(i.Repo); a != nil && a.H5.RunOut() {
 				continue
 			}
 			if refused.Holds(i.Key(), m.Peer, now) {
@@ -130,6 +129,37 @@ func Place(issues []Issue, machines []Seen, refused Refusals, now time.Time) (pl
 		live[best.Peer]++
 	}
 	return placed, waiting
+}
+
+// Eligible tells whether the machine can take an issue of that repository (<owner>/<name>), whose known path is
+// root ("" when none is known): it is on, the account a developer of that repository starts on there is ready
+// there, and it has the repository's checkout (none known) or can host the known path (it does not list the
+// repository among those it cannot).
+func Eligible(m Seen, repo, root string) bool {
+	if m.Status != On {
+		return false
+	}
+	if a := m.AccountFor(repo); a == nil || !a.IsReady() {
+		return false
+	}
+	if root == "" {
+		return m.Has(repo)
+	}
+	return m.CanHost(repo)
+}
+
+// RootOf is the known path of that repository, whatever the case of its name (GitHub's names are); "" when none
+// is known.
+func RootOf(roots map[string]string, repo string) string {
+	if r, ok := roots[repo]; ok {
+		return r
+	}
+	for k, r := range roots {
+		if strings.EqualFold(k, repo) {
+			return r
+		}
+	}
+	return ""
 }
 
 // lighter tells whether machine a is less loaded than b: fewer live sessions, then lower CPU, then lower RAM,

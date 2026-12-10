@@ -30,12 +30,21 @@ import (
 
 // The protocols of the streams between two machines, one JSON request and one JSON answer each: the scheduler
 // assigning an issue to a machine, a command to a machine (pause, resume, a start the user asked for, to the
-// scheduler's machine), and the nudge of a comment just written, to the machines of its recipient, which read
-// that repository's comments at once.
+// scheduler's machine), the nudge of a comment just written, to the machines of its recipient, which read that
+// repository's comments at once, and the memory sync (a file of an account's memory, or the index of the accounts
+// two machines share).
 const (
 	AssignProtocol  protocol.ID = "/team/assign/1"
 	ControlProtocol protocol.ID = "/team/control/1"
 	NudgeProtocol   protocol.ID = "/team/nudge/1"
+	MemoryProtocol  protocol.ID = "/team/memory/1"
+)
+
+// MaxMessage is the largest request or answer of a stream; MaxMemoryMessage of the memory sync's, which carry a
+// file of up to 1 MiB, or an index.
+const (
+	MaxMessage       = 1 << 20
+	MaxMemoryMessage = 8 << 20
 )
 
 // Port is the port the cluster listens on, TCP and QUIC (TEAM_PORT overrides it); MDNSService is the mDNS
@@ -144,8 +153,13 @@ func (n *Node) Announce(ctx context.Context, p Presence) error {
 // Handler answers one request of a protocol, from that member: its answer is sent back as JSON.
 type Handler func(ctx context.Context, from peer.ID, req json.RawMessage) any
 
-// Handle answers the streams of a protocol, from members only.
+// Handle answers the streams of a protocol, from members only, their requests up to MaxMessage.
 func (n *Node) Handle(ctx context.Context, proto protocol.ID, h Handler) {
+	n.HandleUpTo(ctx, proto, MaxMessage, h)
+}
+
+// HandleUpTo answers the streams of a protocol, from members only, their requests up to limit bytes.
+func (n *Node) HandleUpTo(ctx context.Context, proto protocol.ID, limit int64, h Handler) {
 	n.Host.SetStreamHandler(proto, func(s network.Stream) {
 		defer func() { _ = s.Close() }() // the answer is written, or the stream is broken either way
 		from := s.Conn().RemotePeer()
@@ -154,7 +168,7 @@ func (n *Node) Handle(ctx context.Context, proto protocol.ID, h Handler) {
 			return
 		}
 		var req json.RawMessage
-		if err := json.NewDecoder(io.LimitReader(s, 1<<20)).Decode(&req); err != nil {
+		if err := json.NewDecoder(io.LimitReader(s, limit)).Decode(&req); err != nil {
 			_ = s.Reset() // nothing readable came: nothing to answer
 			return
 		}
@@ -164,8 +178,13 @@ func (n *Node) Handle(ctx context.Context, proto protocol.ID, h Handler) {
 	})
 }
 
-// Ask sends one request to that machine on a protocol and reads its answer into ans.
+// Ask sends one request to that machine on a protocol and reads its answer into ans, up to MaxMessage.
 func (n *Node) Ask(ctx context.Context, to peer.ID, proto protocol.ID, req, ans any) error {
+	return n.AskUpTo(ctx, to, proto, MaxMessage, req, ans)
+}
+
+// AskUpTo sends one request to that machine on a protocol and reads its answer into ans, up to limit bytes.
+func (n *Node) AskUpTo(ctx context.Context, to peer.ID, proto protocol.ID, limit int64, req, ans any) error {
 	s, err := n.Host.NewStream(ctx, to, proto)
 	if err != nil {
 		return err
@@ -180,7 +199,7 @@ func (n *Node) Ask(ctx context.Context, to peer.ID, proto protocol.ID, req, ans 
 	if err := s.CloseWrite(); err != nil {
 		return err
 	}
-	if err := json.NewDecoder(io.LimitReader(s, 1<<20)).Decode(ans); err != nil {
+	if err := json.NewDecoder(io.LimitReader(s, limit)).Decode(ans); err != nil {
 		return fmt.Errorf("no answer from %s: %w", to, err)
 	}
 	return nil

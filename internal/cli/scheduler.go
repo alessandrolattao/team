@@ -13,13 +13,13 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/alessandrolattao/team/internal/accounts"
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/cluster"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/gh"
 	"github.com/alessandrolattao/team/internal/proc"
 	"github.com/alessandrolattao/team/internal/repo"
-	"github.com/alessandrolattao/team/internal/state"
 )
 
 // The scheduler: on the machine with the lowest peer ID among those on or paused, once a cycle, it reads the
@@ -164,7 +164,7 @@ func (d *daemonState) schedule() {
 			fresh = append(fresh, i)
 		}
 	}
-	placed, _ := cluster.Place(fresh, machines, d.refusals(), clock.Now())
+	placed, _ := cluster.Place(fresh, machines, d.knownRoots(), d.refusals(), clock.Now())
 	for _, a := range placed {
 		if d.recently(a.Issue.Key()) {
 			continue
@@ -213,13 +213,24 @@ func (d *daemonState) onAssign(_ context.Context, from peer.ID, raw json.RawMess
 }
 
 // runAssignment starts the developer of an assigned issue on this machine: in the repository's main checkout
-// here (cloned when there is none), on the account of its tech lead here, else the default one, one start at a
-// time. The developer's start (team start-dev --here) checks the issue on GitHub and takes it first.
+// here (cloned at its known path when there is none), on the account accounts.Choose gives, one start at a time;
+// refused when that account is not ready here. The developer's start (team start-dev --here) checks the issue on
+// GitHub and takes it first.
 func (d *daemonState) runAssignment(req assignment) reply {
 	if fsx.IsFile(clusterFile("paused")) {
 		return reply{Text: d.name + " is paused"}
 	}
-	root, config, err := d.checkoutOf(req.Repo)
+	d.mu.Lock()
+	r := localRepos(d.roots, d.accts)[req.Repo]
+	config := accounts.Choose(d.accts, req.Repo, "", false)
+	d.mu.Unlock()
+	if r != nil {
+		config = r.config
+	}
+	if st := d.accountState(config); !st.status.Ready {
+		return reply{Text: "the account " + st.name + " is not ready on " + d.name + ": " + st.status.Why}
+	}
+	root, err := d.checkoutOf(req.Repo, r)
 	if err != nil {
 		return reply{Text: err.Error()}
 	}
@@ -249,37 +260,48 @@ func (d *daemonState) oneStart(start func() reply) reply {
 	return start()
 }
 
-// checkoutOf is the main checkout of a repository on this machine, and the account its developers start on:
-// its tech lead's checkout and account when one is registered here, else a checkout of one of its sessions here,
-// else a clone over SSH in the team's data folder, on the default account.
-func (d *daemonState) checkoutOf(full string) (root, config string, err error) {
+// checkoutOf is the main checkout of a repository on this machine (r is its sessions here, nil when it has none):
+// its tech lead's checkout when one is registered here; else the checkout at the repository's known path, cloned
+// there over SSH when it is not there yet; else, with no path known, a checkout of one of its sessions here.
+func (d *daemonState) checkoutOf(full string, r *localRepo) (string, error) {
 	d.mu.Lock()
-	repos := localRepos(d.roots)
+	known := cluster.RootOf(cluster.Roots(d.paths), full)
 	lock := d.cloning[full]
 	if lock == nil {
 		lock = &sync.Mutex{}
 		d.cloning[full] = lock
 	}
 	d.mu.Unlock()
-	if r := repos[full]; r != nil {
-		return r.root, r.config, nil
+	switch {
+	case r != nil && (r.techLead || known == ""):
+		return r.root, nil
+	case known == "":
+		return "", fmt.Errorf("no path of %s is known, and %s has no checkout of it", full, d.name)
 	}
-	owner, name, _ := strings.Cut(full, "/")
-	dir := filepath.Join(state.TeamData(), "repos", owner, name)
 	lock.Lock()
 	defer lock.Unlock()
-	if fsx.IsDir(filepath.Join(dir, ".git")) {
-		return dir, "", nil
+	if hasCheckout(known) {
+		return known, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-		return "", "", err
+	if ok, why := cluster.Hostable(known); !ok {
+		return "", fmt.Errorf("%s cannot be cloned on %s: %s", full, d.name, why)
+	}
+	if err := os.MkdirAll(filepath.Dir(known), 0o755); err != nil {
+		return "", err
 	}
 	url := "git@github.com:" + full + ".git"
-	d.say("cloning " + url + " into " + dir)
-	if res := proc.Run("", "git", "clone", "-q", url, dir); !res.OK() {
-		return "", "", fmt.Errorf("%s cannot be cloned here: %s", url, firstLineOf(res))
+	d.say("cloning " + url + " into " + known)
+	if res := proc.Run("", "git", "clone", "-q", url, known); !res.OK() {
+		return "", fmt.Errorf("%s cannot be cloned here: %s", url, firstLineOf(res))
 	}
-	return dir, "", nil
+	return known, nil
+}
+
+// knownRoots are the repositories' known paths, as Place takes them.
+func (d *daemonState) knownRoots() map[string]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return cluster.Roots(d.paths)
 }
 
 // requestedStart places a start the user asked for (team start-dev), on the scheduler's machine: ahead of the
@@ -310,7 +332,7 @@ func (d *daemonState) requestedStart(req request) reply {
 	if t := takes(quiet(d.io, nil), &repo.Repo{Full: req.Repo}, req.Issue); len(t) > 0 {
 		held = t[0].host
 	}
-	a, ans, ok := placeRequested(issue, held, machines, d.refusals(), clock.Now())
+	a, ans, ok := placeRequested(issue, held, machines, d.knownRoots(), d.refusals(), clock.Now())
 	if !ok {
 		return ans
 	}
@@ -329,9 +351,9 @@ func (d *daemonState) requestedStart(req request) reply {
 // the machine that holds it) counts as that machine's own when it is the one picked: it starts the issue, as
 // team claim take lets the machine that holds the take go on. Any other take refuses the start. Not placed, it
 // says why (refused, or waiting for its machine) and false.
-func placeRequested(issue cluster.Issue, held string, machines []cluster.Seen, refused cluster.Refusals, now time.Time) (cluster.Assignment, reply, bool) {
+func placeRequested(issue cluster.Issue, held string, machines []cluster.Seen, roots map[string]string, refused cluster.Refusals, now time.Time) (cluster.Assignment, reply, bool) {
 	n := "#" + issue.Number
-	placed, _ := cluster.Place([]cluster.Issue{issue}, machines, refused, now)
+	placed, _ := cluster.Place([]cluster.Issue{issue}, machines, roots, refused, now)
 	switch {
 	case held != "" && (len(placed) == 0 || placed[0].Machine != held):
 		return cluster.Assignment{}, reply{Text: n + " is taken by " + held}, false

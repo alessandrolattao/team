@@ -50,7 +50,7 @@ func TestPlaceFewestSessionsThenCPUThenRAM(t *testing.T) {
 		machine("c", "P3", 50, 20, 0),
 		machine("d", "P4", 50, 10, 0),
 	}
-	placed, waiting := Place(issues("5", "6", "7", "8", "9", "10", "11"), ms, nil, time.Time{})
+	placed, waiting := Place(issues("5", "6", "7", "8", "9", "10", "11"), ms, nil, nil, time.Time{})
 	// b, c, d have no session: d (CPU 50, RAM 10) before c (CPU 50, RAM 20) before b (CPU 90). Then each has
 	// one, a two: d, c, b again by CPU and RAM. Then all four have two: a (CPU 10) first.
 	want := []string{"5@d", "6@c", "7@b", "8@d", "9@c", "10@b", "11@a"}
@@ -60,7 +60,7 @@ func TestPlaceFewestSessionsThenCPUThenRAM(t *testing.T) {
 }
 
 func TestPlaceTieGoesToTheLowestPeerID(t *testing.T) {
-	placed, _ := Place(issues("5"), []Seen{machine("b", "P2", 10, 10, 0), machine("a", "P1", 10, 10, 0)}, nil, time.Time{})
+	placed, _ := Place(issues("5"), []Seen{machine("b", "P2", 10, 10, 0), machine("a", "P1", 10, 10, 0)}, nil, nil, time.Time{})
 	if got := where(placed); !slices.Equal(got, []string{"5@a"}) {
 		t.Fatalf("placed %v", got)
 	}
@@ -74,11 +74,11 @@ func TestPlaceSkipsPausedGoneAndRunOut(t *testing.T) {
 	out := machine("out", "P3", 0, 0, 0)
 	out.Accounts[0].H5 = Window{Outcome: "limit_reached", Used: 100}
 	busy := machine("busy", "P4", 99, 99, 5)
-	placed, waiting := Place(issues("5"), []Seen{paused, gone, out, busy}, nil, time.Time{})
+	placed, waiting := Place(issues("5"), []Seen{paused, gone, out, busy}, nil, nil, time.Time{})
 	if got := where(placed); !slices.Equal(got, []string{"5@busy"}) || len(waiting) != 0 {
 		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
 	}
-	placed, waiting = Place(issues("5"), []Seen{paused, gone, out}, nil, time.Time{})
+	placed, waiting = Place(issues("5"), []Seen{paused, gone, out}, nil, nil, time.Time{})
 	if len(placed) != 0 || !slices.Equal(numbers(waiting), []string{"5"}) {
 		t.Fatalf("with no eligible machine: placed %v waiting %v", where(placed), numbers(waiting))
 	}
@@ -90,7 +90,8 @@ func TestPlaceUsesTheTechLeadsAccount(t *testing.T) {
 	m := machine("a", "P1", 0, 0, 0)
 	m.Accounts = []Account{{Hash: "default", Default: true}, {Hash: "work", H5: Window{Outcome: "limit_reached"}}}
 	m.Repos[0].TechLead, m.Repos[0].Account = true, "work"
-	placed, waiting := Place([]Issue{{Repo: "test/repo", Number: "5"}, {Repo: "other/repo", Number: "6"}}, []Seen{m}, nil, time.Time{})
+	roots := map[string]string{"other/repo": "/src/other"}
+	placed, waiting := Place([]Issue{{Repo: "test/repo", Number: "5"}, {Repo: "other/repo", Number: "6"}}, []Seen{m}, roots, nil, time.Time{})
 	if got := where(placed); !slices.Equal(got, []string{"6@a"}) || !slices.Equal(numbers(waiting), []string{"5"}) {
 		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
 	}
@@ -101,14 +102,14 @@ func TestPlaceSkipsAnIssueWithADeveloperOnAMachineOnOrPaused(t *testing.T) {
 	paused := machine("paused", "P1", 0, 0, 0)
 	paused.Status = Paused
 	paused.Repos[0].Sessions = []Session{{Role: "dev", Issue: "5", State: "working"}}
-	placed, waiting := Place(issues("5", "6", "6"), []Seen{paused, machine("b", "P2", 0, 0, 0)}, nil, time.Time{})
+	placed, waiting := Place(issues("5", "6", "6"), []Seen{paused, machine("b", "P2", 0, 0, 0)}, nil, nil, time.Time{})
 	if got := where(placed); !slices.Equal(got, []string{"6@b"}) || len(waiting) != 0 {
 		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
 	}
 	// On a machine that is on, the lightest one: still not placed again, on it or on another machine.
 	on := machine("on", "P3", 0, 0, 0)
 	on.Repos[0].Sessions = []Session{{Role: "dev", Issue: "7", State: "working"}}
-	placed, waiting = Place(issues("7", "8"), []Seen{machine("c", "P4", 99, 99, 9), on}, nil, time.Time{})
+	placed, waiting = Place(issues("7", "8"), []Seen{machine("c", "P4", 99, 99, 9), on}, nil, nil, time.Time{})
 	if got := where(placed); !slices.Equal(got, []string{"8@on"}) || len(waiting) != 0 {
 		t.Fatalf("with its developer on a machine on: placed %v waiting %v", got, numbers(waiting))
 	}
@@ -120,7 +121,7 @@ func TestPlaceAnIssueTakenOverFromAGoneMachine(t *testing.T) {
 	gone := machine("gone", "P1", 0, 0, 0)
 	gone.Status = Away
 	gone.Repos[0].Sessions = []Session{{Role: "dev", Issue: "5", State: "working"}}
-	placed, waiting := Place(issues("5"), []Seen{gone, machine("b", "P2", 3, 90, 90)}, nil, time.Time{})
+	placed, waiting := Place(issues("5"), []Seen{gone, machine("b", "P2", 3, 90, 90)}, nil, nil, time.Time{})
 	if got := where(placed); !slices.Equal(got, []string{"5@b"}) || len(waiting) != 0 {
 		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
 	}
@@ -138,7 +139,7 @@ func TestPlaceForcedOnAMachine(t *testing.T) {
 		{Repo: "test/repo", Number: "6", On: "paused"},
 		{Repo: "test/repo", Number: "7", On: "nowhere"},
 	}
-	placed, waiting := Place(forced, ms, nil, time.Time{})
+	placed, waiting := Place(forced, ms, nil, nil, time.Time{})
 	if got := where(placed); !slices.Equal(got, []string{"5@busy"}) || !slices.Equal(numbers(waiting), []string{"6", "7"}) {
 		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
 	}
@@ -152,19 +153,19 @@ func TestPlaceSkipsAMachineThatRefusedTheIssue(t *testing.T) {
 	ms := []Seen{machine("light", "P1", 0, 0, 0), machine("heavy", "P2", 90, 90, 3)}
 	refused := Refusals{}
 	refused.Refuse("test/repo#5", "P1", at)
-	placed, waiting := Place(issues("5", "6"), ms, refused, at.Add(RefusedFor-time.Second))
+	placed, waiting := Place(issues("5", "6"), ms, nil, refused, at.Add(RefusedFor-time.Second))
 	if got := where(placed); !slices.Equal(got, []string{"5@heavy", "6@light"}) || len(waiting) != 0 {
 		t.Fatalf("within %v: placed %v waiting %v", RefusedFor, got, numbers(waiting))
 	}
-	placed, _ = Place(issues("5"), ms, refused, at.Add(RefusedFor))
+	placed, _ = Place(issues("5"), ms, nil, refused, at.Add(RefusedFor))
 	if got := where(placed); !slices.Equal(got, []string{"5@light"}) {
 		t.Fatalf("after %v: placed %v", RefusedFor, got)
 	}
-	placed, waiting = Place(issues("5"), ms[:1], refused, at.Add(time.Minute))
+	placed, waiting = Place(issues("5"), ms[:1], nil, refused, at.Add(time.Minute))
 	if len(placed) != 0 || !slices.Equal(numbers(waiting), []string{"5"}) {
 		t.Fatalf("the only machine refused it: placed %v waiting %v", where(placed), numbers(waiting))
 	}
-	placed, _ = Place([]Issue{{Repo: "test/repo", Number: "5", On: "light"}}, ms, refused, at.Add(time.Minute))
+	placed, _ = Place([]Issue{{Repo: "test/repo", Number: "5", On: "light"}}, ms, nil, refused, at.Add(time.Minute))
 	if got := where(placed); !slices.Equal(got, []string{"5@light"}) {
 		t.Fatalf("forced on it: placed %v", got)
 	}

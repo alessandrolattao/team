@@ -124,7 +124,7 @@ func (d *daemonState) onNudge(_ context.Context, from peer.ID, raw json.RawMessa
 // alone.
 func (d *daemonState) readNow(full string) reply {
 	d.mu.Lock()
-	repos := localRepos(d.roots)
+	repos := localRepos(d.roots, d.accts)
 	d.mu.Unlock()
 	var r *localRepo
 	for name, l := range repos {

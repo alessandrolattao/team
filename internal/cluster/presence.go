@@ -26,27 +26,44 @@ const (
 	Away   = "gone"
 )
 
-// Presence is what a machine announces every 10 seconds: who it is, its state and load, the plan usage of each
-// Claude account used there, and for each repository it works on its live sessions and its checkout. A reader
-// ignores what it does not know: the message only ever grows.
+// Presence is what a machine announces every 10 seconds: who it is, its state and load, its Claude accounts,
+// for each repository it works on its live sessions and its checkout, and the repositories whose path it cannot
+// host. A reader ignores what it does not know: the message only ever grows.
 type Presence struct {
-	Machine  string     `json:"machine"`
-	Peer     string     `json:"peer"`
-	Version  string     `json:"version"`
-	State    string     `json:"state"` // on or paused
-	CPU      float64    `json:"cpu"`   // %
-	RAM      float64    `json:"ram"`   // %
-	Accounts []Account  `json:"accounts"`
-	Repos    []RepoLoad `json:"repos"`
+	Machine    string     `json:"machine"`
+	Peer       string     `json:"peer"`
+	Version    string     `json:"version"`
+	State      string     `json:"state"` // on or paused
+	CPU        float64    `json:"cpu"`   // %
+	RAM        float64    `json:"ram"`   // %
+	Accounts   []Account  `json:"accounts"`
+	Repos      []RepoLoad `json:"repos"`
+	CannotHost []string   `json:"cannot_host,omitempty"` // <owner>/<name>: the repositories whose path it cannot host
 }
 
-// Account is one Claude account used on a machine: the sha256 of its account id, never its email, whether it is
-// the machine's default account (~/.claude), and its plan usage as clessidra reads it.
+// Account is one Claude account of a machine: the sha256 of its account id, never its email, whether it is the
+// machine's default account (~/.claude), its folder with ~ for the home (the name the machines know it by),
+// whether it is ready there (its folder there, logged in, its 5-hour window not run out), whether its folder is
+// missing there (an account of the machine's accounts file only), the owners that file lists for it, and its plan
+// usage as clessidra reads it. A machine of an older version names no folder.
 type Account struct {
-	Hash    string `json:"hash"`
-	Default bool   `json:"default,omitempty"`
-	H5      Window `json:"h5"`
-	D7      Window `json:"d7"`
+	Hash    string   `json:"hash"`
+	Default bool     `json:"default,omitempty"`
+	Folder  string   `json:"folder,omitempty"`
+	Ready   bool     `json:"ready,omitempty"`
+	Missing bool     `json:"missing,omitempty"`
+	Owners  []string `json:"owners,omitempty"`
+	H5      Window   `json:"h5"`
+	D7      Window   `json:"d7"`
+}
+
+// IsReady tells whether a developer can start on the account: ready, as its machine says; for a machine of an
+// older version, which says nothing of it, its 5-hour window not run out.
+func (a Account) IsReady() bool {
+	if a.Folder == "" {
+		return !a.H5.RunOut()
+	}
+	return a.Ready
 }
 
 // Window is one window of the plan usage: clessidra's outcome (lasts, runs_out, limit_reached, too_early,
@@ -61,8 +78,9 @@ type Window struct {
 func (w Window) RunOut() bool { return w.Outcome == "limit_reached" }
 
 // RepoLoad is one repository on a machine: whether a tech lead is registered there and on which account (the
-// one its developers start on there), its live sessions, the addresses of its sessions not done, live or not
-// (where the nudges for the comments written to them go: "tech lead", "dev #42"), and its main checkout.
+// one its developers start on there when the accounts file does not list its owner), its live sessions, the
+// addresses of its sessions not done, live or not (where the nudges for the comments written to them go: "tech
+// lead", "dev #42"), its main checkout, and the path of that checkout (absolute).
 type RepoLoad struct {
 	Repo      string    `json:"repo"`
 	TechLead  bool      `json:"tech_lead,omitempty"`
@@ -70,6 +88,7 @@ type RepoLoad struct {
 	Sessions  []Session `json:"sessions"`
 	Addresses []string  `json:"addresses,omitempty"`
 	Checkout  Checkout  `json:"checkout"`
+	Root      string    `json:"root,omitempty"`
 }
 
 // Session is one live session of a repository on a machine: its role, issue, state and stage, and since when it
@@ -113,9 +132,16 @@ func (p Presence) Developing(repo, issue string) bool {
 	return false
 }
 
-// AccountFor is the account a developer of that repository starts on there: its tech lead's when one is
-// registered there, else the machine's default; nil when it is not known.
+// AccountFor is the account a developer of that repository (<owner>/<name>) starts on there, as that machine
+// chooses it: the one its own accounts file lists for the owner; else its tech lead's when one is registered
+// there; else the machine's default; nil when it is not known.
 func (p Presence) AccountFor(repo string) *Account {
+	owner, _, _ := strings.Cut(repo, "/")
+	for i, a := range p.Accounts {
+		if slices.ContainsFunc(a.Owners, func(o string) bool { return strings.EqualFold(o, owner) }) {
+			return &p.Accounts[i]
+		}
+	}
 	hash := ""
 	for _, r := range p.Repos {
 		if strings.EqualFold(r.Repo, repo) && r.TechLead {
@@ -128,6 +154,17 @@ func (p Presence) AccountFor(repo string) *Account {
 		}
 	}
 	return nil
+}
+
+// Has tells whether the machine works on that repository: a session of it there, so its main checkout.
+func (p Presence) Has(repo string) bool {
+	return slices.ContainsFunc(p.Repos, func(r RepoLoad) bool { return strings.EqualFold(r.Repo, repo) })
+}
+
+// CanHost tells whether the machine can host that repository at its known path: it does not list it among those
+// it cannot.
+func (p Presence) CanHost(repo string) bool {
+	return !slices.ContainsFunc(p.CannotHost, func(r string) bool { return strings.EqualFold(r, repo) })
 }
 
 // Seen is a machine of the cluster as this one sees it: its last presence, when it came, and since when it

@@ -201,7 +201,8 @@ func TestPlaceRequestedWithATake(t *testing.T) {
 		for range sessions {
 			r.Sessions = append(r.Sessions, cluster.Session{Role: "qa", Issue: "1"})
 		}
-		return cluster.Seen{Status: cluster.On, Presence: cluster.Presence{Machine: machine, Peer: peerID, State: cluster.On, Repos: []cluster.RepoLoad{r}}}
+		return cluster.Seen{Status: cluster.On, Presence: cluster.Presence{Machine: machine, Peer: peerID, State: cluster.On,
+			Accounts: []cluster.Account{{Hash: "default", Default: true}}, Repos: []cluster.RepoLoad{r}}}
 	}
 	machines := []cluster.Seen{on("box-a", "P1", 0), on("box-b", "P2", 3)}
 	issue := cluster.Issue{Repo: "acme/a", Number: "7"}
@@ -220,12 +221,12 @@ func TestPlaceRequestedWithATake(t *testing.T) {
 	} {
 		i := issue
 		i.On = c.on
-		a, ans, ok := placeRequested(i, c.held, machines, nil, time.Time{})
+		a, ans, ok := placeRequested(i, c.held, machines, nil, nil, time.Time{})
 		if ok != (c.machine != "") || a.Machine != c.machine || ans.Text != c.said || ans.Waits != c.waits {
 			t.Errorf("%s: placed on %q (%v), answer %+v; want on %q, answer %q, waits %v", c.name, a.Machine, ok, ans, c.machine, c.said, c.waits)
 		}
 	}
-	if _, ans, ok := placeRequested(issue, "", nil, nil, time.Time{}); ok || ans.Text != "#7 waits for a machine" || !ans.Waits {
+	if _, ans, ok := placeRequested(issue, "", nil, nil, nil, time.Time{}); ok || ans.Text != "#7 waits for a machine" || !ans.Waits {
 		t.Errorf("no machine: %+v, %v", ans, ok)
 	}
 }

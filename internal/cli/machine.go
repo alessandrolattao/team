@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/alessandrolattao/team/internal/accounts"
 	"github.com/alessandrolattao/team/internal/cluster"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/ojson"
@@ -20,11 +22,12 @@ import (
 
 // localRepo is a repository with a session on this machine that is not done.
 type localRepo struct {
-	full     string
-	root     string   // its main checkout here
-	config   string   // the account its developers start on here: its tech lead's (CLAUDE_CONFIG_DIR), "" the default
-	techLead bool     // a tech lead of it is registered here
-	sessions []string // its sessions not done
+	full       string
+	root       string   // its main checkout here
+	config     string   // the account its sessions start on here (accounts.Choose), as CLAUDE_CONFIG_DIR: "" the default
+	techConfig string   // the account of its tech lead here, as CLAUDE_CONFIG_DIR
+	techLead   bool     // a tech lead of it is registered here
+	sessions   []string // its sessions not done
 }
 
 // localSession is one session's folder as the daemon reads it.
@@ -71,10 +74,10 @@ func rootOf(dir string, roots map[string]string) string {
 	return root
 }
 
-// localRepos are the repositories with a session here not done, by <owner>/<name>: the checkout and account of
-// its tech lead when one is registered here (a live one first), else of any of its sessions and the default
-// account.
-func localRepos(roots map[string]string) map[string]*localRepo {
+// localRepos are the repositories with a session here not done, by <owner>/<name>: the checkout of its tech lead
+// when one is registered here (a live one first), else of any of its sessions; and the account its sessions start
+// on, as the accounts file (m) and its tech lead here choose it.
+func localRepos(roots map[string]string, m accounts.Map) map[string]*localRepo {
 	out := map[string]*localRepo{}
 	for _, s := range localSessions() {
 		full := s.status.String("repo")
@@ -86,7 +89,7 @@ func localRepos(roots map[string]string) map[string]*localRepo {
 		r.sessions = append(r.sessions, s.id)
 		if s.status.String("role") == "tech-lead" {
 			if root := rootOf(s.cwd, roots); root != "" && (!r.techLead || state.Alive(s.id)) {
-				r.root, r.config, r.techLead = root, s.config, true
+				r.root, r.techConfig, r.techLead = root, s.config, true
 			}
 			continue
 		}
@@ -97,7 +100,9 @@ func localRepos(roots map[string]string) map[string]*localRepo {
 	for full, r := range out {
 		if r.root == "" {
 			delete(out, full)
+			continue
 		}
+		r.config = accounts.Choose(m, full, r.techConfig, r.techLead)
 	}
 	return out
 }
@@ -164,10 +169,59 @@ func windowOf(usage, window string) cluster.Window {
 	return w
 }
 
-// accountOf is an account as the presence carries it: the hash of its id, never its email, and its plan usage.
-func accountOf(config string) cluster.Account {
-	use := usageOf(config)
-	return cluster.Account{Hash: cluster.AccountHash(config), Default: config == "", H5: windowOf(use, "5h"), D7: windowOf(use, "7d")}
+// accountState is how an account stands on this machine: its CLAUDE_CONFIG_DIR ("" the default one), its name
+// (its folder with ~), whether its folder is missing, whether it is ready (and why not), and its plan usage as
+// clessidra --json gives it.
+type accountState struct {
+	config  string
+	name    string
+	missing bool
+	status  accounts.Status
+	usage   string
+}
+
+// loggedIn tells whether claude auth status says the account is logged in.
+func loggedIn(config string) bool {
+	res := proc.Cmd{Env: envOf(config)}.Run("claude", "auth", "status", "--json")
+	var st struct {
+		LoggedIn bool `json:"loggedIn"`
+	}
+	return res.OK() && json.Unmarshal([]byte(res.Stdout), &st) == nil && st.LoggedIn
+}
+
+// readAccount is how an account stands now: its folder, claude auth status on it, and its 5-hour window.
+func readAccount(config string) accountState {
+	st := accountState{config: config, name: accounts.Name(config)}
+	exists := fsx.IsDir(accounts.Folder(config))
+	in := false
+	if exists {
+		in = loggedIn(config)
+		st.usage = usageOf(config)
+	}
+	h5 := windowOf(st.usage, "5h")
+	st.missing = !exists
+	st.status = accounts.Check(exists, in, h5.RunOut(), usageAt(h5.ResetsAt, "5h"))
+	return st
+}
+
+// accountsOf are the accounts of this machine as its presence carries them: the hash of each one's id, never its
+// email, its folder with ~, whether it is ready, the owners the accounts file (m) lists for it, and its plan usage.
+// One whose folder is missing is carried only when the file lists it: not ready.
+func accountsOf(states []accountState, m accounts.Map) []cluster.Account {
+	var out []cluster.Account
+	for _, st := range states {
+		owners := m.Owners(st.name)
+		if st.missing && len(owners) == 0 {
+			continue
+		}
+		a := cluster.Account{Default: st.config == "", Folder: st.name, Ready: st.status.Ready, Missing: st.missing,
+			Owners: owners, H5: windowOf(st.usage, "5h"), D7: windowOf(st.usage, "7d")}
+		if !st.missing {
+			a.Hash = cluster.AccountHash(st.config)
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // liveIn tells whether the session is live as the daemon counts it, with that agent list: its heartbeat, or
@@ -176,23 +230,16 @@ func liveIn(id string, list []*ojson.Object) bool {
 	return state.Alive(id) || repo.RunningIn(list, id)
 }
 
-// presenceOf is the presence of this machine: its name, version, state and load, its accounts, and for each
-// repository with a session here its live sessions, the addresses of its sessions not done and its checkout. agents are the agent lists by account.
-func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*ojson.Object) cluster.Presence {
+// presenceOf is the presence of this machine: its name, version, state and load, its accounts (as accountsOf
+// carries them), for each repository with a session here its live sessions, the addresses of its sessions not
+// done, its checkout and that checkout's path, and the repositories whose path it cannot host. agents are the
+// agent lists by account.
+func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*ojson.Object, accts []cluster.Account, cannotHost []string) cluster.Presence {
 	cpu, ram := cluster.Load()
-	p := cluster.Presence{Machine: name, Version: Version, State: cluster.On, CPU: cpu, RAM: ram, Repos: []cluster.RepoLoad{}}
+	p := cluster.Presence{Machine: name, Version: Version, State: cluster.On, CPU: cpu, RAM: ram, Accounts: accts,
+		Repos: []cluster.RepoLoad{}, CannotHost: cannotHost}
 	if fsx.IsFile(clusterFile("paused")) {
 		p.State = cluster.Paused
-	}
-	configs := []string{""}
-	for _, r := range repos {
-		if r.techLead && !slices.Contains(configs, r.config) {
-			configs = append(configs, r.config)
-		}
-	}
-	slices.Sort(configs)
-	for _, c := range configs {
-		p.Accounts = append(p.Accounts, accountOf(c))
 	}
 	names := make([]string, 0, len(repos))
 	for full := range repos {
@@ -201,9 +248,9 @@ func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*o
 	slices.Sort(names)
 	for _, full := range names {
 		r := repos[full]
-		load := cluster.RepoLoad{Repo: full, TechLead: r.techLead, Sessions: []cluster.Session{}}
+		load := cluster.RepoLoad{Repo: full, TechLead: r.techLead, Sessions: []cluster.Session{}, Root: r.root}
 		if r.techLead {
-			load.Account = cluster.AccountHash(r.config)
+			load.Account = cluster.AccountHash(r.techConfig)
 		}
 		for _, id := range r.sessions {
 			// Where the nudges for the comments written to it go, live or not: a dead one reads them once resumed.
