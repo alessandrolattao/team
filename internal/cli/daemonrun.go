@@ -30,13 +30,15 @@ import (
 
 // request is what a team command asks the daemon on its socket, and what a daemon asks another one on
 // /team/control/1: the cluster's machines (list), a pause or a resume of a machine, the members list read again
-// (members), a start the user asked for (start).
+// (members), a start the user asked for (start), the nudge of a comment just written to those addresses (nudge,
+// on the socket only: daemonnudge.go).
 type request struct {
-	Op      string `json:"op"`
-	Machine string `json:"machine,omitempty"`
-	Repo    string `json:"repo,omitempty"`
-	Issue   string `json:"issue,omitempty"`
-	On      string `json:"on,omitempty"`
+	Op      string   `json:"op"`
+	Machine string   `json:"machine,omitempty"`
+	Repo    string   `json:"repo,omitempty"`
+	Issue   string   `json:"issue,omitempty"`
+	On      string   `json:"on,omitempty"`
+	To      []string `json:"to,omitempty"`
 }
 
 // reply is the daemon's answer: whether it was done, whether a start waits for its machine, what to say, and
@@ -90,6 +92,7 @@ type daemonState struct {
 	placed   map[string]time.Time       // issues placed lately, by <repo>#<n>
 	refused  cluster.Refusals           // the machines that refused an issue lately, or lost its take
 	cloning  map[string]*sync.Mutex     // one clone at a time per repository
+	runs     map[string]*oneAtATime     // one run at a time per repository: its cycle or a nudge's reading
 	knownWas string
 	leftOut  string // the repositories the scheduler last left out, the account unable to push to them
 
@@ -147,7 +150,7 @@ func daemonRun(io run.IO) error {
 	ctx, stop := signal.NotifyContext(io.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	d := &daemonState{io: io, ctx: ctx, name: machineHost(), born: clock.Now(), log: logFile, agents: map[string][]*ojson.Object{},
-		roots: map[string]string{}, placed: map[string]time.Time{}, refused: cluster.Refusals{}, cloning: map[string]*sync.Mutex{}, announce: make(chan struct{}, 1)}
+		roots: map[string]string{}, placed: map[string]time.Time{}, refused: cluster.Refusals{}, cloning: map[string]*sync.Mutex{}, runs: map[string]*oneAtATime{}, announce: make(chan struct{}, 1)}
 	if err := d.start(); err != nil {
 		d.say("the daemon did not start: " + err.Error())
 		return io.Fail(1, "the daemon did not start: "+err.Error())
@@ -206,6 +209,7 @@ func (d *daemonState) start() error {
 	}})
 	d.node.Handle(d.ctx, cluster.AssignProtocol, d.onAssign)
 	d.node.Handle(d.ctx, cluster.ControlProtocol, d.onControl)
+	d.node.Handle(d.ctx, cluster.NudgeProtocol, d.onNudge)
 	if os.Getenv("TEAM_MDNS") != "off" {
 		if _, err := d.node.FindByMDNS(d.ctx); err != nil {
 			d.say("mDNS does not run, only the known addresses are dialled: " + err.Error())
@@ -423,7 +427,8 @@ func (d *daemonState) handStarts(send func()) bool {
 }
 
 // repoCycles runs today's cycle (team dispatch) of each repository with a session here, in its main checkout
-// and on its account, and keeps writing the files the board reads of it (dispatcher.alive, dispatcher.version).
+// and on its account, once the reading a nudge asked for ends (oneAtATime), and keeps writing the files the board
+// reads of it (dispatcher.alive, dispatcher.version).
 func (d *daemonState) repoCycles() {
 	d.mu.Lock()
 	repos := localRepos(d.roots)
@@ -454,11 +459,18 @@ func (d *daemonState) repoCycles() {
 			_ = fsx.Write(filepath.Join(dir, "dispatcher.version"), Version+"\n")                           // written again at the next cycle
 		}
 		mark()
-		out := &lineLog{d: d, prefix: full + ": "}
-		if res := (proc.Cmd{Dir: r.root, Env: envOf(r.config), Stdout: out, Stderr: out}).Run(self(), "dispatch"); !res.OK() {
-			d.say(full + ": team dispatch exited " + strconv.Itoa(res.Code))
-		}
+		d.runsOf(full).run(func() { d.dispatchOf(r) })
 		mark()
+	}
+}
+
+// dispatchOf runs team dispatch with those arguments for a repository here, in its main checkout and on its
+// account, what it prints going to the daemon's log.
+func (d *daemonState) dispatchOf(r *localRepo, args ...string) {
+	out := &lineLog{d: d, prefix: r.full + ": "}
+	args = append([]string{"dispatch"}, args...)
+	if res := (proc.Cmd{Dir: r.root, Env: envOf(r.config), Stdout: out, Stderr: out}).Run(self(), args...); !res.OK() {
+		d.say(r.full + ": team " + strings.Join(args, " ") + " exited " + strconv.Itoa(res.Code))
 	}
 }
 
@@ -527,6 +539,8 @@ func (d *daemonState) serve(c net.Conn) {
 		ans = reply{OK: true, Text: "the members list is read again"}
 	case "start":
 		ans = d.askStart(req, true)
+	case "nudge":
+		ans = d.nudge(req)
 	default:
 		ans = reply{Text: "unknown request " + req.Op}
 	}

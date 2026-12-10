@@ -74,8 +74,13 @@ type cycle struct {
 //
 // The developers are started by the cluster's scheduler (team daemon), on the machine it places each issue on.
 //
-//	team dispatch      (from the main checkout)
-func dispatch(io run.IO, _ []string) error {
+//	team dispatch               (from the main checkout)
+//	team dispatch --comments    only 1, the new comments: what a nudge runs at once (team daemon)
+func dispatch(io run.IO, args []string) error {
+	onlyComments := len(args) == 1 && args[0] == "--comments"
+	if len(args) > 0 && !onlyComments {
+		return io.Fail(2, "usage: team dispatch [--comments]")
+	}
 	r, err := repo.Resolve(io, "team dispatch")
 	if err != nil {
 		return err
@@ -111,6 +116,9 @@ func dispatch(io run.IO, _ []string) error {
 	r.Listing() // the agent list, read once for the whole cycle
 
 	c.comments()
+	if onlyComments {
+		return nil
+	}
 	c.issues()
 	c.chatQuestions()
 	c.sessions()
@@ -432,6 +440,7 @@ func (c *cycle) chatQuestions() {
 			if !gh.RestBody(c.io.Cwd, body, "repos/"+c.r.Full+"/issues/"+issue+"/comments").OK() {
 				continue
 			}
+			nudge(c.r.Full, issue, "tech lead")
 			_ = fsx.Touch(asked + ".told") // asked again next time
 			state.Set(id, "others", "waits for tech lead: "+fsx.Line(asked, 4))
 			// The same wait as team comment's: the tech lead's answer ends it (hooks/sessions.tsx).

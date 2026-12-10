@@ -16,19 +16,15 @@ func (p Presence) Lists(repo, address string) bool {
 	return false
 }
 
-// RouteTo are the machines a message to that address of that repository goes to: every one that lists it, a
-// gone one too, which gets it once it is back (two machines with a tech lead of the repository both get it, as
-// each machine woke its own tech lead for a comment). ready is false while none of them is on or paused: the
-// message waits on the sender's machine, unrouted.
-func RouteTo(repo, address string, machines []Seen) (to []Seen, ready bool) {
+// RouteTo are the machines a nudge for that address of that repository goes to: every one on or paused that
+// lists it (two machines with a tech lead of the repository both get it, as each wakes its own tech lead for a
+// comment). A gone machine gets none: its cycle reads the comment once it is back.
+func RouteTo(repo, address string, machines []Seen) []Seen {
+	var to []Seen
 	for _, m := range machines {
-		if m.Lists(repo, address) {
+		if m.Status != Away && m.Lists(repo, address) {
 			to = append(to, m)
-			ready = ready || m.Status != Away
 		}
 	}
-	if !ready {
-		return nil, false
-	}
-	return to, true
+	return to
 }

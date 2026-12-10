@@ -18,8 +18,8 @@ func names(ms []Seen) []string {
 	return out
 }
 
-// A message goes to every machine that lists its recipient, a gone one too once one of them is on or paused; with
-// none on or paused, or none listing it, it waits.
+// A nudge goes to every machine on or paused that lists its recipient, whatever the case of the repository's name;
+// never to a gone one, nor to one that does not list it.
 func TestRouteTo(t *testing.T) {
 	machines := []Seen{
 		at("a", "P1", On, "tech lead", "dev #7"),
@@ -30,19 +30,17 @@ func TestRouteTo(t *testing.T) {
 	for _, c := range []struct {
 		repo, to string
 		want     []string
-		ready    bool
 	}{
-		{"test/repo", "tech lead", []string{"a", "c"}, true},
-		{"Test/Repo", "tech lead", []string{"a", "c"}, true},
-		{"test/repo", "dev #7", []string{"a", "b"}, true},
-		{"test/repo", "review #7", []string{"b"}, true},
-		{"test/repo", "dev #9", nil, false},
-		{"test/repo", "qa #7", nil, false},
-		{"other/repo", "tech lead", nil, false},
+		{"test/repo", "tech lead", []string{"a"}},
+		{"Test/Repo", "tech lead", []string{"a"}},
+		{"test/repo", "dev #7", []string{"a", "b"}},
+		{"test/repo", "review #7", []string{"b"}},
+		{"test/repo", "dev #9", nil},
+		{"test/repo", "qa #7", nil},
+		{"other/repo", "tech lead", nil},
 	} {
-		to, ready := RouteTo(c.repo, c.to, machines)
-		if got := names(to); !slices.Equal(got, c.want) || ready != c.ready {
-			t.Errorf("%s %q: to %v ready %v, want %v %v", c.repo, c.to, got, ready, c.want, c.ready)
+		if got := names(RouteTo(c.repo, c.to, machines)); !slices.Equal(got, c.want) {
+			t.Errorf("%s %q: to %v, want %v", c.repo, c.to, got, c.want)
 		}
 	}
 }

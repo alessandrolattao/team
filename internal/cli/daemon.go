@@ -55,7 +55,7 @@ func daemonRunning() bool {
 // daemon is the one long-running process of the team on this machine, for every repository: this machine in
 // the cluster (its presence, the scheduler when it is its turn, the issues assigned to it) and, for each
 // repository with a session here, today's cycle (team dispatch: the comments to its sessions, the inbox, the
-// board's summary). The user service runs it (team daemon, no argument): it starts at login and goes on with
+// board's summary) and the readings of its comments the nudges ask for (daemonnudge.go). The user service runs it (team daemon, no argument): it starts at login and goes on with
 // no Claude Code session open.
 //
 //	team daemon           the daemon itself, as the service runs it

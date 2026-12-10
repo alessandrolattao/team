@@ -206,7 +206,7 @@ func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*o
 			load.Account = cluster.AccountHash(r.config)
 		}
 		for _, id := range r.sessions {
-			// Where the messages to it go, live or not: a dead one reads them once resumed.
+			// Where the nudges for the comments written to it go, live or not: a dead one reads them once resumed.
 			switch a := repo.AddressOf(id); {
 			case a == "tech lead", strings.HasPrefix(a, "dev #"), strings.HasPrefix(a, "review #"), strings.HasPrefix(a, "qa #"):
 				if !slices.Contains(load.Addresses, a) {

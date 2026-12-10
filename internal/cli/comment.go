@@ -47,7 +47,8 @@ func headerOf(from, to string, fyi bool) string {
 
 // comment writes a comment to a session of the team, on an issue or a pull request of this repository. The team
 // talks there: the comment wakes its recipient (hooks/sessions.tsx), and stays on the issue for whoever comes
-// next.
+// next. A session's machine reads it at once, nudged by the daemon here (daemonnudge.go), or at its minute's
+// cycle.
 //
 //	team comment <issue-or-pr> <to> [--fyi] [--repo <owner/name>] <<'EOF'
 //	the message
@@ -155,6 +156,9 @@ func comment(io run.IO, args []string) error {
 			"repos/"+elsewhere+"/issues/"+target+"/comments", "--jq", ".html_url")
 		io.OutRaw(res.Stdout)
 		io.ErrRaw(res.Stderr)
+		if res.OK() {
+			nudge(elsewhere, target, "tech lead")
+		}
 		return run.Status(res.Code)
 	}
 
@@ -175,6 +179,10 @@ func comment(io run.IO, args []string) error {
 	link := res.Out()
 	io.Println(link)
 	state.CommentedOn(me, issue, address)
+	// Its recipient, a session of the team: the user reads GitHub, another repository's tech lead its inbox.
+	if to != "you" && other == "" {
+		nudge(r.Full, issue, address)
+	}
 
 	first := ""
 	for l := range strings.SplitSeq(body, "\n") {

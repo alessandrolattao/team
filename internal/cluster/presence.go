@@ -62,7 +62,7 @@ func (w Window) RunOut() bool { return w.Outcome == "limit_reached" }
 
 // RepoLoad is one repository on a machine: whether a tech lead is registered there and on which account (the
 // one its developers start on there), its live sessions, the addresses of its sessions not done, live or not
-// (where the messages to them go: "tech lead", "dev #42"), and its main checkout.
+// (where the nudges for the comments written to them go: "tech lead", "dev #42"), and its main checkout.
 type RepoLoad struct {
 	Repo      string    `json:"repo"`
 	TechLead  bool      `json:"tech_lead,omitempty"`

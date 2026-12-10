@@ -125,8 +125,9 @@ case "$*" in
 "api repos/"*"/issues/"*"/comments "*)
 	n=$(echo "$2" | sed -n 's#.*/issues/\([0-9]*\)/comments$#\1#p') id=$(next_id)
 	cat "$(F=body field "$@" | sed 's/^@//')" >"$G/comments/$n.$id"
-	# The repository a comment went to, beside it.
+	# The repository a comment went to, beside it, and when it was written.
 	echo "$n.$id $(echo "$2" | cut -d/ -f2,3)" >>"$G/comment-repos"
+	echo "$n.$id $(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$G/comment-times"
 	J=$(jq -n --arg u "https://github.com/test/repo/issues/$n#issuecomment-$id" '{html_url: $u}') answer "$@" ;;
 "api repos/"*"/issues/"*"/labels "*) echo "$(echo "$2" | sed -n 's#.*/issues/\([0-9]*\)/labels$#\1#p') $(F='labels[]' field "$@")" >>"$G/labels-added" ;;
 "api repos/"*"/labels "*) echo "$(F=name field "$@") $(F=color field "$@")" >>"$G/labels-created" ;;
@@ -237,9 +238,20 @@ case "$*" in
 "api --paginate repos/test/repo/issues?state=all&since="*) [ ! -f "$G/repo-issues.json" ] || jq -r "$5" "$G/repo-issues.json" ;;
 "api --paginate repos/test/repo/issues/comments?since="*)
 	# A JSON listing is answered as GitHub does: the comments updated since the cursor, edits too, through the
-	# caller's --jq filter. Otherwise the rows that filter would give.
-	if [ -f "$G/repo-comments.json" ]; then
-		s=$(printf '%s' "$3" | sed -n 's/.*since=\([^&]*\).*/\1/p')
+	# caller's --jq filter. With live-comments, the comments written on the issues it names, from comments/;
+	# otherwise the rows that filter would give.
+	s=$(printf '%s' "$3" | sed -n 's/.*since=\([^&]*\).*/\1/p')
+	if [ -f "$G/live-comments" ]; then
+		for n in $(cat "$G/live-comments"); do
+			for f in "$G/comments/$n".*; do
+				[ -f "$f" ] || continue
+				c=$(grep "^${f##*/} " "$G/comment-times" | cut -d' ' -f2)
+				jq -n --rawfile b "$f" --arg c "$c" --arg n "$n" --argjson id "${f##*.}" '{id: $id, created_at: $c, updated_at: $c,
+					user: {login: "tester"}, issue_url: "https://api.github.com/repos/test/repo/issues/\($n)",
+					html_url: "https://github.com/test/repo/issues/\($n)#issuecomment-\($id)", body: $b}'
+			done
+		done | jq -s --arg s "$s" '[.[] | select(.updated_at >= $s)]' | jq -r "$5"
+	elif [ -f "$G/repo-comments.json" ]; then
 		jq --arg s "$s" '[.[] | select(.updated_at >= $s)]' "$G/repo-comments.json" | jq -r "$5"
 	else
 		cat "$G/repo-comments.tsv" 2>/dev/null
@@ -866,8 +878,13 @@ rm -rf "${S:?}/$DEV47" "${S:?}/$QA47"
 echo "== team dispatch: a question left in a chat goes to the tech lead after 5 minutes"
 date +%s >"$S/$DEV2/idle"
 printf '%s\n%s\n%s\n%s\n' "$(($(date +%s) - 400))" "Quale porta uso?" 43 "Quale porta uso?" >"$S/$DEV2/asked"
-rm -f "$G/repo-comments.tsv"
+printf '124\t%s\ttester\t43\thttps://x/43#c124\t-\t**tech lead → dev #43**\tsolo i commenti\n' "$(date +%s)" >"$G/repo-comments.tsv"
 : >"$G/rest.log"
+team dispatch --comments >/dev/null 2>&1
+ok "team dispatch --comments, what a nudge runs, reads the comments only: one wakes its reader, the question in the chat stays" "$(grep -c 'c124' "$S/$DEV2/wake") $(wc -l <"$G/rest.log" | tr -d ' ') $([ -f "$S/$DEV2/asked.told" ] && echo told || echo stays)" "1 0 stays"
+out=$(team dispatch --all 2>&1); code=$?
+ok "team dispatch takes --comments, nothing else" "$code | $out" "2 | usage: team dispatch [--comments]"
+rm -f "$G/repo-comments.tsv"
 team dispatch >/dev/null 2>&1
 last=$(ls -t "$G/comments" | head -1)
 ok "posted to the tech lead" "$(head -1 "$G/comments/$last")" "**dev #43 → tech lead**"
@@ -2143,10 +2160,11 @@ as_machine() {
 	shift
 	XDG_STATE_HOME="$M/$m/state" XDG_DATA_HOME="$M/$m/data" TEAM_MACHINE="$m" "$@"
 }
-# start_daemon <machine> [<peers>]: that machine's daemon, detached, what it prints kept in daemon.out beside it.
+# start_daemon <machine> [<peers>] [<cycle>]: that machine's daemon, detached, its minute <cycle> seconds long (1
+# by default), what it prints kept in daemon.out beside it.
 start_daemon() {
 	mkdir -p "$M/$1/state" "$M/$1/data"
-	as_machine "$1" env TEAM_PORT=0 TEAM_LOOPBACK=on TEAM_MDNS=off TEAM_PEERS="${2:-}" DAEMON_CYCLE=1 \
+	as_machine "$1" env TEAM_PORT=0 TEAM_LOOPBACK=on TEAM_MDNS=off TEAM_PEERS="${2:-}" DAEMON_CYCLE="${3:-1}" \
 		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/test/repo.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:test/repo.git" \
 		sh -c 'cd / && team daemon >>"$0" 2>&1 </dev/null & echo $!' "$M/$1/daemon.out" >"$M/$1/pid"
 }
@@ -2330,6 +2348,112 @@ dump_logs "$failed_before" box-a box-b box-c
 printf '%s\n' "$saved_queue" >"$G/queue"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 rm -f "$T/bg-unique" "$G"/develop-7*
+
+echo "== team daemon: a comment to a session of another machine wakes it at once, nudged"
+# box-d has the developer of #75, box-e the tech lead, each in its clone of test/repo, both live; their minute is 5
+# minutes long, so before it only a nudge has a comment read. The fake GitHub lists the comments written on #75.
+saved_queue=$(cat "$G/queue")
+: >"$G/queue"
+echo 75 >"$G/live-comments"
+failed_before=$fail
+TLE=11111111-0000-0000-0000-00000000000e
+DVD=22222222-0000-0000-0000-000000000d75
+for m in box-d box-e; do
+	mkdir -p "$M/$m"
+	git clone -q "$T/test/repo.git" "$M/$m/repo"
+done
+(cd "$M/box-e/repo" && as_machine box-e team role "$TLE" tech-lead >/dev/null)
+(cd "$M/box-d/repo" && as_machine box-d team role "$DVD" dev 75 75-nudge >/dev/null)
+date +%s >"$M/box-e/state/team/sessions/$TLE/alive"
+date +%s >"$M/box-d/state/team/sessions/$DVD/alive"
+# as_session <machine> <session> <command...>: the command in that session, in that machine's clone.
+as_session() {
+	m=$1 sid=$2
+	shift 2
+	(cd "$M/$m/repo" && as_machine "$m" env CLAUDE_CODE_SESSION_ID="$sid" "$@")
+}
+# lists <machine> <of> <address>: that machine sees the other one has that session of test/repo.
+lists() { [ "$(view "$1" "[.members[] | select(.machine == \"$2\") | .presence.repos[]? | select(.repo == \"test/repo\") | .addresses[]?] | any(. == \"$3\")")" = true ]; }
+# wake_of <machine> <session>: the wake lines of that session, without their time.
+wake_of() { cut -f2- "$M/$1/state/team/sessions/$2/wake" 2>/dev/null; }
+# read_once <machine>: that machine's cycle of test/repo has run once, at its daemon's start, and ended.
+read_once() { [ -f "$M/$1/state/team/repos/test_repo/comments.since" ] && [ ! -d "$M/$1/state/team/repos/test_repo/dispatch.lock" ]; }
+# link_of_last: the link of the last comment written on #75.
+link_of_last() { f=$(ls -t "$G/comments/75."* | head -1) && echo "https://github.com/test/repo/issues/75#issuecomment-${f##*.}"; }
+# A daemon reads the members list when it starts, then at each minute: box-d joins it once first, so each one lets
+# the other in from its start.
+start_daemon box-d
+waits 20 eval 'dlog box-d | grep -q "on the members list as box-d"'
+kill "$(cat "$M/box-d/state/team/cluster/daemon.pid")"
+p=$(cat "$M/box-d/pid")
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+start_daemon box-e "" 300
+waits 20 eval 'dlog box-e | grep -q " listening on "'
+start_daemon box-d "$(addr box-e)" 300
+waits 60 eval 'lists box-d box-e "tech lead" && lists box-e box-d "dev #75" && read_once box-d && read_once box-e'
+ok "each machine's presence names its sessions, where the nudges for them go" "$(lists box-d box-e 'tech lead' && echo yes) $(lists box-e box-d 'dev #75' && echo yes)" "yes yes"
+
+out=$(echo "Su quale porta ascolta il servizio 75?" | as_session box-d "$DVD" team comment 75 "tech lead"); code=$?
+link=$(link_of_last)
+ok "a developer's comment to the tech lead of another machine: a GitHub comment, its link only printed" "$code | $out | $(head -1 "$G/comments/75.${link##*-}")" "0 | $link | **dev #75 → tech lead**"
+waits 10 eval 'wake_of box-e "$TLE" | grep -q "porta ascolta"'
+ok "nudged, the tech lead's machine reads it at once: woken within seconds, long before its 5-minute cycle" "$(wake_of box-e "$TLE")" "dev #75 on #75${tab}Su quale porta ascolta il servizio 75?${tab}$link"
+waits 5 eval 'dlog box-d | grep -q "nudge for tech lead of test/repo#75 to box-e: "'
+ok "the daemon that sent the nudge logs where it went, the one that got it what it does" "$(dlog box-d | grep -c '^.* nudge for tech lead of test/repo#75 to box-e: box-e reads the comments of test/repo$') $(dlog box-e | grep -c '^.* nudge for test/repo#75 from box-d: box-e reads the comments of test/repo$')" "1 1"
+
+out=$(echo "La 4000" | as_session box-e "$TLE" team comment 75 dev)
+link=$(link_of_last)
+waits 10 eval 'wake_of box-d "$DVD" | grep -q "La 4000"'
+# Its link first: then what team comment says of a developer with no session on this machine, as ever.
+ok "the tech lead's answer wakes the developer of the other machine within seconds" "$(printf '%s\n' "$out" | head -1) | $(wake_of box-d "$DVD")" "$link | tech lead on #75${tab}La 4000${tab}$link"
+
+: >"$M/box-d/state/team/sessions/$DVD/wake"
+printf 'Nota per il registro\n' | as_session box-e "$TLE" team note 75 >/dev/null
+link=$(link_of_last)
+waits 10 eval 'wake_of box-d "$DVD" | grep -q "Nota per il registro"'
+ok "a note for the record wakes the issue's developer on the other machine within seconds" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}Nota per il registro${tab}$link"
+
+# A question left in the developer's chat, which a cycle on box-d (run here by hand) posts to the tech lead.
+: >"$M/box-e/state/team/sessions/$TLE/wake"
+date +%s >"$M/box-d/state/team/sessions/$DVD/idle"
+printf '%s\n%s\n%s\n%s\n' "$(($(date +%s) - 400))" "Quale porta uso?" 75 "Quale porta uso?" >"$M/box-d/state/team/sessions/$DVD/asked"
+(cd "$M/box-d/repo" && as_machine box-d team dispatch >/dev/null 2>&1)
+link=$(link_of_last)
+waits 10 eval 'wake_of box-e "$TLE" | grep -q "own chat"'
+ok "the question left in a chat, posted by the cycle, wakes the tech lead on the other machine within seconds" "$(head -1 "$G/comments/75.${link##*-}") | $(wake_of box-e "$TLE")" "**dev #75 → tech lead** | dev #75 on #75${tab}Asked in its own chat:${tab}$link"
+rm -f "$M/box-d/state/team/sessions/$DVD/idle" "$M/box-d/state/team/sessions/$DVD/asked"*
+
+# box-e's daemon stops: no nudge reaches it, and the cycle of its daemon, started again, wakes its tech lead.
+: >"$M/box-e/state/team/sessions/$TLE/wake"
+p=$(cat "$M/box-e/state/team/cluster/daemon.pid")
+kill "$p"
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+out=$(echo "Ci sei?" | as_session box-d "$DVD" team comment 75 "tech lead"); code=$?
+link=$(link_of_last)
+sleep 3
+ok "to a machine whose daemon stopped: the comment is written, its link only printed, and nobody is woken there" "$code | $out | $(wake_of box-e "$TLE" | wc -l | tr -d ' ')" "0 | $link | 0"
+start_daemon box-e "$(addr box-d)" 300
+waits 30 eval 'wake_of box-e "$TLE" | grep -q "Ci sei?"'
+ok "started again, its daemon's cycle wakes the tech lead with it" "$(wake_of box-e "$TLE")" "dev #75 on #75${tab}Ci sei?${tab}$link"
+
+# box-d's daemon stops: a comment written there goes to GitHub all the same, at once, its link only printed.
+p=$(cat "$M/box-d/state/team/cluster/daemon.pid")
+kill "$p"
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+t0=$(date +%s)
+out=$(echo "Daemon fermo" | as_session box-d "$DVD" team comment 75 "tech lead" 2>&1); code=$?
+ok "with the daemon down, team comment prints the comment's link only, and does not wait" "$code | $out | $(($(date +%s) - t0 <= 2))" "0 | $(link_of_last) | 1"
+for m in box-d box-e; do
+	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
+	[ -z "$p" ] || kill "$p" 2>/dev/null
+done
+for m in box-d box-e; do
+	p=$(cat "$M/$m/pid")
+	waits 10 eval '! kill -0 "$p" 2>/dev/null'
+done
+dump_logs "$failed_before" box-d box-e
+printf '%s\n' "$saved_queue" >"$G/queue"
+rm -f "$G/live-comments"
 
 echo "== a repository gh cannot resolve"
 cd "$ROOT" || exit 1
@@ -2928,8 +3052,8 @@ ok "a first 5xx answer is tried again, and the second try posts it" "$code $(wc 
 ok "the same body both times, and only the link printed" "$(cut -d' ' -f2 "$G/rest.log" | sort -u) $out $(cat "$T/rest.err")" "repos/test/repo/issues/42/comments https://github.com/test/repo/issues/42#issuecomment-${last#42.} "
 : >"$G/rest.log"
 printf '%s\n' "error connecting to api.github.com" 'Post "https://api.github.com/repos/test/repo/issues/42/comments": dial tcp: connect: connection refused' >"$G/fail-next"
-echo "Ci sei?" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" --fyi >/dev/null 2>&1; code=$?
-ok "a connection that fails is tried again too, 3 tries in all" "$code $(wc -l <"$G/rest.log") $(head -1 "$G/comments/$(ls -t "$G/comments" | head -1)")" "0 3 **dev #42 → tech lead** · fyi"
+echo "Ci sei?" | team comment 42 "tech lead" --fyi >/dev/null 2>&1; code=$?
+ok "a connection that fails is tried again too, 3 tries in all" "$code $(wc -l <"$G/rest.log") $(head -1 "$G/comments/$(ls -t "$G/comments" | head -1)")" "0 3 **team → tech lead** · fyi"
 : >"$G/rest.log"
 echo "gh: Validation Failed (HTTP 422)" >"$G/fail-next"
 out=$(printf 'x\n' | team note 42 2>"$T/rest.err"); code=$?

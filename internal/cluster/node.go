@@ -30,12 +30,12 @@ import (
 
 // The protocols of the streams between two machines, one JSON request and one JSON answer each: the scheduler
 // assigning an issue to a machine, a command to a machine (pause, resume, a start the user asked for, to the
-// scheduler's machine; the messages of an issue it has), and a message between two sessions of the team, to
-// the machine of its recipient, which acknowledges it.
+// scheduler's machine), and the nudge of a comment just written, to the machines of its recipient, which read
+// that repository's comments at once.
 const (
 	AssignProtocol  protocol.ID = "/team/assign/1"
 	ControlProtocol protocol.ID = "/team/control/1"
-	MessageProtocol protocol.ID = "/team/msg/1"
+	NudgeProtocol   protocol.ID = "/team/nudge/1"
 )
 
 // Port is the port the cluster listens on, TCP and QUIC (TEAM_PORT overrides it); MDNSService is the mDNS

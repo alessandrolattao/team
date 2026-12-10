@@ -664,10 +664,10 @@ func leave(target, kind, from, body string) error {
 // note is a comment for the record, written to nobody in particular: an issue's `## Technical decisions`,
 // findings, what was settled. It goes out with the user's GitHub account, as every comment of the team, so a
 // hidden last line signs it (`<!-- team · <address> -->`): the plugin then knows it is not the user's, wakes
-// nobody for its author, and tells the developer, the reviewer and the QA agent of that issue. The session's
-// `commented` records it (state.CommentedOn): a wake for a comment written on that thread before is not
-// delivered, unless the tech lead wrote it, always delivered to the other sessions; in a tech lead, only for
-// one of the user's.
+// nobody for its author, and tells the developer, the reviewer and the QA agent of that issue, their machines
+// nudged (daemonnudge.go). The session's `commented` records it (state.CommentedOn): a wake for a comment
+// written on that thread before is not delivered, unless the tech lead wrote it, always delivered to the other
+// sessions; in a tech lead, only for one of the user's.
 //
 //	team note <issue-or-pr> [--repo <owner/name>] [--close] <<'EOF'
 //	## Technical decisions
@@ -722,6 +722,9 @@ func note(io run.IO, args []string) error {
 		res := gh.RestBody(io.Cwd, body+"\n\n<!-- team · "+r.SignerElsewhere()+" -->\n", "repos/"+elsewhere+"/issues/"+target+"/comments", "--jq", ".html_url")
 		io.OutRaw(res.Stdout)
 		io.ErrRaw(res.Stderr)
+		if res.OK() {
+			nudge(elsewhere, target, "tech lead")
+		}
 		return run.Status(res.Code)
 	}
 	res := gh.RestBody(io.Cwd, body+"\n\n<!-- team · "+repo.AddressOf(me)+" -->\n", "repos/"+r.Full+"/issues/"+target+"/comments", "--jq", ".html_url")
@@ -730,7 +733,10 @@ func note(io run.IO, args []string) error {
 	if !res.OK() {
 		return run.Exit(res.Code)
 	}
-	state.CommentedOn(me, r.ThreadOf(target), "")
+	issue := r.ThreadOf(target)
+	state.CommentedOn(me, issue, "")
+	// A note for the record wakes the issue's developer, reviewer and QA agent.
+	nudge(r.Full, issue, "dev #"+issue, "review #"+issue, "qa #"+issue)
 	if !closeIt {
 		return nil
 	}
