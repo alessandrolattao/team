@@ -229,3 +229,21 @@ func TestPlaceRequestedWithATake(t *testing.T) {
 		t.Errorf("no machine: %+v, %v", ans, ok)
 	}
 }
+
+// A daemon that just started runs no scheduler round for one presence expiry: it hears the others first.
+func TestHeardOthersAfterOnePresenceExpiry(t *testing.T) {
+	fake := clock.NewFake(time.Date(2026, 5, 10, 15, 0, 0, 0, time.UTC))
+	defer clock.Use(fake)()
+	d := &daemonState{born: clock.Now()}
+	if d.heardOthers() {
+		t.Fatal("a daemon just started runs the scheduler")
+	}
+	fake.Advance(cluster.Gone - time.Second)
+	if d.heardOthers() {
+		t.Fatalf("a daemon started %v ago runs the scheduler", cluster.Gone-time.Second)
+	}
+	fake.Advance(time.Second)
+	if !d.heardOthers() {
+		t.Fatalf("a daemon started %v ago still waits", cluster.Gone)
+	}
+}

@@ -77,6 +77,7 @@ type daemonState struct {
 	me   string
 	node *cluster.Node
 	gate *cluster.Gater
+	born time.Time // when it started
 
 	logMu sync.Mutex
 	log   *os.File
@@ -144,7 +145,7 @@ func daemonRun(io run.IO) error {
 	_ = fsx.Write(clusterFile("daemon.version"), Version+"\n") // the board shows no version then
 	ctx, stop := signal.NotifyContext(io.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	d := &daemonState{io: io, ctx: ctx, name: machineHost(), log: logFile, agents: map[string][]*ojson.Object{},
+	d := &daemonState{io: io, ctx: ctx, name: machineHost(), born: clock.Now(), log: logFile, agents: map[string][]*ojson.Object{},
 		roots: map[string]string{}, placed: map[string]time.Time{}, refused: cluster.Refusals{}, cloning: map[string]*sync.Mutex{}, announce: make(chan struct{}, 1)}
 	if err := d.start(); err != nil {
 		d.say("the daemon did not start: " + err.Error())
@@ -378,7 +379,7 @@ func (d *daemonState) writeCluster() {
 
 // cycles is the daemon's minute (DAEMON_CYCLE, in seconds, for the tests): the members list, every
 // repository's cycle here, the starts waiting (handed to the scheduler beside it), and the scheduler when this
-// machine runs it.
+// machine runs it, once it has heard the others.
 func (d *daemonState) cycles() error {
 	path := self()
 	for {
@@ -393,7 +394,7 @@ func (d *daemonState) cycles() error {
 		d.repoCycles()
 		alive()
 		d.handStarts(d.sendStarts)
-		if s, ok := cluster.SchedulerOf(d.node.Table.All()); ok && s.Peer == d.me {
+		if s, ok := cluster.SchedulerOf(d.node.Table.All()); ok && s.Peer == d.me && d.heardOthers() {
 			d.schedule()
 		}
 		if clock.Sleep(d.ctx, envSeconds("DAEMON_CYCLE", 60)) != nil {
@@ -401,6 +402,11 @@ func (d *daemonState) cycles() error {
 		}
 	}
 }
+
+// heardOthers tells whether the daemon has run for one presence expiry (cluster.Gone), long enough to hear the
+// other machines: before, it sees only itself and would take itself for the scheduler, so machines started
+// together would each place every workable issue on themselves.
+func (d *daemonState) heardOthers() bool { return clock.Now().Sub(d.born) >= cluster.Gone }
 
 // handStarts runs send, the hand-off of the starts waiting to the scheduler, beside the cycle: a scheduler slow
 // or silent never delays the daemon's minute. While one hand-off runs, the next cycles start none; false then.
