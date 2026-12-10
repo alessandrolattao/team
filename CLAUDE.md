@@ -15,6 +15,8 @@ The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout'
 - `claude plugin test .`: the hooks module's tests, `hooks/*.test.tsx`;
 - `claude plugin validate .`.
 
+The hook runs the whole of `tests/e2e.sh` at every push, so a developer does not run the whole suite again just before `team push`; while testing, the developer runs what its change needs.
+
 When the hooks module changes, run its type-check yourself before pushing, as the plugin-authoring skill says: `tsc -p .` once the engine has laid its types in `.claude-plugin/types/`; otherwise with the `tsconfig.json` the skill's `claude-code.d.ts` gives in its header, kept outside the checkout, its `include` naming that file, `hooks` and `types`.
 
 `tests/e2e.sh` prints its failures and ends with `passed=<n> failed=<n>`, exiting non-zero when any fails. The only workflow is the release's, on tags (see Releases): the checks of every other push run on the developer's machine.
