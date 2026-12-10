@@ -1,0 +1,120 @@
+# The release of the team plugin, from its tag. The push of v<version> (team push <issue> --tag v<version>)
+# runs the checks of CLAUDE.md, "Before pushing", and only when all of them pass builds team for the four
+# platforms, with their checksums, creates the GitHub release that install.sh installs from, and checks that
+# install.sh installs it.
+# Run by hand with dry_run, on a branch or a tag, it does everything but create the release (and install it):
+#   gh workflow run release.yml --ref <branch> -f dry_run=true
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Everything but the release
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    # bash with pipefail: a download that fails in a pipe fails its step.
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history and its tags: the notes are the commits since the previous v* tag.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Before any check, the tag against the version: the tag is v + version in .claude-plugin/plugin.json,
+      # and the marketplace's entry for the plugin names it, so the marketplace never names a release that is
+      # not there. A release comes only from its tag; a dry run on a branch takes the tag its version gets.
+      - name: Tag and version
+        id: tag
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          name=$(jq -r '.name // empty' .claude-plugin/plugin.json)
+          version=$(jq -r '.version // empty' .claude-plugin/plugin.json)
+          [ -n "$name" ] && [ -n "$version" ] || { echo "::error::no name or version in .claude-plugin/plugin.json"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=$GITHUB_REF_NAME
+          elif [ "$DRY_RUN" = true ]; then
+            tag=v$version
+          else
+            echo "::error::a release comes only from its tag: $GITHUB_REF_NAME is a branch (dry_run runs everything but the release)"
+            exit 1
+          fi
+          [ "$tag" = "v$version" ] || { echo "::error::the tag $tag is not v + version in .claude-plugin/plugin.json ($version)"; exit 1; }
+          ref=$(jq -r --arg n "$name" '.plugins[] | select(.name == $n) | .source.ref // empty' .claude-plugin/marketplace.json)
+          [ "$ref" = "$tag" ] || { echo "::error::the marketplace's entry for $name names ${ref:-no tag}, not $tag"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+      # The checks of the pre-push hook, .githooks/pre-push.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go vet ./...
+        run: go vet ./...
+      - name: go test ./...
+        run: go test ./...
+      - name: golangci-lint run
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+      - name: sh tests/e2e.sh
+        run: sh tests/e2e.sh
+      - name: Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - name: claude plugin test .
+        run: claude plugin test .
+      - name: claude plugin validate .
+        run: claude plugin validate .
+
+      # The binaries and their checksums, as CLAUDE.md, "Releases", builds them.
+      - name: Build
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS=${p%/*} GOARCH=${p#*/} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "dist/team_${p%/*}_${p#*/}" ./cmd/team
+          done
+          (cd dist && sha256sum team_* >checksums.txt)
+          cat dist/checksums.txt
+
+      # The notes: the subjects of the commits since the previous v* tag, one per line.
+      - name: Notes
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null) || prev=""
+          git log --format='- %s' ${prev:+"$prev..HEAD"} >"$RUNNER_TEMP/notes.md"
+          echo "since ${prev:-the first commit}:"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: gh release create "$TAG" dist/team_* dist/checksums.txt --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
+
+      # The release installs: install.sh <version> into a temporary folder, here on the runner (it also registers
+      # the daemon's service, which goes with the runner), and the team it installed prints the version.
+      - name: install.sh <version>
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          dir=$(mktemp -d)
+          TEAM_BIN_DIR=$dir sh install.sh "$VERSION"
+          got=$("$dir/team" version)
+          [ "$got" = "$VERSION" ] || { echo "::error::the team install.sh installed says $got, not $VERSION"; exit 1; }

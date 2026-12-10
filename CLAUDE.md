@@ -17,7 +17,7 @@ The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout'
 
 When the hooks module changes, run its type-check yourself before pushing, as the plugin-authoring skill says: `tsc -p .` once the engine has laid its types in `.claude-plugin/types/`; otherwise with the `tsconfig.json` the skill's `claude-code.d.ts` gives in its header, kept outside the checkout, its `include` naming that file, `hooks` and `types`.
 
-`tests/e2e.sh` prints its failures and ends with `passed=<n> failed=<n>`, exiting non-zero when any fails. There is no CI workflow: the checks run on the developer's machine.
+`tests/e2e.sh` prints its failures and ends with `passed=<n> failed=<n>`, exiting non-zero when any fails. The only workflow is the release's, on tags (see Releases): the checks of every other push run on the developer's machine.
 
 ## Tests go with the change
 
@@ -36,16 +36,8 @@ For the tech lead and the developers of this repository.
 - A release has no issue of its own: on the user's yes, it rides on the push of one issue of the batch, which the tech lead names and blocks (`team block`) by the other issues of the batch, so it is pushed last. The tech lead writes it, the version and that list as its notes, in that issue's `## Technical decisions`.
 - That issue's developer commits the version: `version` in `.claude-plugin/plugin.json` set to `<version>`, and the marketplace's plugin entry in `.claude-plugin/marketplace.json` set to `"source": { "source": "github", "repo": "alessandrolattao/team", "ref": "v<version>" }`.
 - The release's push is `team push <issue> --tag v<version>`: it tags `v<version>` the head it pushes and pushes the default branch and the tag in one atomic push, so the marketplace on the default branch never names a tag that does not exist.
-- Then the binaries, from the tag, for the four platforms (`linux` and `darwin`, `amd64` and `arm64`), and their checksums, which `install.sh` checks:
-
-  ```sh
-  for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-    GOOS=${p%/*} GOARCH=${p#*/} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=<version>" -o "dist/team_${p%/*}_${p#*/}" ./cmd/team
-  done
-  (cd dist && sha256sum team_* > checksums.txt)
-  ```
-
-- Then the GitHub release with those files attached, `gh release create v<version> dist/team_* dist/checksums.txt`, the list of what was pushed since the last `v*` tag as its notes. `install.sh` installs from it: a plugin whose release has no binaries cannot install its `team`.
+- The tag's push starts the release's workflow, `.github/workflows/release.yml`. Before any check, the tag must be `v` + `version` of `.claude-plugin/plugin.json` and the marketplace's plugin entry must name it; then it runs the checks of "Before pushing", and only when all of them pass it builds `team` for the four platforms (`linux` and `darwin`, `amd64` and `arm64`) with their checksums, which `install.sh` checks, creates the GitHub release with them attached, the subjects of the commits since the previous `v*` tag as its notes, and checks on its runner that `install.sh <version>` installs it and `team version` prints the version. `install.sh` installs from that release: a plugin whose release has no binaries cannot install its `team`.
+- The developer follows the tag's run with `team main-ci <sha> --wait`, the commit `team push` pushed, and closes the issue once it is GREEN: the release is published and installs.
 - Until the first release the marketplace keeps `"source": "./"`; the first release switches it to the tag.
 - The board's update check reads `version` on the default branch, which changes only with a release.
 
