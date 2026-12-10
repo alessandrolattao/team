@@ -262,7 +262,8 @@ func (d *daemonState) checkoutOf(full string) (root, config string, err error) {
 }
 
 // requestedStart places a start the user asked for (team start-dev), on the scheduler's machine: ahead of the
-// queue, the issue need not be workable; it is refused when the issue is closed, has a developer or is taken.
+// queue, the issue need not be workable; it is refused when the issue is closed, has a developer or is taken by
+// another machine than the one it is placed on.
 // When its machine (or any eligible one) is not available, it waits.
 func (d *daemonState) requestedStart(req request) reply {
 	if !repo.IsRepoName(req.Repo) {
@@ -284,25 +285,41 @@ func (d *daemonState) requestedStart(req request) reply {
 			return reply{Text: n + " already has a developer, on " + m.Machine}
 		}
 	}
+	held := ""
 	if t := takes(quiet(d.io, nil), &repo.Repo{Full: req.Repo}, req.Issue); len(t) > 0 {
-		return reply{Text: n + " is taken by " + t[0].host}
+		held = t[0].host
 	}
-	placed, waiting := cluster.Place([]cluster.Issue{issue}, machines, d.refusals(), clock.Now())
-	if len(waiting) > 0 || len(placed) == 0 {
-		if req.On != "" {
-			return reply{Waits: true, Text: n + " waits for " + req.On}
-		}
-		return reply{Waits: true, Text: n + " waits for a machine"}
+	a, ans, ok := placeRequested(issue, held, machines, d.refusals(), clock.Now())
+	if !ok {
+		return ans
 	}
 	d.recently(issue.Key())
-	d.say("scheduler: placed " + issue.Key() + " on " + placed[0].Machine + ", as asked")
-	ans := d.assign(placed[0], true)
+	d.say("scheduler: placed " + issue.Key() + " on " + a.Machine + ", as asked")
+	ans = d.assign(a, true)
 	if ans.OK {
-		ans.Text = n + " started on " + placed[0].Machine + ": " + ans.Text
+		ans.Text = n + " started on " + a.Machine + ": " + ans.Text
 	} else {
-		ans.Text = n + " not started on " + placed[0].Machine + ": " + ans.Text
+		ans.Text = n + " not started on " + a.Machine + ": " + ans.Text
 	}
 	return ans
+}
+
+// placeRequested places a start the user asked for on the machine cluster.Place picks. A take standing (held,
+// the machine that holds it) counts as that machine's own when it is the one picked: it starts the issue, as
+// team claim take lets the machine that holds the take go on. Any other take refuses the start. Not placed, it
+// says why (refused, or waiting for its machine) and false.
+func placeRequested(issue cluster.Issue, held string, machines []cluster.Seen, refused cluster.Refusals, now time.Time) (cluster.Assignment, reply, bool) {
+	n := "#" + issue.Number
+	placed, _ := cluster.Place([]cluster.Issue{issue}, machines, refused, now)
+	switch {
+	case held != "" && (len(placed) == 0 || placed[0].Machine != held):
+		return cluster.Assignment{}, reply{Text: n + " is taken by " + held}, false
+	case len(placed) == 0 && issue.On != "":
+		return cluster.Assignment{}, reply{Waits: true, Text: n + " waits for " + issue.On}, false
+	case len(placed) == 0:
+		return cluster.Assignment{}, reply{Waits: true, Text: n + " waits for a machine"}, false
+	}
+	return placed[0], reply{}, true
 }
 
 // askStart hands a start the user asked for to the scheduler's machine and returns its answer. One that waits

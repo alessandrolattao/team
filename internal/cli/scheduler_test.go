@@ -192,3 +192,40 @@ func TestOneStartAtATime(t *testing.T) {
 		t.Fatalf("%d starts ran beside another one", overlaps.Load())
 	}
 }
+
+// A start the user asked for, of an issue whose take stands: started when the take is held by the machine it is
+// placed on (its own take), refused when another machine holds it; with no take, placed or waiting as usual.
+func TestPlaceRequestedWithATake(t *testing.T) {
+	on := func(machine, peerID string, sessions int) cluster.Seen {
+		r := cluster.RepoLoad{Repo: "acme/a"}
+		for range sessions {
+			r.Sessions = append(r.Sessions, cluster.Session{Role: "qa", Issue: "1"})
+		}
+		return cluster.Seen{Status: cluster.On, Presence: cluster.Presence{Machine: machine, Peer: peerID, State: cluster.On, Repos: []cluster.RepoLoad{r}}}
+	}
+	machines := []cluster.Seen{on("box-a", "P1", 0), on("box-b", "P2", 3)}
+	issue := cluster.Issue{Repo: "acme/a", Number: "7"}
+	for _, c := range []struct {
+		name, held, on string
+		machine, said  string
+		waits          bool
+	}{
+		{name: "no take", machine: "box-a"},
+		{name: "its own take", held: "box-a", machine: "box-a"},
+		{name: "another machine's take", held: "box-b", said: "#7 is taken by box-b"},
+		{name: "forced on the machine that holds it", held: "box-b", on: "box-b", machine: "box-b"},
+		{name: "forced elsewhere", held: "box-b", on: "box-a", said: "#7 is taken by box-b"},
+		{name: "forced on a machine not there", on: "nowhere", said: "#7 waits for nowhere", waits: true},
+		{name: "taken, its machine not there", held: "nowhere", said: "#7 is taken by nowhere"},
+	} {
+		i := issue
+		i.On = c.on
+		a, ans, ok := placeRequested(i, c.held, machines, nil, time.Time{})
+		if ok != (c.machine != "") || a.Machine != c.machine || ans.Text != c.said || ans.Waits != c.waits {
+			t.Errorf("%s: placed on %q (%v), answer %+v; want on %q, answer %q, waits %v", c.name, a.Machine, ok, ans, c.machine, c.said, c.waits)
+		}
+	}
+	if _, ans, ok := placeRequested(issue, "", nil, nil, time.Time{}); ok || ans.Text != "#7 waits for a machine" || !ans.Waits {
+		t.Errorf("no machine: %+v, %v", ans, ok)
+	}
+}
