@@ -366,3 +366,40 @@ func TestSyncRefusesNamesOutsideTheMemoryFolder(t *testing.T) {
 		t.Fatal("written all the same")
 	}
 }
+
+// A conflict whose losing version, this machine's own, cannot be kept (every conflict name of it taken) writes
+// nothing: this machine's version stays in place, and the log says why.
+func TestSyncKeepsItsVersionWhenTheLoserCannotBeKept(t *testing.T) {
+	p := newPair(t)
+	p.write("PB", "user.md", "base\n", 10)
+	p.scan("PB")
+	p.eventually("the file on box-a", func() bool { return p.read("PA", "user.md") == "base\n" })
+	p.eventually("agreed", func() bool {
+		ea, eb := p.by["PA"].entry("user.md"), p.by["PB"].entry("user.md")
+		return ea.Agreed["PB"] == ea.Hash && eb.Agreed["PA"] == eb.Hash && ea.Hash != ""
+	})
+	p.setOnline(false)
+	for n := 1; n <= MaxConflicts; n++ {
+		p.write("PB", ConflictName("user.md", "box-b", n), "an older conflict "+strconv.Itoa(n)+"\n", 5)
+	}
+	p.write("PB", "user.md", "from b\n", 20)
+	p.scan("PB")
+	theirs := v("from a\n", time.Unix(1_800_000_030, 0).UnixNano(), "box-a")
+	f := File{Account: "~/.claude", Project: project, Name: "user.md", Hash: theirs.Hash, MTime: theirs.MTime,
+		Agreed: HashOf([]byte("base\n")), Data: theirs.Data}
+	if ans := p.by["PB"].Handle(p.ctx, "PA", Request{Kind: KindFile, Machine: "box-a", File: &f}); ans.OK {
+		t.Fatalf("resolved all the same: %+v", ans)
+	}
+	if got := p.read("PB", "user.md"); got != "from b\n" {
+		t.Fatalf("box-b's version written over: %q", got)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	logged := false
+	for _, l := range p.logs {
+		logged = logged || strings.HasPrefix(l, "memory: ~/.claude/"+project+"/user.md not written: ")
+	}
+	if !logged {
+		t.Fatalf("the log does not say why: %q", p.logs)
+	}
+}

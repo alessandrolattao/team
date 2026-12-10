@@ -437,21 +437,25 @@ func (s *Syncer) settle(p Peer, f, theirs File) []sending {
 	return back
 }
 
-// apply writes here the outcome of a resolution of a file whose version here is ours: the file, when it differs
-// from ours, and the version that lost beside it; the index follows. It returns the conflict file written, nil
-// when none. The caller holds s.mu.
+// apply writes here the outcome of a resolution of a file whose version here is ours: first the version that lost,
+// beside it, then the file, when it differs from ours; the index follows. A loser that cannot be kept stops it
+// before the file is written, so that no version is lost: the file stays as it is here until the next exchange.
+// It returns the conflict file, nil when none. The caller holds s.mu.
 func (s *Syncer) apply(account, folder, project, name string, ours Version, out Outcome, with string) (*File, error) {
-	mem := memoryOf(folder, project)
+	var conflict *File
+	if out.Loser != nil {
+		var err error
+		if conflict, err = s.keepLoser(account, folder, project, name, *out.Loser, with); err != nil {
+			return nil, err
+		}
+	}
 	if out.File.Hash != ours.Hash {
-		if err := put(mem, name, out.File); err != nil {
+		if err := put(memoryOf(folder, project), name, out.File); err != nil {
 			return nil, err
 		}
 		s.record(account, project, name, out.File)
 	}
-	if out.Loser == nil {
-		return nil, nil
-	}
-	return s.keepLoser(account, folder, project, name, *out.Loser, with)
+	return conflict, nil
 }
 
 // keepLoser keeps the losing version of a conflict on a file, the other machine with, beside the winner under
@@ -622,6 +626,7 @@ func (s *Syncer) received(from, machine string, f File) Answer {
 		if out.Kind == Conflict {
 			ans.Outcome = OutConflict
 			if _, err := s.apply(f.Account, folder, f.Project, f.Name, ours, out, machine); err != nil {
+				s.cfg.Log("memory: " + f.Account + "/" + Key(f.Project, f.Name) + " not written: " + err.Error())
 				return Answer{Text: err.Error()}
 			}
 		}
