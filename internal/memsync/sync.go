@@ -459,9 +459,9 @@ func (s *Syncer) apply(account, folder, project, name string, ours Version, out 
 // returns it as the file to send.
 func (s *Syncer) keepLoser(account, folder, project, name string, loser Version, with string) (*File, error) {
 	mem := memoryOf(folder, project)
-	cname, there := conflictName(mem, name, loser)
-	if !validPart(cname) {
-		return nil, errPart // a machine name that would put it outside the memory folder
+	cname, there, err := conflictName(mem, name, loser)
+	if err != nil {
+		return nil, err
 	}
 	if !there {
 		if err := put(mem, cname, loser); err != nil {
@@ -473,24 +473,31 @@ func (s *Syncer) keepLoser(account, folder, project, name string, loser Version,
 	return &File{Account: account, Project: project, Name: cname, Hash: loser.Hash, MTime: loser.MTime, Data: loser.Data}, nil
 }
 
+// MaxConflicts is how many conflict files one machine's losing versions of a file may have beside it.
+const MaxConflicts = 100
+
 // conflictName is the name the losing version of a conflict on a file goes under, in its memory folder (mem), and
 // whether it is there already: the first of ConflictName's names that is free or holds that version. A conflict
 // file with other content (one not merged yet) is never written over. Machines with the same files give the same
-// name.
-func conflictName(mem, name string, loser Version) (string, bool) {
-	for n := 1; ; n++ {
+// name. An error when a name is not one directly in the memory folder, cannot be looked at, or all MaxConflicts
+// names are taken.
+func conflictName(mem, name string, loser Version) (string, bool, error) {
+	for n := 1; n <= MaxConflicts; n++ {
 		c := ConflictName(name, loser.Machine, n)
 		if !validPart(c) {
-			return c, false
+			return "", false, errPart // a machine name that would put it outside the memory folder
 		}
-		v, ok := readVersion(filepath.Join(mem, c), "")
-		switch {
-		case ok && v.Gone():
-			return c, false
-		case ok && v.Hash == loser.Hash:
-			return c, true
+		path := filepath.Join(mem, c)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return c, false, nil
+		} else if err != nil {
+			return "", false, err
+		}
+		if v, ok := readVersion(path, ""); ok && v.Hash == loser.Hash {
+			return c, true, nil
 		}
 	}
+	return "", false, errors.New(ConflictName(name, loser.Machine, 1) + " and its " + strconv.Itoa(MaxConflicts-1) + " numbered names are all taken")
 }
 
 // record makes the index say the file is that version. The caller holds s.mu.

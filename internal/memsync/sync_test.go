@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -261,23 +263,41 @@ func TestSyncAConflictWhileApart(t *testing.T) {
 func TestConflictNameIsFree(t *testing.T) {
 	mem := t.TempDir()
 	loser := v("lost\n", 1, "box-b")
-	if c, there := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.md" || there {
-		t.Fatalf("none there: %s %v", c, there)
+	if c, there, err := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.md" || there || err != nil {
+		t.Fatalf("none there: %s %v %v", c, there, err)
 	}
 	if err := os.WriteFile(filepath.Join(mem, "user.conflict-box-b.md"), []byte("an older one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if c, there := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.2.md" || there {
-		t.Fatalf("one not merged yet: %s %v", c, there)
+	if c, there, err := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.2.md" || there || err != nil {
+		t.Fatalf("one not merged yet: %s %v %v", c, there, err)
 	}
 	if err := os.WriteFile(filepath.Join(mem, "user.conflict-box-b.2.md"), loser.Data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if c, there := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.2.md" || !there {
-		t.Fatalf("the same conflict, resolved before: %s %v", c, there)
+	if c, there, err := conflictName(mem, "user.md", loser); c != "user.conflict-box-b.2.md" || !there || err != nil {
+		t.Fatalf("the same conflict, resolved before: %s %v %v", c, there, err)
 	}
-	if c, _ := conflictName(mem, "user.md", v("other\n", 1, "box-b")); c != "user.conflict-box-b.3.md" {
-		t.Fatalf("a third: %s", c)
+	if c, _, err := conflictName(mem, "user.md", v("other\n", 1, "box-b")); c != "user.conflict-box-b.3.md" || err != nil {
+		t.Fatalf("a third: %s %v", c, err)
+	}
+	// A name that cannot be looked at (too long for the file system), or one that is not a name, is an error, not
+	// a search without end.
+	long := v("x\n", 1, strings.Repeat("m", 300))
+	if c, _, err := conflictName(mem, "user.md", long); err == nil {
+		t.Fatalf("a name too long: %s", c)
+	}
+	if c, _, err := conflictName(mem, "user.md", v("x\n", 1, "../up")); err == nil {
+		t.Fatalf("a machine name with a slash: %s", c)
+	}
+	// All its names taken by other versions: an error.
+	for n := 1; n <= MaxConflicts; n++ {
+		if err := os.WriteFile(filepath.Join(mem, ConflictName("full.md", "box-b", n)), []byte(strconv.Itoa(n)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c, _, err := conflictName(mem, "full.md", loser); err == nil {
+		t.Fatalf("all names taken: %s", c)
 	}
 }
 
