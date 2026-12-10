@@ -78,7 +78,9 @@ func orElse(a, b any) any {
 // caller picked), unless one is given. It starts no subagent: the Agent tool is denied (--disallowedTools
 // Agent), since every agent of the team has a role of its own and only the tech lead starts subagents, when the
 // user asks. Both are saved with the session, so a resume keeps them. When it fails it says why and returns "".
-func launch(io run.IO, dir, name, prompt, model string) string {
+// started says whether claude --bg started a session: false when it failed, none started; true when it did, the
+// session found or not, since one not found may still be running.
+func launch(io run.IO, dir, name, prompt, model string) (id string, started bool) {
 	if model == "" {
 		model = "default"
 	}
@@ -90,7 +92,7 @@ func launch(io run.IO, dir, name, prompt, model string) string {
 	out := strings.TrimRight(said.String(), "\n")
 	if !res.OK() {
 		io.Errln(out)
-		return ""
+		return "", false
 	}
 	short := ""
 	for l := range strings.SplitSeq(out, "\n") {
@@ -134,7 +136,7 @@ func launch(io run.IO, dir, name, prompt, model string) string {
 		io.Errln("could not find the session " + name + " just started")
 		io.Errln(out)
 	}
-	return full
+	return full, true
 }
 
 // startedOf is when an agent of the list started, as launch orders them: startedAt // createdAt // 0.
@@ -187,8 +189,10 @@ func holdDir(dir string) func() {
 //	team start-dev <issue> [--on <machine>]
 //
 // The machine it is placed on starts it with --here: it takes the issue (team claim), makes its branch and
-// worktree when missing, and starts a background session there with the developer's brief. --workable refuses
-// an issue that is not workable now (the scheduler's own placements).
+// worktree when missing, and starts a background session there with the developer's brief. A start that fails
+// after its take with no session started gives the take back, as team claim release does, the reason what
+// failed (start failed on <machine>: ...), then says what failed, last. --workable refuses an issue that is not
+// workable now (the scheduler's own placements).
 //
 //	team start-dev <issue> --here [--workable]
 func startDev(io run.IO, args []string) error {
@@ -260,6 +264,33 @@ func startDev(io run.IO, args []string) error {
 	if claim(io, []string{"take", issue}) != nil {
 		return run.Exit(1)
 	}
+	// From the take on, what the start says on its error output is held back: when it fails with no session
+	// started, the take is given back first, then what failed is said, its last line the one the scheduler logs.
+	var said strings.Builder
+	held := io
+	held.Err = &said
+	started, err := startTaken(held, r, issue, base, remote)
+	if err != nil && !started {
+		giveBack(io, issue, said.String())
+	}
+	io.ErrRaw(said.String())
+	return err
+}
+
+// giveBack ends this machine's take of an issue whose start failed after it, as team claim release does (the
+// issue Todo again, and its cards), the reason what failed. It says nothing but GitHub's refusal, and refused,
+// the take stands.
+func giveBack(io run.IO, issue, failed string) {
+	why := "start failed on " + machineHost()
+	if failed = strings.TrimSpace(failed); failed != "" {
+		why += ": " + failed
+	}
+	_ = claim(muted(io), []string{"release", issue, why}) // refused, it has said why on the error output
+}
+
+// startTaken starts the developer of an issue this machine has just taken: its branch and worktree when missing,
+// then its session. Failed, it says why, and whether a session started all the same (found or not).
+func startTaken(io run.IO, r *repo.Repo, issue, base, remote string) (bool, error) {
 	// linked is the issue's first linked branch, "" with none.
 	linked := func(quiet bool) string {
 		res := gh.Run(io.Cwd, "issue", "develop", issue, "--list")
@@ -278,12 +309,12 @@ func startDev(io run.IO, args []string) error {
 		res := gh.Run(io.Cwd, "issue", "develop", issue, "--base", base)
 		io.ErrRaw(res.Stderr)
 		if !res.OK() {
-			return run.Exit(res.Code)
+			return false, run.Exit(res.Code)
 		}
 		branch = linked(false)
 	}
 	if branch == "" {
-		return io.Fail(1, "no linked branch for issue "+issue)
+		return false, io.Fail(1, "no linked branch for issue "+issue)
 	}
 	worktree := filepath.Join(r.Worktrees, branch)
 	if older := filepath.Join(r.Root, ".claude", "worktrees", branch); fsx.IsDir(older) {
@@ -291,30 +322,30 @@ func startDev(io run.IO, args []string) error {
 	}
 	loud := proc.Cmd{Dir: io.Cwd, Stdout: io.Out, Stderr: io.Err}
 	if res := loud.Run("git", "-C", r.Root, "fetch", "-q", remote, branch); !res.OK() {
-		return run.Exit(res.Code)
+		return false, run.Exit(res.Code)
 	}
 	if !fsx.IsDir(worktree) && !proc.Run(io.Cwd, "git", "-C", r.Root, "worktree", "add", "-q", worktree, branch).OK() {
 		if res := loud.Run("git", "-C", r.Root, "worktree", "add", "-q", "-b", branch, worktree, remote+"/"+branch); !res.OK() {
-			return run.Exit(res.Code)
+			return false, run.Exit(res.Code)
 		}
 	}
 	text, err := brief("dev.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "REPO": r.Full, "WORKTREE": worktree, "ROOT": r.Root, "BASE": base})
 	if err != nil {
-		return io.Fail(1, err.Error())
+		return false, io.Fail(1, err.Error())
 	}
 	name := r.DevName(issue, titleOf(io.Cwd, issue), "in progress")
 	started := strconv.FormatInt(clock.Unix(), 10)
-	id := launch(io, worktree, name, text, "")
+	id, up := launch(io, worktree, name, text, "")
 	if id == "" {
-		return run.Exit(1)
+		return up, run.Exit(1)
 	}
 	if err := role(muted(inFolder(io, worktree)), []string{id, "dev", issue, branch, started}); err != nil {
-		return err
+		return true, err
 	}
 	io.Println("started " + name + " (" + id + ")")
 	io.Println("branch   " + branch)
 	io.Println("worktree " + worktree)
-	return nil
+	return true, nil
 }
 
 // startReview starts the reviewer of an issue whose code review was asked for (team review request), in the
@@ -354,7 +385,7 @@ func startReview(io run.IO, args []string) error {
 	}
 	name := r.ReviewName(issue, titleOf(io.Cwd, issue), "in progress")
 	started := strconv.FormatInt(clock.Unix(), 10)
-	id := launch(io, r.Root, name, text, "")
+	id, _ := launch(io, r.Root, name, text, "")
 	if id == "" {
 		return run.Exit(1)
 	}
@@ -400,7 +431,7 @@ func startQA(io run.IO, args []string) error {
 	}
 	name := r.QAName(issue, titleOf(io.Cwd, issue), "in progress")
 	started := strconv.FormatInt(clock.Unix(), 10)
-	id := launch(io, r.Root, name, text, "")
+	id, _ := launch(io, r.Root, name, text, "")
 	if id == "" {
 		return run.Exit(1)
 	}
@@ -588,7 +619,7 @@ func spike(io run.IO, args []string) error {
 		return io.Fail(1, err.Error())
 	}
 	text += "\n\n" + question
-	full := launch(io, r.Root, name, text, model)
+	full, _ := launch(io, r.Root, name, text, model)
 	if full == "" {
 		return run.Exit(1)
 	}

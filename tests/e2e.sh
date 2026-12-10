@@ -77,6 +77,14 @@ next_id() {
 	rmdir "$G/next-id.lock"
 	echo "$n"
 }
+# queue: the issues in queue, one per line; with live-status, each with the status set on it last (status-<n>), as
+# GitHub's queue follows a take (In progress) and a release (Todo).
+queue() {
+	[ -f "$G/live-status" ] || { cat "$G/queue" 2>/dev/null; return; }
+	statuses=$(for f in "$G"/status-[0-9]*; do [ -f "$f" ] && jq -n -c --arg n "${f##*-}" --arg s "$(cat "$f")" '{key: $n, value: $s}'; done | jq -s -c from_entries)
+	jq -c --argjson set "$statuses" '{S_TODO: {name: "Todo", category: {key: "unstarted"}}, S_PROG: {name: "In progress", category: {key: "started"}},
+		S_REV: {name: "In review", category: {key: "started"}}} as $named | ($set[.number | tostring] // "") as $s | if $s != "" then .status = $named[$s] else . end' "$G/queue" 2>/dev/null
+}
 case "$*" in
 # With repo-view-broken, gh cannot reach GitHub and resolves no repository.
 "repo view --json nameWithOwner --jq .nameWithOwner")
@@ -125,6 +133,11 @@ case "$*" in
 "issue view "*" --json title --jq .title") echo "Title $3" ;;
 "issue view "*" --json id --jq .id") echo "I_$3" ;;
 "api repos/"*"/issues/"*"/comments "*)
+	# With releases-refused, GitHub refuses a release of an issue's takes.
+	if [ -f "$G/releases-refused" ] && head -1 "$(F=body field "$@" | sed 's/^@//')" | grep -q '\*\* releases #[0-9]*$'; then
+		echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+		exit 1
+	fi
 	n=$(echo "$2" | sed -n 's#.*/issues/\([0-9]*\)/comments$#\1#p') id=$(next_id)
 	cat "$(F=body field "$@" | sed 's/^@//')" >"$G/comments/$n.$id"
 	# The repository a comment went to, beside it, and when it was written.
@@ -287,7 +300,12 @@ case "$*" in
 		exit 1 ;;
 	*setIssueFieldValue*) echo "$*" >>"$G/field-sets"; echo '{}' ;;
 	*planningStatuses*) echo '[{"id":"S_TODO","name":"Todo"},{"id":"S_PROG","name":"In progress"},{"id":"S_REV","name":"In review"}]' ;;
-	*setIssueStatus*) printf '%s\n' "$*" | grep -o 'S_[A-Z]*' | head -1 >"$G/status-last"; echo '{}' ;;
+	# The status set, in status-last and in status-<n> for its issue.
+	*setIssueStatus*)
+		s=$(printf '%s\n' "$*" | grep -o 'S_[A-Z]*' | head -1) i=$(F=i field "$@")
+		echo "$s" >"$G/status-last"
+		echo "$s" >"$G/status-${i#I_}"
+		echo '{}' ;;
 	# The boards: what is sent to add a Status option is kept, and the field comes back with the ids sent.
 	*"--input -"*) cat >"$G/add-status-sent"; jq -c '[.variables.o[] | {id: (.id // "OPT_NEW"), name}]' "$G/add-status-sent" ;;
 	*projectItems*) cat "$G/items.json" 2>/dev/null || echo '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}' ;;
@@ -319,11 +337,12 @@ case "$*" in
 	# One issue as the queue has it, open and assigned to the user: what team start-dev --workable reads.
 	*"assignees(first"*)
 		n=$(F=n field "$@")
-		jq -c --argjson n "$n" 'select(.number == $n) | .state = (.state // "OPEN") | .assignees = (.assignees // {nodes: [{login: "tester"}]})' "$G/queue" 2>/dev/null ;;
-	*"issue(number"*) echo I_1 ;;
+		queue | jq -c --argjson n "$n" 'select(.number == $n) | .state = (.state // "OPEN") | .assignees = (.assignees // {nodes: [{login: "tester"}]})' ;;
+	# An issue's node id: I_<its number>.
+	*"issue(number"*) echo "I_$(F=i field "$@")" ;;
 	# A "blocked by" relationship added or taken away: the mutation and the two issues, in blocks.
 	*BlockedBy*) printf '%s\n' "$*" | grep -o -e '[a-zA-Z]*BlockedBy(' -e '[ib]=I_[0-9]*' | tr -d '(' | paste -sd' ' >>"$G/blocks"; echo '{}' ;;
-	*) cat "$G/queue" 2>/dev/null ;;
+	*) queue ;;
 	esac ;;
 "issue develop 44 --list") echo "44-new-thing	https://x" ;;
 "issue develop 66 --list") echo "66-older	https://x" ;;
@@ -367,11 +386,21 @@ auth)
 # With bg-stdin, what a background session gets on its stdin goes there: what it would read as more of its prompt.
 # With bg-unique, each background session gets a job and a session id of its own, added to the agent list, as
 # when several machines start developers at once; one at a time. bg-accounts.log gets the account of each one
-# (its CLAUDE_CONFIG_DIR, "default" for none) and the folder it starts in.
+# (its CLAUDE_CONFIG_DIR, "default" for none) and the folder it starts in. With bg-fails-<n>, the developer of issue
+# <n> does not start on the first machine (TEAM_MACHINE) it is started on, nor later there, as in a folder claude
+# does not trust: that machine in bg-failed-<n>.
 --bg)
 	echo "$*" >>"$TT/claude.log"
 	echo "${CLAUDE_CONFIG_DIR:-default} $PWD" >>"$TT/bg-accounts.log"
 	[ ! -f "$TT/bg-stdin" ] || cat >>"$TT/bg-stdin"
+	n=$(printf '%s' "${7:-}" | sed -n 's/^.* · dev #\([0-9]*\) · .*$/\1/p')
+	if [ -n "$n" ] && [ -f "$TT/bg-fails-$n" ]; then
+		(set -C; echo "${TEAM_MACHINE:-}" >"$TT/bg-failed-$n") 2>/dev/null
+		if [ "$(cat "$TT/bg-failed-$n")" = "${TEAM_MACHINE:-}" ]; then
+			echo "Workspace not trusted. Run \`claude\` in $PWD" >&2
+			exit 1
+		fi
+	fi
 	if [ -f "$TT/bg-unique" ]; then
 		until mkdir "$TT/bg.lock" 2>/dev/null; do sleep 0.05; done
 		n=$(($(cat "$TT/bg-n" 2>/dev/null || echo 0) + 1))
@@ -2342,6 +2371,21 @@ ok "a machine without the repository starts its developers in the checkout at th
 sleep 3
 ok "an issue is placed once, again only after its start failed, on another machine" "$(placed_again)" "71:yes 72:yes 73:yes "
 
+# Issue 84's developer does not start on the machine it is placed on first (bg-fails-84), as in a folder claude does
+# not trust there. GitHub's queue follows the issue's status (live-status): taken, In progress; given back, Todo.
+git -C "$ROOT" push -q origin "main:refs/heads/84-cluster"
+printf '84-cluster\thttps://x\n' >"$G/develop-84"
+touch "$G/live-status" "$T/bg-fails-84"
+echo '{"number":84,"title":"Cluster trust","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
+waits 60 eval 'for m in box-a box-b box-c; do devs "$m"; done | grep -qw 84'
+failed_on=$(cat "$T/bg-failed-84" 2>/dev/null)
+started_on=$(for m in box-a box-b box-c; do devs "$m" | grep -qw 84 && echo "$m"; done | paste -sd, -)
+ok "a launch that fails on the machine the issue is placed on: the scheduler logs the launch's error" "$(dlog "$sched" | grep -c "scheduler: test/repo#84 not started on $failed_on: Workspace not trusted. Run \`claude\` in .*/84-cluster\$")" "1"
+ok "that machine gives its take back, the reason what failed" "$(cat "$G/comments/84".* 2>/dev/null | grep -c "^\*\*dispatcher · $failed_on\*\* releases #84\$") $(cat "$G/comments/84".* 2>/dev/null | grep -c "^start failed on $failed_on: Workspace not trusted. Run \`claude\` in .*/84-cluster\$")" "1 1"
+ok "the next cycle places it on another machine, which takes it and starts its developer" "$(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#84 on \([a-z-]*\)$/\1/p' | tr '\n' ' ')| $([ -n "$failed_on" ] && [ "$started_on" != "$failed_on" ] && echo another) $(cd "$ROOT" && team claim who 84)" "$failed_on $started_on | another $started_on"
+jq -c 'if .number == 84 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
+rm -f "$G/live-status" "$T/bg-fails-84" "$T/bg-failed-84" "$G/develop-84"
+
 # A machine paused gets no new issue; a start asked for it waits, kept by the machine it was asked on, and is
 # placed once it is on again.
 out=$(as_machine box-a team cluster pause box-c); code=$?
@@ -2933,6 +2977,46 @@ CLAUDE_CODE_SESSION_ID=$TL1 team claim release 46 "takeover: the machine is off"
 ok "a takeover: released by the tech lead, Todo again" "$(head -1 "$(grep -l 'releases #46' "$G/comments/"*)") $(cat "$G/status-last")" "**tech lead** releases #46 S_TODO"
 ok "the release posted through the REST API" "$(tail -1 "$G/rest.log" | sed 's/body=@.*/body=@/')" "api repos/test/repo/issues/46/comments -F body=@"
 ok "who has it now: nobody" "$(team claim who 46)" ""
+
+echo "== team start-dev --here: a start that fails after its take gives the take back"
+# Issue 79 in the queue, ready, its branch on origin, GitHub's queue following its status (live-status); its
+# developer does not start on this machine (bg-fails-79), as in a folder claude does not trust.
+cd "$ROOT" || exit 1
+git -C "$ROOT" push -q origin "main:refs/heads/79-trust"
+printf '79-trust\thttps://x\n' >"$G/develop-79"
+echo '{"number":79,"title":"Trust","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
+touch "$G/live-status" "$T/bg-fails-79"
+# queued <n>: the issue's status and whether it is workable, as team queue lists it.
+queued() { team queue 2>/dev/null | jq -r --argjson n "$1" 'select(.number == $n) | "\(.statusName) \(.workable)"'; }
+# released <n>: the first line of the issue's release, then its reason.
+released() { f=$(grep -l " releases #$1\$" "$G/comments/$1".* 2>/dev/null | head -1); [ -z "$f" ] || sed -e 2d "$f"; }
+trust='Workspace not trusted. Run `claude` in .*/79-trust'
+out=$(team start-dev 79 --here --workable 2>&1); code=$?
+ok "a launch that fails after the take: the start fails, its last line, which the scheduler logs, the launch's error" "$code $(printf '%s\n' "$out" | tail -1 | grep -c "^$trust\$")" "1 1"
+ok "the take given back by this machine, the reason what failed" "$(released 79 | head -1) | $(released 79 | sed -n 2p | grep -c "^start failed on $me_host: $trust\$")" "**dispatcher · $me_host** releases #79 | 1"
+ok "after its take: nobody has the issue" "$(ls "$G/comments" | grep -c '^79\.') [$(team claim who 79)]" "2 []"
+ok "Todo again: team queue lists it workable" "$(queued 79)" "Todo true"
+ok "and no developer of it is recorded" "$(for f in "$S"/*/status; do jq -r 'select(.role == "dev") | .issue' "$f"; done 2>/dev/null | grep -c '^79$')" "0"
+touch "$G/releases-refused"
+out=$(team start-dev 79 --here --workable 2>&1); code=$?
+ok "a release GitHub refuses: its error said before the launch's, which stays the last line" "$code | $(printf '%s\n' "$out" | tail -2 | head -1) | $(printf '%s\n' "$out" | tail -1 | grep -c "^$trust\$")" "1 | gh: Resource not accessible by integration (HTTP 403) | 1"
+ok "and the take stands, the issue In progress, as before" "$(team claim who 79) | $(queued 79)" "$me_host | In progress false"
+rm -f "$G/releases-refused"
+# Issue 82's branch is not on origin: its fetch fails, before the launch.
+printf '82-gone\thttps://x\n' >"$G/develop-82"
+out=$(team start-dev 82 --here 2>&1); code=$?
+ok "a failure before the launch gives the take back too, the reason what failed" "$code | $(printf '%s\n' "$out" | tail -1) | $(released 82 | tr '\n' '|')[$(team claim who 82)]" "128 | fatal: couldn't find remote ref 82-gone | **dispatcher · $me_host** releases #82|start failed on $me_host: fatal: couldn't find remote ref 82-gone|[]"
+# Issue 83's session starts, but the agent list does not show it: it may be running.
+git -C "$ROOT" push -q origin "main:refs/heads/83-lost"
+printf '83-lost\thttps://x\n' >"$G/develop-83"
+agents_before=$(cat "$T/agents.json")
+echo '[]' >"$T/agents.json"
+out=$(team start-dev 83 --here 2>&1); code=$?
+ok "a launch whose session is not found: the start fails, the take stays, since a session may be running" "$code $(printf '%s\n' "$out" | grep -c '^could not find the session repo · dev #83 · in progress · Title 83 just started$') | $(team claim who 83) | $(cat "$G/comments/83".* 2>/dev/null | grep -c ' releases #83$')" "1 1 | $me_host | 0"
+printf '%s\n' "$agents_before" >"$T/agents.json"
+sed -i.t '/"number":79,/d' "$G/queue" && rm -f "$G/queue.t"
+for b in 79-trust 83-lost; do git -C "$ROOT" worktree remove --force "$WT/$b"; done
+rm -f "$G/live-status" "$T/bg-fails-79" "$T/bg-failed-79" "$G/develop-79" "$G/develop-82" "$G/develop-83"
 
 echo "== team issue-status and team project: boards"
 cd "$ROOT" || exit 1
