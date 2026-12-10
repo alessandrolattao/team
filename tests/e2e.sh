@@ -2382,7 +2382,7 @@ failed_on=$(cat "$T/bg-failed-84" 2>/dev/null)
 started_on=$(for m in box-a box-b box-c; do devs "$m" | grep -qw 84 && echo "$m"; done | paste -sd, -)
 ok "a launch that fails on the machine the issue is placed on: the scheduler logs the launch's error" "$(dlog "$sched" | grep -c "scheduler: test/repo#84 not started on $failed_on: Workspace not trusted. Run \`claude\` in .*/84-cluster\$")" "1"
 ok "that machine gives its take back, the reason what failed" "$(cat "$G/comments/84".* 2>/dev/null | grep -c "^\*\*dispatcher · $failed_on\*\* releases #84\$") $(cat "$G/comments/84".* 2>/dev/null | grep -c "^start failed on $failed_on: Workspace not trusted. Run \`claude\` in .*/84-cluster\$")" "1 1"
-ok "the next cycle places it on another machine, which takes it and starts its developer" "$(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#84 on \([a-z-]*\)$/\1/p' | tr '\n' ' ')| $([ -n "$failed_on" ] && [ "$started_on" != "$failed_on" ] && echo another) $(cd "$ROOT" && team claim who 84)" "$failed_on $started_on | another $started_on"
+ok "the next cycle places it on another machine, which takes it and starts its developer" "$(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#84 on \([a-z-]*\)$/\1/p' | tr '\n' ' ')| $([ -n "$failed_on" ] && [ -n "$started_on" ] && [ "$started_on" != "$failed_on" ] && echo another) $(cd "$ROOT" && team claim who 84)" "$failed_on $started_on | another $started_on"
 jq -c 'if .number == 84 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
 rm -f "$G/live-status" "$T/bg-fails-84" "$T/bg-failed-84" "$G/develop-84"
 
