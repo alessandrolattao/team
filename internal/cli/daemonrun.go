@@ -92,6 +92,7 @@ type daemonState struct {
 	knownWas string
 
 	startsMu sync.Mutex
+	handing  sync.Mutex // held while the starts waiting are handed to the scheduler
 	announce chan struct{}
 }
 
@@ -375,7 +376,8 @@ func (d *daemonState) writeCluster() {
 }
 
 // cycles is the daemon's minute (DAEMON_CYCLE, in seconds, for the tests): the members list, every
-// repository's cycle here, the starts waiting, and the scheduler when this machine runs it.
+// repository's cycle here, the starts waiting (handed to the scheduler beside it), and the scheduler when this
+// machine runs it.
 func (d *daemonState) cycles() error {
 	path := self()
 	for {
@@ -389,7 +391,7 @@ func (d *daemonState) cycles() error {
 		d.refreshMembers()
 		d.repoCycles()
 		alive()
-		d.sendStarts()
+		d.handStarts(d.sendStarts)
 		if s, ok := cluster.SchedulerOf(d.node.Table.All()); ok && s.Peer == d.me {
 			d.schedule()
 		}
@@ -397,6 +399,19 @@ func (d *daemonState) cycles() error {
 			return nil
 		}
 	}
+}
+
+// handStarts runs send, the hand-off of the starts waiting to the scheduler, beside the cycle: a scheduler slow
+// or silent never delays the daemon's minute. While one hand-off runs, the next cycles start none; false then.
+func (d *daemonState) handStarts(send func()) bool {
+	if !d.handing.TryLock() {
+		return false
+	}
+	go func() {
+		defer d.handing.Unlock()
+		send()
+	}()
+	return true
 }
 
 // repoCycles runs today's cycle (team dispatch) of each repository with a session here, in its main checkout

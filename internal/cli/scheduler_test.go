@@ -143,3 +143,23 @@ func TestWindowOf(t *testing.T) {
 		t.Fatalf("no usage: %+v", got)
 	}
 }
+
+// The starts waiting are handed to the scheduler beside the daemon's minute: a hand-off that hangs (a scheduler
+// that does not answer) never holds the cycle, and the next cycles start no second one until it ends.
+func TestHandStartsBesideTheCycle(t *testing.T) {
+	d := &daemonState{}
+	hung, ended := make(chan struct{}), make(chan struct{})
+	if !d.handStarts(func() { <-hung; close(ended) }) {
+		t.Fatal("the first hand-off did not start")
+	}
+	if d.handStarts(func() { t.Error("a second hand-off ran beside the first") }) {
+		t.Fatal("a second hand-off started while the first hangs")
+	}
+	close(hung)
+	<-ended
+	ran := make(chan struct{})
+	for !d.handStarts(func() { close(ran) }) {
+		time.Sleep(time.Millisecond) // the first one's goroutine gives the hand-off back right after it ends
+	}
+	<-ran
+}
