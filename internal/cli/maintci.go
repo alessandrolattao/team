@@ -100,10 +100,12 @@ func (c *ciRun) runs() (runList, bool) {
 	return out, true
 }
 
-// pushWorkflow tells whether an active workflow file of the repository (.github/workflows/*) runs on a push:
-// its on: on the branch has a push trigger, whatever its filters (pushTrigger). GitHub's dynamic workflows
-// (Pages build, CodeQL default setup, Dependabot, Copilot) have no file and do not count. A read that fails
-// counts as such a workflow: NO CI comes only from knowing there is none.
+// pushWorkflow tells whether an active workflow file of the repository (.github/workflows/*) runs on a push to
+// the branch: its on: on the branch has a push trigger, whatever its filters but tags alone (pushTrigger). A
+// release's workflow, on tags only, does not count: it runs on no push to a branch, and its tag's run is still
+// found by its commit. GitHub's dynamic workflows (Pages build, CodeQL default setup, Dependabot, Copilot) have
+// no file and do not count. A read that fails counts as such a workflow: NO CI comes only from knowing there is
+// none.
 func (c *ciRun) pushWorkflow() bool {
 	res := gh.Run(c.io.Cwd, "workflow", "list", "--limit", "1000", "--json", "id,path,state")
 	if !res.OK() {
@@ -166,9 +168,10 @@ func (c *ciRun) pushWorkflow() bool {
 // when all of them were, the newest commit of the branch, which holds the change, is followed instead, with or
 // without --wait: the answer is then that commit's (PENDING while its runs go). A commit whose runs were all
 // cancelled is never GREEN.
-// A repository with no workflow that runs on a push gets NO CI at once, without waiting: the work ends with the
-// push or the merge, as with GREEN. With --wait, so does a commit with no run 5 minutes after the push or the
-// merge, whatever the workflow files say (a push trigger whose filters leave this push out): none will start.
+// A repository with no workflow that runs on a push to a branch gets NO CI at once, without waiting: the work
+// ends with the push or the merge, as with GREEN. With --wait, so does a commit with no run 5 minutes after the
+// push or the merge, whatever the workflow files say (a push trigger whose filters leave this push out): none
+// will start.
 // The same holds for the newest commit it follows once every run of the commit was cancelled, 5 minutes after
 // it started following it, even when that is near or past the end of the wait: each switch moves the end to 5
 // minutes after it when that is later.

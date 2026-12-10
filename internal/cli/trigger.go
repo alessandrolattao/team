@@ -10,15 +10,16 @@ var (
 	commentMark = regexp.MustCompile(`[ \t]#`)
 	pushWord    = regexp.MustCompile(`[^A-Za-z0-9_]push[^A-Za-z0-9_]`)
 	eventName   = regexp.MustCompile(`^[a-z_]+$`)
-	afterColon  = regexp.MustCompile(`:.*`)
 )
 
-// pushTrigger tells whether a workflow file runs on a push. It answers "no" when its top-level on: surely has no
-// push trigger, "push" otherwise: a push trigger, whatever its branch, tag and path filters (they are not
-// interpreted), or a file it cannot read, so that NO CI comes only from knowing there is none. It reads on: in
-// its three forms, on its own line or under it: a name (on: push), a list (on: [push, pull_request], or one item
-// per line) and a map (on: with a push: key under it), comments and quotes left out. An event it cannot read as
-// a name (an alias, a tag, a nested list) it cannot tell, so push.
+// pushTrigger tells whether a workflow file runs on a push to a branch. It answers "no" when its top-level on:
+// surely has no push trigger, or a push trigger that runs only on the push of a tag (onlyTags), "push"
+// otherwise: a push trigger with any other filters (they are not interpreted further), or a file it cannot read,
+// so that NO CI comes only from knowing there is none. It reads on: in its three forms, on its own line or under
+// it: a name (on: push), a list (on: [push, pull_request], or one item per line) and a map (on: with a push: key
+// under it), comments and quotes left out; a push trigger's filters, in a map, as keys under push: or as a map
+// in brackets after it. An event it cannot read as a name (an alias, a tag, a nested list) it cannot tell, so
+// push.
 func pushTrigger(yaml string) string {
 	lines := yamlLines(yaml)
 	// at is the line's text, "" past the end.
@@ -69,14 +70,16 @@ func pushTrigger(yaml string) string {
 			if depth != indent || (item[0] == '-') != listed {
 				continue
 			}
-			var e string
-			if listed {
-				e = bare(item[1:])
-			} else {
-				e = bare(afterColon.ReplaceAllString(item, ""))
-			}
 			events++
-			push = push || event(e)
+			if listed {
+				push = push || event(bare(item[1:]))
+				continue
+			}
+			k, v, _ := strings.Cut(item, ":")
+			if k = bare(k); k == "push" && onlyTags(filterKeys(bare(v), j, depth, lines)) {
+				continue
+			}
+			push = push || event(k)
 		}
 		return answerOf(events == 0 || push)
 	}
@@ -122,8 +125,26 @@ func opens(t string) bool {
 }
 
 // flow tells whether push is in the list or the map in brackets that starts with t, on line at, read over the
-// lines after it up to its closing bracket.
+// lines after it up to its closing bracket. In a map it reads its keys, a push whose filters keep it to tags
+// (onlyTags) left out; a map it cannot read, as a list, counts as push when the word is anywhere in it.
 func flow(t string, at int, lines []string) string {
+	t = bracketed(t, at, lines)
+	if entries, ok := flowMap(t); ok {
+		push := false
+		for _, e := range entries {
+			if e.key == "push" && onlyTags(flowKeys(e.value)) {
+				continue
+			}
+			push = push || event(e.key)
+		}
+		return answerOf(push)
+	}
+	return answerOf(pushWord.MatchString(" " + t + " "))
+}
+
+// bracketed is the list or the map in brackets that starts with t, on line at, read over the lines after it up
+// to its closing bracket, each without its comment.
+func bracketed(t string, at int, lines []string) string {
 	o := t[:1]
 	c := "}"
 	if o == "[" {
@@ -133,7 +154,116 @@ func flow(t string, at int, lines []string) string {
 		at++
 		t += " " + bare(lines[at])
 	}
-	return answerOf(pushWord.MatchString(" " + t + " "))
+	return t
+}
+
+// onlyTags tells whether a push trigger with these filters, its keys, runs only on the push of a tag: tags or
+// tags-ignore and no other, as GitHub's documentation says ("If you define only tags/tags-ignore or only
+// branches/branches-ignore, the workflow won't run for events affecting the undefined Git ref"). No filter, or
+// any other (branches, branches-ignore, paths, paths-ignore), and it may run on a push to a branch.
+func onlyTags(keys []string) bool {
+	for _, k := range keys {
+		if k != "tags" && k != "tags-ignore" {
+			return false
+		}
+	}
+	return len(keys) > 0
+}
+
+// filterKeys are the keys of the push trigger whose key push: is on line at, at indentation depth, v what
+// follows its colon: the keys under it, at the first indentation deeper than its own, or those of the map in
+// brackets after it. None when it has none, or they are written another way. As under on:, a list written at
+// the indentation of a key (tags: then - v*) belongs to that key: its items are not keys.
+func filterKeys(v string, at, depth int, lines []string) []string {
+	if v != "" {
+		if !strings.HasPrefix(v, "{") {
+			return nil
+		}
+		return flowKeys(bracketed(v, at, lines))
+	}
+	var keys []string
+	indent := -1
+	for j := at + 1; j < len(lines); j++ {
+		item := bare(lines[j])
+		if item == "" {
+			continue
+		}
+		d := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
+		if d <= depth {
+			break
+		}
+		if indent < 0 {
+			indent = d
+			if item[0] == '-' || opens(item) {
+				return nil
+			}
+		}
+		if d != indent || item[0] == '-' {
+			continue
+		}
+		k, _, _ := strings.Cut(item, ":")
+		keys = append(keys, bare(k))
+	}
+	return keys
+}
+
+// flowKeys are the keys of the map in brackets t; none when t is no such map.
+func flowKeys(t string) []string {
+	entries, ok := flowMap(t)
+	if !ok {
+		return nil
+	}
+	keys := make([]string, 0, len(entries))
+	for _, e := range entries {
+		keys = append(keys, e.key)
+	}
+	return keys
+}
+
+// flowEntry is a key of a map in brackets, and its value as written.
+type flowEntry struct{ key, value string }
+
+// flowMap reads the map in brackets t, {a: x, b: {c: y}}, at its first level: its keys, without their quotes,
+// and their values as written. It reads one only when t is that map whole, its brackets and quotes closed and
+// nothing after it.
+func flowMap(t string) ([]flowEntry, bool) {
+	if !strings.HasPrefix(t, "{") {
+		return nil, false
+	}
+	var entries []flowEntry
+	// add takes the entry written in t[from:to], unless it is empty, as after the last comma.
+	add := func(from, to int) {
+		e := strings.TrimSpace(t[from:to])
+		if e == "" {
+			return
+		}
+		k, v, _ := strings.Cut(e, ":")
+		entries = append(entries, flowEntry{bare(k), strings.TrimSpace(v)})
+	}
+	depth, start := 0, 1
+	var quote byte
+	for i := 1; i < len(t); i++ {
+		c := t[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '[' || c == '{':
+			depth++
+		case c == ']' || (c == '}' && depth > 0):
+			depth--
+		case c == '}':
+			add(start, i)
+			return entries, strings.TrimSpace(t[i+1:]) == ""
+		case c == ',' && depth == 0:
+			add(start, i)
+			start = i + 1
+		}
+	}
+	return nil, false
 }
 
 // event tells whether this event, read as a name, is push or one it cannot tell.

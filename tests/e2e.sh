@@ -3160,6 +3160,12 @@ ok "and without --wait too" "$(team main-ci "$P")" "NO CI main $p: no workflow r
 echo '[{"id":2,"name":"pr","path":".github/workflows/pr.yml","state":"active"},{"id":3,"name":"Dependabot Updates","path":"dynamic/dependabot/dependabot-updates","state":"active"},{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"disabled_manually"}]' >"$G/workflows"
 printf 'name: pr\non: [pull_request, workflow_dispatch]\n' >"$G/workflow-2.yml"
 ok "workflows on other events, a dynamic one and a disabled one on push: NO CI" "$(within 10 team main-ci "$P" --wait)" "NO CI main $p: no workflow runs on main"
+# A release's workflow, on the push of tags alone (and by hand), runs on no push to a branch.
+echo '[{"id":5,"name":"release","path":".github/workflows/release.yml","state":"active"}]' >"$G/workflows"
+printf 'name: release\non:\n  push:\n    tags: ["v*"]\n  workflow_dispatch:\n    inputs:\n      dry_run:\n        type: boolean\n' >"$G/workflow-5.yml"
+ok "only a release's workflow, on tags: NO CI at once for a push to a branch" "$(within 10 team main-ci "$P" --wait)" "NO CI main $p: no workflow runs on main"
+printf 'name: release\non:\n  push:\n    tags: ["v*"]\n    paths: [cmd/**]\n' >"$G/workflow-5.yml"
+ok "on tags and paths, it may run on the branch: it waits" "$(within 2 team main-ci "$P" --wait)" "TIMEOUT"
 echo '[{"id":2,"name":"pr","path":".github/workflows/pr.yml","state":"active"},{"id":4,"name":"gone","path":".github/workflows/gone.yml","state":"active"}]' >"$G/workflows"
 ok "a workflow file that cannot be read: it waits" "$(within 2 team main-ci "$P" --wait)" "TIMEOUT"
 touch "$G/workflows-broken"
