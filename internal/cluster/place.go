@@ -27,7 +27,8 @@ type Assignment struct {
 // Place places the issues, in their order (the starts asked for first, then each repository's queue), and says
 // which wait. Pure: what the machines announced in, the assignments out.
 //
-//   - An issue a developer already works on, on any machine (a gone one keeps its issues), is not placed.
+//   - An issue a developer already works on, on a machine on or paused, is not placed. A gone machine's issues
+//     stay In progress on GitHub, out of the queue, until the user releases one (a takeover): placed then.
 //   - An issue forced on a machine goes there when it is on; it waits while that machine is paused, gone or
 //     unknown.
 //   - Any other goes to the eligible machine with the fewest live sessions, then the lowest CPU, then the lowest
@@ -42,7 +43,7 @@ func Place(issues []Issue, machines []Seen) (placed []Assignment, waiting []Issu
 	}
 	taken := func(i Issue) bool {
 		for _, m := range machines {
-			if m.Developing(i.Repo, i.Number) {
+			if m.HasDeveloper(i.Repo, i.Number) {
 				return true
 			}
 		}

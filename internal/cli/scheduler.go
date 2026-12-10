@@ -261,7 +261,7 @@ func (d *daemonState) requestedStart(req request) reply {
 	}
 	machines := d.node.Table.All()
 	for _, m := range machines {
-		if m.Developing(req.Repo, req.Issue) {
+		if m.HasDeveloper(req.Repo, req.Issue) {
 			return reply{Text: n + " already has a developer, on " + m.Machine}
 		}
 	}

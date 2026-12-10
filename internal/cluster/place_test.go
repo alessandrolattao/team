@@ -97,11 +97,23 @@ func TestPlaceUsesTheTechLeadsAccount(t *testing.T) {
 }
 
 func TestPlaceSkipsAnIssueWithADeveloperAnywhere(t *testing.T) {
+	paused := machine("paused", "P1", 0, 0, 0)
+	paused.Status = Paused
+	paused.Repos[0].Sessions = []Session{{Role: "dev", Issue: "5", State: "working"}}
+	placed, waiting := Place(issues("5", "6", "6"), []Seen{paused, machine("b", "P2", 0, 0, 0)})
+	if got := where(placed); !slices.Equal(got, []string{"6@b"}) || len(waiting) != 0 {
+		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
+	}
+}
+
+// A gone machine's last presence still lists the developer of an issue the user released from it (a takeover):
+// workable again, the issue is placed on a machine that is on.
+func TestPlaceAnIssueTakenOverFromAGoneMachine(t *testing.T) {
 	gone := machine("gone", "P1", 0, 0, 0)
 	gone.Status = Away
 	gone.Repos[0].Sessions = []Session{{Role: "dev", Issue: "5", State: "working"}}
-	placed, waiting := Place(issues("5", "6", "6"), []Seen{gone, machine("b", "P2", 0, 0, 0)})
-	if got := where(placed); !slices.Equal(got, []string{"6@b"}) || len(waiting) != 0 {
+	placed, waiting := Place(issues("5"), []Seen{gone, machine("b", "P2", 3, 90, 90)})
+	if got := where(placed); !slices.Equal(got, []string{"5@b"}) || len(waiting) != 0 {
 		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
 	}
 }

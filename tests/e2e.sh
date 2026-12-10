@@ -2177,6 +2177,8 @@ for n in 71 72 73; do
 done
 ok "each machine takes its issue on GitHub, once, with the take of team claim" "$took" "71:11 72:11 73:11 "
 ok "and starts its developer there" "$started" "71:71 72:72 73:73 "
+# Taken, each issue is In progress on GitHub: out of the queue.
+jq -c 'if .number == 71 or .number == 72 or .number == 73 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
 ok "a machine without the repository clones it over SSH, into the team's data folder" "$(for m in box-b box-c; do git -C "$M/$m/data/team/repos/test/repo" remote get-url origin; done | sort -u)" "git@github.com:test/repo.git"
 sleep 3
 ok "an issue placed is placed once" "$(dlog "$sched" | grep -c 'scheduler: placed test/repo#7[123] on ')" "3"
@@ -2211,7 +2213,15 @@ ok "the machine killed is gone for the others" "$(status_of "$m1" "$sched") $(st
 ok "the others stay on for each other" "$(status_of "$m1" "$m2") $(status_of "$m2" "$m1")" "on on"
 next=$(view "$m1" "[.members[] | select(.status != \"gone\")] | min_by(.peer) | .machine")
 ok "the scheduler moves to the lowest peer ID left" "$(view "$m1" .scheduler) $(view "$m2" .scheduler)" "$next $next"
-ok "the machine gone keeps its issues: no other takes them over" "$(as_machine "$m1" team cluster list | grep "^$sched " | grep -c 'gone since') $(view "$m1" "[.members[] | select(.machine == \"$sched\") | .issues[] | sub(\"repo#\"; \"\")] | sort | join(\" \")") " "1 $(devs "$sched")"
+ok "the machine gone keeps its issues: no other takes them over" "$(as_machine "$m1" team cluster list | grep "^$sched " | grep -c 'gone since') $(view "$m1" "[.members[] | select(.machine == \"$sched\") | .issues[] | sub(\"repo#\"; \"\")] | sort | join(\" \")") $(dlog "$next" | grep -c 'scheduler: placed ')" "1 $(devs "$sched")0"
+# A takeover: the user releases one of its issues, Todo again on GitHub; the scheduler places it on a machine that
+# is on, which takes it and starts its developer.
+n=$(devs "$sched" | tr ' ' '\n' | grep -m1 '^7[123]$')
+(cd "$ROOT" && CLAUDE_CODE_SESSION_ID=$TL1 team claim release "$n" "takeover: the machine is off" >/dev/null)
+jq -c --argjson n "$n" 'if .number == $n then .status = {"name": "Todo", "category": {"key": "unstarted"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
+waits 60 eval 'devs "$m1" | grep -qw "$n" || devs "$m2" | grep -qw "$n"'
+to=$(dlog "$next" | sed -n "s/.* scheduler: placed test\/repo#$n on \([a-z-]*\)\$/\1/p" | tail -1)
+ok "a takeover: the issue released from the machine gone is placed on one that is on, which takes it and starts its developer" "$([ -n "$to" ] && [ "$to" != "$sched" ] && echo on) $(cat "$G/comments/$n".* 2>/dev/null | grep -c "^\*\*dispatcher · $to\*\* takes #$n\$") $(devs "$to" | tr ' ' '\n' | grep -c "^$n\$")" "on 1 1"
 for m in box-a box-b box-c; do
 	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
 	[ -z "$p" ] || kill "$p" 2>/dev/null

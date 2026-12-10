@@ -135,6 +135,13 @@ type Seen struct {
 	At     time.Time // when its last presence came; zero when none ever did
 }
 
+// HasDeveloper tells whether a developer of that issue lives on the machine and the machine is not gone. A gone
+// machine's last presence says nothing of an issue released since (a takeover, team claim release): GitHub keeps
+// its other issues In progress, out of the queue.
+func (s Seen) HasDeveloper(repo, issue string) bool {
+	return s.Status != Away && s.Developing(repo, issue)
+}
+
 // Table is what this machine knows of the others: their last presence and whether they are gone. A machine is
 // gone after Gone without a presence, or at once when its connection drops; a presence brings it back.
 type Table struct {
