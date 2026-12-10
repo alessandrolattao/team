@@ -2721,14 +2721,16 @@ ok "a machine without the repository clones it over SSH at the path the cluster 
 # too. With no file, no owner is listed and no good one is kept; a file that is not valid then finds none, and
 # box-g starts nothing, every account of it not ready, until the file is valid again.
 good="$M/box-g/state/team/cluster/accounts.good.json"
-# restart_g: box-g's daemon stopped and started again, alone.
+# restart_g: box-g's daemon stopped and started again, alone, until the new one wrote cluster.json, which it does
+# once it has read the accounts file (its ` listening on ` comes before that read). The file stays: the new daemon
+# reads the paths it keeps; its `updated` newer than the stopped daemon's says the new one wrote it.
 restart_g() {
-	n=$(dlog box-g | grep -c ' listening on ')
 	p=$(cat "$M/box-g/state/team/cluster/daemon.pid")
 	kill "$p"
 	waits 10 eval '! kill -0 "$p" 2>/dev/null'
+	was=$(view box-g .updated)
 	start_daemon box-g
-	waits 20 eval '[ "$(dlog box-g | grep -c " listening on ")" -gt "$n" ]'
+	waits 30 eval '[ "$(view box-g .updated)" -gt "${was:-0}" ] 2>/dev/null'
 }
 ok "the daemon keeps the last good accounts file on disk" "$(jq -r .test "$good" 2>/dev/null)" "~/.claude-test"
 echo '{"test": ' >"$M/box-g/home/.config/team/accounts.json"
