@@ -64,8 +64,9 @@ var isoTime = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:
 //   - the code review passed it, when the issue carries the label review (team review): without it, the work
 //     goes with no code review;
 //   - the QA passed it, when the issue carries the label qa (team qa);
-//   - neither was recorded before the issue's latest `## Technical decisions` comment (read only for an issue
-//     with one of the two labels).
+//   - neither was recorded before the issue's latest `## Technical decisions` comment written by the team's
+//     account, the one the issues are assigned to (read only for an issue with one of the two labels): one by any
+//     other author counts as none.
 //
 // The review and QA records are keyed by the issue, with the pushed head of its branch they are about. refuse
 // says why and ends the command.
@@ -84,12 +85,16 @@ func checkPasses(io run.IO, r *repo.Repo, issue, head string, refuse func(string
 	if qaNeeded != "yes" && qaNeeded != "no" {
 		return refuse("could not read the labels of #" + issue + ": try again")
 	}
-	// A review or a QA pass recorded before the issue's latest `## Technical decisions` checked older decisions.
-	// An issue with neither a code review nor a QA has nothing to check against them: its comments are not read.
+	// A review or a QA pass recorded before the issue's latest `## Technical decisions`, written by the team's
+	// account, checked older decisions. An issue with neither a code review nor a QA has nothing to check against
+	// them: its comments are not read.
 	decided := ""
 	if reviewNeeded == "yes" || qaNeeded == "yes" {
-		res := gh.Run(io.Cwd, "issue", "view", issue, "--json", "comments",
-			"--jq", `[.comments[] | select(.body | startswith("## Technical decisions")) | .createdAt] | max // empty`)
+		user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
+		if !user.OK() {
+			return refuse("could not read the team's GitHub account: try again")
+		}
+		res := decisions(io.Cwd, r.Full, issue, user.Out())
 		if !res.OK() {
 			return refuse("could not read the comments of #" + issue + ": try again")
 		}

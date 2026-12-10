@@ -114,7 +114,9 @@ func TestSortQueue(t *testing.T) {
 	}
 }
 
-// What a queue row says of an issue: its fields, what blocks it, and whether a machine may take it.
+// What a queue row says of an issue: its fields, what blocks it, whether it has technical decisions written by
+// the team's account, and whether a machine may take it. Its comments are read only for an issue the rest makes
+// workable.
 func TestRowOf(t *testing.T) {
 	node := func(labels, status, blocked string) *ojson.Object {
 		return row(t, `{"number":12,"title":"T","labels":{"nodes":[`+labels+`]},"status":`+status+`,
@@ -123,24 +125,37 @@ func TestRowOf(t *testing.T) {
 	}
 	const ready = `{"name":"ready for development"}`
 	cases := []struct {
-		name, labels, status, blocked, want string
+		name, labels, status, blocked string
+		decided                       bool
+		read                          string
+		want                          string
 	}{
-		{"ready, not started, unblocked: workable", ready, `{"name":"Todo","category":{"key":"planned"}}`, ``,
-			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":false,"ready":true,"status":"planned","statusName":"Todo","backlog":false,"workable":true}`},
-		{"not ready: backlog", ``, `null`, ``,
-			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":false,"ready":false,"status":null,"statusName":null,"backlog":true,"workable":false}`},
-		{"started: not workable", ready, `{"name":"In progress","category":{"key":"started"}}`, ``,
-			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":false,"ready":true,"status":"started","statusName":"In progress","backlog":false,"workable":false}`},
-		{"a question: not workable", ready + `,{"name":"question"}`, `null`, ``,
-			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":true,"ready":true,"status":null,"statusName":null,"backlog":false,"workable":false}`},
+		{"ready, not started, unblocked, with decisions: workable", ready, `{"name":"Todo","category":{"key":"planned"}}`, ``, true, "12",
+			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":false,"ready":true,"status":"planned","statusName":"Todo","backlog":false,"decisions":true,"workable":true}`},
+		{"ready, not started, unblocked, with no decisions from the team's account: not workable", ready, `{"name":"Todo","category":{"key":"planned"}}`, ``, false, "12",
+			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":false,"ready":true,"status":"planned","statusName":"Todo","backlog":false,"decisions":false,"workable":false}`},
+		{"not ready: backlog, its comments not read", ``, `null`, ``, true, "",
+			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":false,"ready":false,"status":null,"statusName":null,"backlog":true,"decisions":false,"workable":false}`},
+		{"started: not workable, its comments not read", ready, `{"name":"In progress","category":{"key":"started"}}`, ``, true, "",
+			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":false,"ready":true,"status":"started","statusName":"In progress","backlog":false,"decisions":false,"workable":false}`},
+		{"a question: not workable, its comments not read", ready + `,{"name":"question"}`, `null`, ``, true, "",
+			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[],"question":true,"ready":true,"status":null,"statusName":null,"backlog":false,"decisions":false,"workable":false}`},
 		{"blocked by open issues, here by number, elsewhere by owner/name#n; closed ones do not count", ready, `null`,
-			`{"number":3,"state":"OPEN","repository":{"nameWithOwner":"test/repo"}},{"number":4,"state":"CLOSED","repository":{"nameWithOwner":"test/repo"}},{"number":5,"state":"OPEN","repository":{"nameWithOwner":"other/lib"}}`,
-			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[3,"other/lib#5"],"question":false,"ready":true,"status":null,"statusName":null,"backlog":false,"workable":false}`},
+			`{"number":3,"state":"OPEN","repository":{"nameWithOwner":"test/repo"}},{"number":4,"state":"CLOSED","repository":{"nameWithOwner":"test/repo"}},{"number":5,"state":"OPEN","repository":{"nameWithOwner":"other/lib"}}`, true, "",
+			`{"number":12,"title":"T","priority":"High","effort":"S","blockedBy":[3,"other/lib#5"],"question":false,"ready":true,"status":null,"statusName":null,"backlog":false,"decisions":false,"workable":false}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := string(ojson.Marshal(rowOf(node(c.labels, c.status, c.blocked), "test/repo"))); got != c.want {
+			var read []string
+			decided := func(issue string) bool {
+				read = append(read, issue)
+				return c.decided
+			}
+			if got := string(ojson.Marshal(rowOf(node(c.labels, c.status, c.blocked), "test/repo", decided))); got != c.want {
 				t.Errorf("got  %s\nwant %s", got, c.want)
+			}
+			if got := strings.Join(read, " "); got != c.read {
+				t.Errorf("comments read of [%s], want [%s]", got, c.read)
 			}
 		})
 	}

@@ -34,12 +34,15 @@ type queueRow = *ojson.Object
 
 // queue lists the open issues of this repository assigned to you, best first, as one JSON object per line:
 //
-//	{"number":12,"title":"...","priority":"High","effort":"Low","blockedBy":[34],"question":false,"ready":true,"status":"planned","backlog":false,"workable":true}
+//	{"number":12,"title":"...","priority":"High","effort":"Low","blockedBy":[34],"question":false,"ready":true,"status":"planned","backlog":false,"decisions":true,"workable":true}
 //
 // ready is true when the issue carries the label "ready for development"; without it the issue is in the
 // backlog. status is the category of the issue's own status (backlog, planned, started, completed, ...; null
-// when unset). workable is true when it is ready, not started (its status is not started or completed: a
-// machine takes it by setting In progress), no open issue blocks it and it does not carry the question label.
+// when unset). decisions is true when a comment of the issue that starts with `## Technical decisions` was
+// written by the team's account (the one the issues are assigned to): one by any other author counts as none.
+// Its comments are read only for an issue the rest makes workable, so decisions is false for any other.
+// workable is true when it is ready, not started (its status is not started or completed: a machine takes it by
+// setting In progress), no open issue blocks it, it does not carry the question label and it has decisions.
 // On a repository with issues disabled it says so and exits 1.
 // Order: Priority Urgent, High, Medium, Low, then none (Priority only orders, it does not make an issue
 // ready); oldest first.
@@ -99,6 +102,11 @@ func queueRowsOf(io run.IO, of string) ([]queueRow, error) {
 	nodes := gh.Run(io.Cwd, "api", "graphql", "--paginate", "-f", "query="+query, "-F", "owner="+owner, "-F", "name="+name,
 		"-F", "me="+user.Out(), "--jq", ".data.repository.issues.nodes[]")
 	io.ErrRaw(nodes.Stderr)
+	decided := func(issue string) bool {
+		res := decisions(io.Cwd, full, issue, user.Out())
+		io.ErrRaw(res.Stderr)
+		return res.Out() != ""
+	}
 	var rows []queueRow
 	dec := json.NewDecoder(bytes.NewReader([]byte(nodes.Stdout)))
 	dec.UseNumber()
@@ -114,10 +122,20 @@ func queueRowsOf(io run.IO, of string) ([]queueRow, error) {
 		if err != nil {
 			continue
 		}
-		rows = append(rows, rowOf(node, full))
+		rows = append(rows, rowOf(node, full, decided))
 	}
 	sortQueue(rows)
 	return rows, nil
+}
+
+// decisions is when the latest comment of that issue of that repository (<owner>/<name>) that starts with
+// `## Technical decisions` and was written by login, the team's account (the one the issues are assigned to),
+// was posted, as gh answers it: GitHub's time, nothing when it has none. A comment that starts so by any other
+// author counts as none.
+func decisions(cwd, full, issue, login string) proc.Result {
+	who, _ := json.Marshal(login)
+	return gh.Run(cwd, "issue", "view", issue, "-R", full, "--json", "comments", "--jq",
+		`[.comments[] | select(.author.login == `+string(who)+` and (.body | startswith("## Technical decisions"))) | .createdAt] | max // empty`)
 }
 
 // workableNow tells whether an issue of that repository (<owner>/<name>) is workable as the queue says it
@@ -157,13 +175,14 @@ func workableNow(io run.IO, full, issue string) (ok bool, why string) {
 	for _, a := range children(node.Get("assignees")) {
 		assigned = assigned || a.String("login") == user.Out()
 	}
+	decided := func(issue string) bool { return decisions(io.Cwd, full, issue, user.Out()).Out() != "" }
 	switch {
 	case node.String("state") != "OPEN":
 		return false, "it is closed"
 	case !assigned:
 		return false, "it is not assigned to " + user.Out()
-	case !rowOf(node, full).Truthy("workable"):
-		return false, "it is not workable (not ready for development, started, blocked or with a question)"
+	case !rowOf(node, full, decided).Truthy("workable"):
+		return false, "it is not workable (not ready for development, started, blocked, with a question or with no technical decisions from " + user.Out() + ")"
 	}
 	return true, ""
 }
@@ -227,8 +246,9 @@ func path(v any, keys ...string) any {
 	return v
 }
 
-// rowOf is the queue's row of an issue as GraphQL gives it.
-func rowOf(n *ojson.Object, full string) queueRow {
+// rowOf is the queue's row of an issue as GraphQL gives it. decided tells whether the issue (its number) has
+// technical decisions written by the team's account: it is asked only for an issue the rest makes workable.
+func rowOf(n *ojson.Object, full string, decided func(issue string) bool) queueRow {
 	field := func(name string) any {
 		for _, f := range children(n.Get("issueFieldValues")) {
 			if s, ok := path(f, "field", "name").(string); ok && s == name {
@@ -267,7 +287,11 @@ func rowOf(n *ojson.Object, full string) queueRow {
 	row.Set("statusName", path(n, "status", "name"))
 	row.Set("backlog", !isReady)
 	s, _ := st.(string)
-	row.Set("workable", isReady && len(blocked) == 0 && !question && s != "started" && s != "completed")
+	// The issue's comments are read only when the rest makes it workable: one request each, none for the others.
+	decision := isReady && len(blocked) == 0 && !question && s != "started" && s != "completed" &&
+		decided(repo.ToString(n.Get("number")))
+	row.Set("decisions", decision)
+	row.Set("workable", decision)
 	return row
 }
 

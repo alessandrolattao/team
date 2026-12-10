@@ -273,7 +273,7 @@ func comment(io run.IO, args []string) error {
 	var why string
 	switch {
 	case row != nil:
-		why = whyNotWorkable(row)
+		why = whyNotWorkable(row, login)
 	case gh.Run(io.Cwd, "issue", "view", n, "--json", "state", "--jq", ".state").Out() == "CLOSED":
 		why = "closed"
 	default:
@@ -283,8 +283,9 @@ func comment(io run.IO, args []string) error {
 	return nil
 }
 
-// whyNotWorkable is what keeps a row of the queue from being workable, as its parts say it.
-func whyNotWorkable(row queueRow) string {
+// whyNotWorkable is what keeps a row of the queue from being workable, as its parts say it; login is the team's
+// account, whose technical decisions the issue lacks when nothing else keeps it.
+func whyNotWorkable(row queueRow, login string) string {
 	var parts []string
 	if row.Truthy("backlog") {
 		parts = append(parts, "not ready for development")
@@ -309,6 +310,10 @@ func whyNotWorkable(row queueRow) string {
 		} else {
 			parts = append(parts, s)
 		}
+	}
+	// Its comments are read only when nothing else keeps it: decisions is false for any other.
+	if len(parts) == 0 && !row.Truthy("decisions") {
+		parts = append(parts, "no technical decisions from "+login)
 	}
 	return strings.Join(parts, ", ")
 }

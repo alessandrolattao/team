@@ -374,14 +374,20 @@ func ready(io run.IO, args []string) error {
 		io.Println("issue " + issue + ": back to the backlog")
 		return nil
 	}
-	// The label lets a developer take the issue: never before its technical decisions are posted.
-	res := gh.Run(io.Cwd, "issue", "view", issue, "--json", "comments", "--jq", `[.comments[].body | select(startswith("## Technical decisions"))] | length`)
+	// The label lets a developer take the issue: never before its technical decisions are posted by the team's
+	// account (the one the issues are assigned to); decisions by any other author count as none.
+	user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
+	io.ErrRaw(user.Stderr)
+	if !user.OK() {
+		return run.Exit(user.Code)
+	}
+	res := decisions(io.Cwd, r.Full, issue, user.Out())
 	io.ErrRaw(res.Stderr)
 	if !res.OK() {
 		return run.Exit(res.Code)
 	}
-	if n, ok := fsx.Digits(res.Out()); !ok || n == 0 {
-		return io.Fail(1, "issue "+issue+" has no '## Technical decisions' comment yet: post the decisions first, then mark it ready")
+	if res.Out() == "" {
+		return io.Fail(1, "issue "+issue+" has no '## Technical decisions' comment written by "+user.Out()+" yet: post the decisions first, then mark it ready")
 	}
 	if err := ensureLabel(io, r, label, "0E8A16", "Technical decisions taken: a developer may build it"); err != nil {
 		return err

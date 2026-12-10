@@ -46,6 +46,9 @@ export XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data" TMPDIR="$T/tmp" CLAUDE_
 pass=0 fail=0
 ok() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1: wanted [$3] got [$2]"; fi; }
 st() { jq -r ".$2 // \"\"" "$S/$1/status" 2>/dev/null; }
+# decide <n>...: each issue's `## Technical decisions`, written by the team's account (tester), which an issue
+# needs to be workable.
+decide() { for n in "$@"; do echo "2026-01-01T00:00:00Z tester" >"$G/decided-$n"; done; }
 
 # A fake GitHub. The team commands write through its REST API (gh api with fields, or -X DELETE): each write is
 # logged in rest.log, and fails while fail-next has lines, its first line being the error gh prints for
@@ -192,7 +195,11 @@ case "$*" in
 	[ ! -f "$G/labels-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	cat "$G/pr-$3" 2>/dev/null || echo trunk ;;
 "issue view 42 --json labels --jq "* | "issue view 91 --json labels --jq "*) cat "$G/qa-$3" 2>/dev/null || echo no ;;
-"issue view 42 --json comments --jq "* | "issue view 91 --json comments --jq "*) [ ! -f "$G/comments-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }; cat "$G/decided-$3" 2>/dev/null || true ;;
+# An issue's comments, through the caller's --jq filter: its `## Technical decisions` comments in decided-<n>, one
+# per line, "<when it was posted> <its author's login>"; with comments-broken, they cannot be read.
+"issue view "*" -R test/repo --json comments --jq "*)
+	[ ! -f "$G/comments-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+	J=$(jq -R -s -c '{comments: [split("\n")[] | select(. != "") | split(" ") | {author: {login: .[1]}, body: "## Technical decisions\n- x", createdAt: .[0]}]}' "$G/decided-$3" 2>/dev/null || echo '{"comments":[]}') answer "$@" ;;
 # Pull request 92 of issue 91, whose branch 91-flow is: open with the branch's head as origin has it (no longer once
 # merged: closed-92), its checks in checks-92 (checks-broken, they cannot be read; with none reported, checks-none),
 # conflicting-92 and the branch it merges into, main or the one in base-92 (base-broken, it cannot be read). With
@@ -748,7 +755,9 @@ out=$(echo "Riprendi da qui" | team comment 42 dev --fyi)
 ok "to a live developer, only the link" "$(printf '%s\n' "$out" | wc -l | tr -d ' ') $(printf '%s\n' "$out" | grep -c 'NOT READ YET')" "1 0"
 printf '%s\n' '{"number":90,"title":"Ready one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]},"status":{"name":"Todo","category":{"key":"unstarted"}}}' \
 	'{"number":91,"title":"Reviewed one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]},"status":{"name":"In review","category":{"key":"started"}}}' \
-	'{"number":92,"title":"Parked one","labels":{"nodes":[{"name":"question"}]},"blockedBy":{"nodes":[{"number":12,"state":"OPEN","repository":{"nameWithOwner":"test/repo"}}]},"issueFieldValues":{"nodes":[]}}' >"$G/queue"
+	'{"number":92,"title":"Parked one","labels":{"nodes":[{"name":"question"}]},"blockedBy":{"nodes":[{"number":12,"state":"OPEN","repository":{"nameWithOwner":"test/repo"}}]},"issueFieldValues":{"nodes":[]}}' \
+	'{"number":95,"title":"Undecided one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]},"status":{"name":"Todo","category":{"key":"unstarted"}}}' >"$G/queue"
+decide 90
 out=$(echo "Riprendi da qui" | team comment 90 dev); code=$?
 last=$(ls -t "$G/comments" | head -1)
 ok "to no developer, the comment is posted all the same" "$code $(head -1 "$G/comments/$last")" "0 **team → dev #90**"
@@ -758,6 +767,11 @@ ok "an issue in review: not workable, and team start-dev starts one" "$(printf '
 ok "dev #<n> is that issue's developer, whatever the thread" "$(head -1 "$G/comments/$(ls -t "$G/comments" | head -1)")" "**team → dev #91** · fyi"
 out=$(echo "x" | team comment 92 dev --fyi)
 ok "each reason the issue is not workable" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "not ready for development, blocked by #12, label question: not workable"
+# Issue 95: ready, not started, nothing blocks it, and its technical decisions are another account's.
+echo "2026-01-01T00:00:00Z someone" >"$G/decided-95"
+out=$(echo "x" | team comment 95 dev --fyi)
+ok "decisions written by another account count as none: the reason it is not workable" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "no technical decisions from tester: not workable"
+rm -f "$G/decided-95"
 out=$(echo "x" | team comment 93 dev --fyi)
 ok "an issue the queue does not list: not assigned to the user" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "not assigned to tester: not workable"
 touch "$G/closed-93"
@@ -804,7 +818,7 @@ out=$(echo "x" | team comment 90 dev --fyi)
 ok "a live one, on its issue, reads it: no line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
 out=$(echo "x" | team comment 91 review --fyi)
 ok "to anyone else than a developer, no line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
-rm -rf "${S:?}/$D90" "$G/queue"
+rm -rf "${S:?}/$D90" "$G/queue" "$G/decided-90"
 
 echo "== team dispatch: router"
 {
@@ -1511,7 +1525,7 @@ echo "== team push: Technical decisions newer than the code review or the QA"
 review_passed() { CLAUDE_CODE_SESSION_ID=$DEV team review request 42 >/dev/null && team review pass 42 "codice conforme" >/dev/null; }
 echo no >"$G/qa-42"
 sleep 1
-date -u +%Y-%m-%dT%H:%M:%SZ >"$G/decided-42"
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) tester" >"$G/decided-42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "a code review, then newer decisions: refused, asking for a new one" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: the decisions changed after the code review: team review request 42$') $(past_checks "$out")" "1 1 0"
 sleep 1
@@ -1519,12 +1533,16 @@ review_passed
 ok "the code review records its time beside the head and the summary" "$(cut -f1,3 "$R/review/42") $(cut -f2 "$R/review/42" | grep -c "$stamp")" "$reviewed	codice conforme 1"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1)
 ok "a new code review: past the checks" "$(past_checks "$out")" "1"
+sleep 1
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) someone" >>"$G/decided-42"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1)
+ok "decisions written by another account after the code review count as none: past the checks" "$(past_checks "$out")" "1"
 printf '%s\tcodice conforme\n' "$reviewed" >"$R/review/42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "a code review recorded with no time counts as older than any decision" "$code $(printf '%s' "$out" | grep -c 'the decisions changed after the code review') $(past_checks "$out")" "1 1 0"
 echo yes >"$G/qa-42"
 sleep 1
-date -u +%Y-%m-%dT%H:%M:%SZ >"$G/decided-42"
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) tester" >"$G/decided-42"
 sleep 1
 review_passed
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
@@ -1550,7 +1568,7 @@ echo yes >"$G/qa-42"
 rm -f "$R/review/42" "$R/qa/42"
 # With its decisions, as every issue has them, read for its QA, passed after them: a code review it never had
 # is not older than them.
-date -u +%Y-%m-%dT%H:%M:%SZ >"$G/decided-42"
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) tester" >"$G/decided-42"
 sleep 1
 printf 'requested\t%s\t42\t%s\t42-feature\n' "$reviewed" "$DEV" >"$R/qa/42"
 team qa pass 42 >/dev/null
@@ -1746,14 +1764,14 @@ echo yes >"$G/qa-91"
 out=$(merge92); code=$?
 ok "a qa issue with no QA: refused" "$code | $out | $(way)" "1 | NOT MERGED: issue #91 carries the label qa and the QA has not passed this head: team qa request 91 | not-merged"
 printf 'pass\t%s\t2026-01-01T11:00:00Z\n' "$head91" >"$R/qa/91"
-echo 2026-01-01T10:30:00Z >"$G/decided-91"
+echo "2026-01-01T10:30:00Z tester" >"$G/decided-91"
 out=$(merge92); code=$?
 ok "decisions newer than the code review: refused" "$code | $out | $(way)" "1 | NOT MERGED: the decisions changed after the code review: team review request 91 | not-merged"
 printf '%s\t%s\tok\n' "$head91" 2026-01-01T12:00:00Z >"$R/review/91"
-echo 2026-01-01T11:30:00Z >"$G/decided-91"
+echo "2026-01-01T11:30:00Z tester" >"$G/decided-91"
 out=$(merge92); code=$?
 ok "and newer than the QA: refused the same way" "$code | $out | $(way)" "1 | NOT MERGED: the decisions changed after the QA: team qa request 91 | not-merged"
-echo 2026-01-01T09:00:00Z >"$G/decided-91"
+echo "2026-01-01T09:00:00Z tester" >"$G/decided-91"
 touch "$G/comments-broken"
 out=$(merge92); code=$?
 ok "decisions that cannot be read: refused" "$code | $out | $(way)" "1 | NOT MERGED: could not read the comments of #91: try again | not-merged"
@@ -1982,12 +2000,27 @@ echo '{"number":44,"title":"New thing","labels":{"nodes":[{"name":"ready for dev
 cat >"$T/agents.json" <<EOF
 [{"id":"abcd1234","sessionId":"$NEW","cwd":"$WT/44-new-thing","name":"dev #44 · repo · new-thing","status":"running","state":"working"}]
 EOF
+# Issue 44 is ready, not started and nothing blocks it: workable only with technical decisions written by the
+# team's account, tester.
+not_workable="it is not workable (not ready for development, started, blocked, with a question or with no technical decisions from tester)"
+out=$(team start-dev 44 --here --workable 2>&1); code=$?
+ok "ready with no technical decisions: neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^44\.') $(grep -c -- '--name repo · dev #44' "$T/claude.log")" "1 | issue 44 is not started: $not_workable | 0 0"
+team dispatch >/dev/null 2>&1
+ok "the board names no next one" "[$(jq -r '.queue.next' "$R/board.json")] $(jq -r '.queue.ready' "$R/board.json")" "[] 0"
+echo "2026-01-01T00:00:00Z someone" >"$G/decided-44"
+out=$(team start-dev 44 --here --workable 2>&1); code=$?
+ok "decisions written by another account count as none: neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^44\.') $(grep -c -- '--name repo · dev #44' "$T/claude.log")" "1 | issue 44 is not started: $not_workable | 0 0"
+ok "team queue says why: no decisions, not workable" "$(team queue | jq -r 'select(.number == 44) | "\(.ready) \(.decisions) \(.workable)"')" "true false false"
+echo "2026-01-02T00:00:00Z tester" >>"$G/decided-44"
+ok "with decisions written by the team's account: workable" "$(team queue | jq -r 'select(.number == 44) | "\(.decisions) \(.workable)"')" "true true"
 team dispatch >/dev/null 2>&1
 ok "a repository's cycle starts no developer: the scheduler places the issue on a machine" "$(grep -c -- '--name repo · dev #44' "$T/claude.log")" "0"
 ok "the board names it the next one" "$(jq -r '.queue.next' "$R/board.json")" "#44"
 echo '{"number":45,"title":"Not ready","labels":{"nodes":[]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
+decide 45
 out=$(team start-dev 45 --here --workable 2>&1); code=$?
-ok "--workable: an issue not workable now is neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^45\.')" "1 | issue 45 is not started: it is not workable (not ready for development, started, blocked or with a question) | 0"
+ok "--workable: an issue not workable now is neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^45\.')" "1 | issue 45 is not started: $not_workable | 0"
+rm -f "$G/decided-45"
 sed -i.t '/"number":45,/d' "$G/queue" && rm -f "$G/queue.t"
 team start-dev 44 --here --workable >/dev/null 2>&1
 ok "a developer session is launched with its name" "$(grep -c -- '--name repo · dev #44 · in progress · Title 44' "$T/claude.log")" "1"
@@ -2358,7 +2391,7 @@ ok "team cluster list: every machine, on, this one marked" "$code | $(printf '%s
 printf '%s\n' \
 	'{"number":71,"title":"Cluster one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
 	'{"number":72,"title":"Cluster two","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
-	'{"number":73,"title":"Cluster three","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
+	'{"number":73,"title":"Cluster three","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/queue.t" && decide 71 72 73 && mv "$G/queue.t" "$G/queue"
 waits 60 dev_count 3
 # starts: what the scheduler says of each issue's start, in its order: "<n> placed <machine>", and "<n> failed
 # <machine>" when its start failed there.
@@ -2411,6 +2444,7 @@ ok "an issue is placed once, again only after its start failed, on another machi
 git -C "$ROOT" push -q origin "main:refs/heads/84-cluster"
 printf '84-cluster\thttps://x\n' >"$G/develop-84"
 touch "$G/live-status" "$T/bg-fails-84"
+decide 84
 echo '{"number":84,"title":"Cluster trust","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
 waits 60 eval 'for m in box-a box-b box-c; do devs "$m"; done | grep -qw 84'
 failed_on=$(cat "$T/bg-failed-84" 2>/dev/null)
@@ -2717,6 +2751,7 @@ TLF=11111111-0000-0000-0000-00000000000f
 (cd "$P" && as_machine box-f team role "$TLF" tech-lead >/dev/null)
 out=$(as_machine box-g team accounts); code=$?
 ok "team accounts: each owner listed, its account's folder, and why it is not ready here" "$code | $out | $(as_machine box-f team accounts)" "0 | test  ~/.claude-test  not ready: not logged in | test  ~/.claude-test  not ready: its folder does not exist"
+decide 76
 printf '%s\n' '{"number":76,"title":"Account one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/queue"
 born=$(date +%s)
 start_daemon box-f
@@ -3056,6 +3091,7 @@ echo "== team start-dev --here: a start that fails after its take gives the take
 cd "$ROOT" || exit 1
 git -C "$ROOT" push -q origin "main:refs/heads/79-trust"
 printf '79-trust\thttps://x\n' >"$G/develop-79"
+decide 79
 echo '{"number":79,"title":"Trust","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
 touch "$G/live-status" "$T/bg-fails-79"
 # queued <n>: the issue's status and whether it is workable, as team queue lists it.
@@ -3468,8 +3504,11 @@ ok "a 4xx answer is not tried again: it fails with the error" "$code $(wc -l <"$
 rm -f "$G/fail-next"
 
 echo "== team ready: the label through the REST API"
-echo 1 >"$G/decided-42"
+echo "2026-01-01T00:00:00Z someone" >"$G/decided-42"
 : >"$G/rest.log"
+out=$(team ready 42 2>&1); code=$?
+ok "decisions written by another account only: refused, and no label" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ') $(grep -c '^42 ready for development$' "$G/labels-added" 2>/dev/null)" "1 | issue 42 has no '## Technical decisions' comment written by tester yet: post the decisions first, then mark it ready | 0 0"
+echo "2026-01-02T00:00:00Z tester" >>"$G/decided-42"
 team ready 42 >/dev/null; code=$?
 ok "the missing label is created with its color, then added" "$code $(grep '^ready for development ' "$G/labels-created") $(grep -c '^42 ready for development$' "$G/labels-added")" "0 ready for development 0E8A16 1"
 out=$(team ready --remove 42 2>&1); code=$?
