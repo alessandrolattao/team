@@ -2329,6 +2329,8 @@ waits 20 eval 'dlog box-a | grep -q "on the members list as box-a"'
 gist=$(cut -f2 "$G/gists/list" 2>/dev/null | head -1)
 ok "the first machine puts itself on the members list, a secret gist" "$(jq -r '[.[].machine] | join(" ")' "$G/gists/$gist" 2>/dev/null) $(grep -c 'gists -X POST -f description=team cluster -F public=false ' "$G/rest.log")" "box-a 1"
 ok "with its peer ID, the public part of its key, which only it can read" "$(jq -r '.[0].peer' "$G/gists/$gist" | cut -c1-4) $(ls -l "$M/box-a/state/team/cluster/key" | cut -c1-10)" "12D3 -rw-------"
+# The socket comes after the members list (d.listen after d.start): waited for, as the board below.
+waits 20 test -S "$M/box-a/state/team/cluster/daemon.sock"
 ok "the socket the commands reach it on is the user's alone" "$(ls -l "$M/box-a/state/team/cluster/daemon.sock" | cut -c1-10)" "srw-------"
 waits 20 test -f "$M/box-a/state/team/repos/test_repo/board.json"
 ok "it runs the cycle of a repository with a session here, in its main checkout" "$([ -f "$M/box-a/state/team/repos/test_repo/board.json" ] && echo yes || echo no) $(cat "$M/box-a/state/team/repos/test_repo/dispatcher.version" 2>/dev/null)" "yes dev"
