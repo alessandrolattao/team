@@ -222,33 +222,33 @@ func (r *Repo) ReadOnly() string {
 
 // The names of the sessions, without counters, so an address never goes stale. Every name is "<repo> · <role>
 // · <detail>", so the agent list keeps a project's sessions together; a developer's, a reviewer's and a QA
-// agent's also say where the issue stands (its stage: in progress, in review).
+// agent's also say the issue's GitHub status (in progress, in review), not their stage on the board.
 
 // TechLeadName is the tech lead's name.
 func (r *Repo) TechLeadName() string { return r.Short + " · tech lead" }
 
 // DevName is a developer's name.
-func (r *Repo) DevName(issue, title, stage string) string {
-	return r.agentName("dev", issue, title, stage)
+func (r *Repo) DevName(issue, title, status string) string {
+	return r.agentName("dev", issue, title, status)
 }
 
 // QAName is a QA agent's name.
-func (r *Repo) QAName(issue, title, stage string) string {
-	return r.agentName("qa", issue, title, stage)
+func (r *Repo) QAName(issue, title, status string) string {
+	return r.agentName("qa", issue, title, status)
 }
 
 // ReviewName is a reviewer's name.
-func (r *Repo) ReviewName(issue, title, stage string) string {
-	return r.agentName("review", issue, title, stage)
+func (r *Repo) ReviewName(issue, title, status string) string {
+	return r.agentName("review", issue, title, status)
 }
 
 // SpikeName is a spike's name.
 func (r *Repo) SpikeName(topic string) string { return r.Short + " · spike · " + topic }
 
-func (r *Repo) agentName(role, issue, title, stage string) string {
+func (r *Repo) agentName(role, issue, title, status string) string {
 	s := ""
-	if stage != "" {
-		s = stage + " · "
+	if status != "" {
+		s = status + " · "
 	}
 	return r.Short + " · " + role + " #" + issue + " · " + s + ShortTitle(title)
 }

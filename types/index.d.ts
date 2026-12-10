@@ -7,15 +7,16 @@ export type BoardRow = {
   label: string
   role: string
   state: string
-  place: string
-  // Where the issue stands, for a developer, a reviewer or a QA agent: in progress, in review.
+  // The step of its issue's work, for a developer, a reviewer or a QA agent: in progress, testing, code review,
+  // QA, pushing, CI; '' for the others.
   stage: string
-  detail: string
+  // Since when it is in its state, in epoch seconds; 0 when not known.
   since: number
+  // The machine it runs on, as the cluster names it; '' when the cluster is not known.
+  machine: string
 }
 
 export type BoardSummary = {
-  checkout: string
   developers: string
   queue: string
   ci: string
@@ -28,17 +29,38 @@ export type BoardSummary = {
 // alt, when set (above 90% used), alternates with text on the board: when the window resets.
 export type BoardUsage = { text: string; alt: string; tone: string }
 
-// This repository's dispatcher on this machine: running when its last cycle is recent.
-export type BoardDispatcher = {
+// One machine of the cluster, as the daemon of this machine sees it (cluster.json): the board's CLUSTER box.
+export type BoardMachine = {
+  name: string
+  // on, paused or gone.
+  status: string
+  // Since when it is in that status, in epoch seconds; 0 when not known.
+  since: number
+  // This machine.
+  here: boolean
+  // The machine that runs the scheduler.
+  scheduler: boolean
+  // CPU and RAM in use, in %; null for a machine never heard.
+  cpu: number | null
+  ram: number | null
+  // This repository's issues on it, "#42", in their order.
+  issues: string[]
+  // This repository's main checkout there, its holder ('' when free) and who waits for it, as their addresses
+  // ("dev #42"); null when the machine has no session of the repository.
+  checkout: { holder: string; queue: string[] } | null
+}
+
+// The cluster: running when this machine's daemon wrote it in the last minute, and its machines.
+export type BoardCluster = {
   running: boolean
-  version: string
+  machines: BoardMachine[]
 }
 
 export type Board = {
-  dispatcher: BoardDispatcher
   repo: string
   rows: BoardRow[]
   summary: BoardSummary | null
+  cluster: BoardCluster
   // How the repository's issues reach its default branch by default (team mode): trunk, pr, or '' while
   // none was chosen.
   mode: string

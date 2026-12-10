@@ -211,6 +211,9 @@ func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*o
 			}
 			st := state.Status(id)
 			s := cluster.Session{Role: st.String("role"), State: st.String("state"), Stage: st.String("stage")}
+			if since, ok := fsx.Digits(st.String("since")); ok {
+				s.Since = since
+			}
 			if st.Get("issue") != nil {
 				s.Issue = repo.ToString(st.Get("issue"))
 			}

@@ -4,6 +4,7 @@ import (
 	stdio "io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -62,6 +63,31 @@ func status(io run.IO, args []string) error {
 	}
 	// The state it is in now: a done session stays done (state.Set).
 	io.Println("state: " + state.Field(id, "state"))
+	return nil
+}
+
+// stage sets this session's stage, the step of its issue's work, which the board shows beside its state. The
+// commands that mark a step set it themselves (team role, team review request, team qa request, team push);
+// a developer calls it when it starts testing.
+//
+//	team stage in progress|testing|code review|QA|pushing|CI
+func stage(io run.IO, args []string) error {
+	const prog = "team stage"
+	stages := strings.Join(state.Stages, ", ")
+	want := strings.Join(args, " ")
+	if want == "" {
+		return io.Fail(2, prog+": "+stages)
+	}
+	id := session()
+	if id == "" {
+		return io.Fail(2, prog+": run it from a session")
+	}
+	i := slices.IndexFunc(state.Stages, func(s string) bool { return strings.EqualFold(s, want) })
+	if i < 0 {
+		return io.Fail(2, "unknown stage '"+want+"': "+stages)
+	}
+	state.SetStage(id, state.Stages[i])
+	io.Println("stage: " + state.Field(id, "stage"))
 	return nil
 }
 

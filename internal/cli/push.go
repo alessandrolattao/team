@@ -147,7 +147,8 @@ func replaceFirstLine(path, prefix, with string) {
 //
 // A red default branch stops nobody: it is red for many reasons, most of them someone else's.
 // The session's status keeps the commit pushed and when (pushed, pushed_at): team done tells the tech lead, the
-// developer's pane shows it, team main-ci starts its 5 minutes from it.
+// developer's pane shows it, team main-ci starts its 5 minutes from it. Its stage is pushing once the passes are
+// checked, CI once pushed.
 // Then run team main-ci <sha> --wait in the background: it follows the runs of the pushed commit.
 //
 //	team push <issue> [--tag <name>]
@@ -218,6 +219,7 @@ func push(io run.IO, args []string) error {
 	if err := checkPasses(io, r, issue, head, refuse); err != nil {
 		return err
 	}
+	state.SetStage(me, "pushing")
 
 	// carry: a rebase with no conflict keeps the passes: the code review's and the QA's of old, the head before
 	// it, go with now, the rebased one, with their time and summary.
@@ -291,6 +293,7 @@ func push(io run.IO, args []string) error {
 			o.Set("pushed", pushed)
 			o.Set("pushed_at", state.Num(at))
 			o.Del("merged")
+			o.Set("stage", "CI")
 		})
 		state.Set(me, "working", "pushed "+run.Short(pushed)+" to "+base+", waits for its run")
 	}
@@ -339,7 +342,7 @@ func awaitChecks(io run.IO, pr string, minutes int, look func() (string, int)) (
 // fails, one line says the work is on the branch it merged into at the merge commit, and how to delete the
 // branch.
 // The session's status keeps the pull request merged: team done tells the tech lead, team main-ci says how its
-// run went. Then run team main-ci <pr> --wait in the background: it follows the CI and deploy of the merge
+// run went. Its stage is pushing while it waits for the checks and merges, CI once merged. Then run team main-ci <pr> --wait in the background: it follows the CI and deploy of the merge
 // commit.
 //
 //	team merge <pr> [--merge|--rebase|--squash] [--tag <name>]
@@ -438,6 +441,7 @@ func merge(io run.IO, args []string) error {
 			return refuse("the tag " + tag + " exists already")
 		}
 	}
+	state.SetStage(me, "pushing")
 	// With no check reported yet, they may not have started: looked at again until some are, for up to 5
 	// minutes.
 	minutes := 5
@@ -492,6 +496,7 @@ func merge(io run.IO, args []string) error {
 			o.Set("merged", n)
 			o.Del("pushed")
 			o.Del("pushed_at")
+			o.Set("stage", "CI")
 		})
 		state.Set(me, "working", "merged #"+pr+" to "+base+", waits for its run")
 	}

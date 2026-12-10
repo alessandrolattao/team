@@ -70,12 +70,14 @@ type RepoLoad struct {
 	Checkout Checkout  `json:"checkout"`
 }
 
-// Session is one live session of a repository on a machine.
+// Session is one live session of a repository on a machine: its role, issue, state and stage, and since when it
+// is in its state (epoch seconds, 0 when unknown), as the boards of the other machines show it.
 type Session struct {
 	Role  string `json:"role"`
 	Issue string `json:"issue,omitempty"`
 	State string `json:"state"`
 	Stage string `json:"stage,omitempty"`
+	Since int64  `json:"since,omitempty"`
 }
 
 // Checkout is a repository's main checkout on a machine: who holds it and who waits for it, as their addresses

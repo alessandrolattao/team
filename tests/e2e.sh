@@ -524,7 +524,8 @@ ok "a second tech lead for the repository is refused" "$(printf '%s' "$out" | gr
 cd "$ROOT/.claude/worktrees/42-feature" || exit 1
 team role "$DEV" dev 42 42-feature >/dev/null
 date +%s >"$S/$DEV/alive"
-ok "developer name: repo, role, stage, title" "$(cat "$S/$DEV/name")" "repo · dev #42 · in progress · Title 42"
+ok "developer name: repo, role, the issue's status, title" "$(cat "$S/$DEV/name")" "repo · dev #42 · in progress · Title 42"
+ok "its stage on the board: in progress" "$(st "$DEV" stage)" "in progress"
 ok "developer place" "$(st "$DEV" place)" "worktree 42"
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
 team role "$DEV2" dev 43 43-other >/dev/null
@@ -539,6 +540,26 @@ GHOST=99999999-0000-0000-0000-000000000099
 out=$(CLAUDE_CODE_SESSION_ID=$GHOST team status working "one more look" 2>/dev/null); code=$?
 ok "team status for a session with no folder: no folder" "$code $([ -e "$S/$GHOST" ] && echo folder || echo none)" "0 none"
 ok "team role makes the folder it registers" "$(st "$SPK" role) $(cat "$S/$SPK/role" 2>/dev/null)" "spike spike"
+
+echo "== team stage: the step of the issue's work, which the board shows"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team stage testing)
+ok "a developer that starts testing says so" "$out | $(st "$DEV" stage)" "stage: testing | testing"
+ok "its state stays as it was" "$(st "$DEV" state)" "working"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team stage in progress)
+ok "a stage of two words, given as two" "$out | $(st "$DEV" stage)" "stage: in progress | in progress"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team stage "code review")
+ok "or as one" "$out" "stage: code review"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team stage qa)
+ok "written as the stages are named, whatever its case" "$out | $(st "$DEV" stage)" "stage: QA | QA"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team stage deploying 2>&1); code=$?
+ok "an unknown stage: refused, the stages named, the stage as it was" "$code | $out | $(st "$DEV" stage)" "2 | unknown stage 'deploying': in progress, testing, code review, QA, pushing, CI | QA"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team stage 2>&1); code=$?
+ok "no stage: the stages named" "$code | $out" "2 | team stage: in progress, testing, code review, QA, pushing, CI"
+out=$(CLAUDE_CODE_SESSION_ID='' team stage testing 2>&1); code=$?
+ok "outside a session: refused" "$code | $out" "2 | team stage: run it from a session"
+CLAUDE_CODE_SESSION_ID=$GHOST team stage testing >/dev/null 2>&1
+ok "a session with no folder: no folder" "$([ -e "$S/$GHOST" ] && echo folder || echo none)" "none"
+CLAUDE_CODE_SESSION_ID=$DEV team stage in progress >/dev/null
 
 echo "== team comment"
 tab=$(printf '\t')
@@ -1290,10 +1311,12 @@ reviewed=$(git rev-parse HEAD)
 git push -q origin 42-feature
 CLAUDE_CODE_SESSION_ID=$DEV team review request 42 >/dev/null
 ok "asking for the code review: waiting, purple" "$(st "$DEV" state) | $(st "$DEV" detail)" "others | waits for the code review on #42"
+ok "its stage: code review" "$(st "$DEV" stage)" "code review"
 ok "the request is keyed by the issue, with the pushed head and the branch" "$(cut -f1,2,3,5 "$R/review/42" 2>/dev/null)" "requested	$reviewed	42	42-feature"
 echo yes >"$G/qa-42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team qa request 42 2>&1); code=$?
 ok "QA before the code review passed the pushed head: refused" "$code $(printf '%s' "$out" | grep -c "the code review has not passed 42-feature at ${reviewed%"${reviewed#???????}"}: team review request 42") $([ -f "$R/qa/42" ] && echo asked || echo not-asked)" "1 1 not-asked"
+ok "its stage stays code review" "$(st "$DEV" stage)" "code review"
 # The dispatcher starts the reviewer, a session of its own in the main checkout's folder.
 REV=66666666-0000-0000-0000-000000000042
 saved_agents=$(cat "$T/agents.json" 2>/dev/null || echo '[]')
@@ -1304,6 +1327,7 @@ ok "a reviewer is launched, while the issue is in progress" "$(grep -c -- '--nam
 ok "on the account's default model, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name repo · review #42' "$T/claude.log")" "1"
 ok "its brief names the issue, the branch and the pushed head" "$(grep -c "You are the reviewer of issue #42 of test/repo: you review the code of its developer's branch \`42-feature\` at \`$reviewed\`" "$T/claude.log") $(grep -c '{{' "$T/claude.log")" "1 0"
 ok "its role, issue, branch and the head it reads" "$(st "$REV" role) $(st "$REV" issue) $(st "$REV" branch) $(st "$REV" head)" "review 42 42-feature $reviewed"
+ok "its stage on the board: code review" "$(st "$REV" stage)" "code review"
 ok "with the time taken just before its launch, and no place: it never takes the checkout" "$(st "$REV" started | grep -c -E '^[0-9]{10}$') [$(st "$REV" place)]" "1 []"
 ok "the request is taken" "$(cut -f1 "$R/review/42")" "reviewing"
 date +%s >"$S/$REV/alive"
@@ -1322,6 +1346,7 @@ rm -rf "${S:?}/$REV"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 CLAUDE_CODE_SESSION_ID=$DEV team qa request 42 >/dev/null
 ok "QA once the code review passed the pushed head: asked, waiting" "$(st "$DEV" state) $(cut -f1,2,3,5 "$R/qa/42" 2>/dev/null)" "others requested	$reviewed	42	42-feature"
+ok "its stage: QA" "$(st "$DEV" stage)" "QA"
 team qa pass 42 >/dev/null
 ok "the QA outcome is recorded by issue, at the pushed head" "$(cut -f1,2 "$R/qa/42")" "pass	$reviewed"
 # A commit after the code review: its head has no pass.
@@ -1418,6 +1443,7 @@ rm -f "$G/hook-refuses"
 echo pr >"$G/pr-42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "an issue with the label pr: refused, it goes through its pull request" "$code | $out | $(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ')" "1 | NOT PUSHED: issue #42 carries the label pr: it reaches main through its pull request (team merge <pr>) | not-pushed 0"
+CLAUDE_CODE_SESSION_ID=$DEV team stage testing >/dev/null
 rm -f "$G/pr-42"
 echo "uncommitted" >>work.txt
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
@@ -1425,11 +1451,13 @@ ok "uncommitted changes: refused, before anything" "$code | $out | $(on_main) $(
 git checkout -q -- work.txt
 out=$(cd "$ROOT" && CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "from the main checkout, on main: refused" "$code | $out" "1 | NOT PUSHED: this is main: run it in your worktree, on your issue's branch"
+ok "refused before its passes are checked: the stage as it was" "$(st "$DEV" stage)" "testing"
 # Another developer pushed to main a commit that touches the same line: the rebase conflicts.
 landed work.txt "theirs" >/dev/null
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "a conflict: refused, naming its files, the rebase undone" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts and push your branch (git push --force-with-lease origin 42-feature); the new head needs its code review and its QA again, where the issue carries them; then team push 42 again$') $(git rev-parse HEAD) $([ -d "$(git rev-parse --git-dir)/rebase-merge" ] && echo rebasing || echo clean) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "1 1 $reviewed clean 0"
 ok "nothing reaches main, and the passes stay on the head they were for" "$(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ') $(cut -f1 "$R/review/42") $(cut -f2 "$R/qa/42")" "not-pushed 0 $reviewed $reviewed"
+ok "its passes checked, it was pushing: the stage says so" "$(st "$DEV" stage)" "pushing"
 # The developer resolves it: a new head, which needs its code review and its QA again.
 git rebase -q origin/main >/dev/null 2>&1
 printf 'theirs\nwork\n' >work.txt
@@ -1461,6 +1489,7 @@ ok "the issue's branch is deleted on the remote" "$(git ls-remote origin refs/he
 ok "through GitHub's API, not a git push: the pre-push hook does not run for it" "$(cat "$G/rest.log") | $(wc -l <"$G/hook-deletes" | tr -d ' ')" "api -X DELETE repos/test/repo/git/refs/heads/42-feature | 0"
 ok "the session keeps the commit pushed and when" "$(st "$DEV" pushed) $(st "$DEV" pushed_at | grep -c -E '^[0-9]{10}$')" "$pushed 1"
 ok "and waits for its run" "$(st "$DEV" state) | $(st "$DEV" detail)" "working | pushed ${pushed%"${pushed#???????}"} to main, waits for its run"
+ok "its stage: CI" "$(st "$DEV" stage)" "CI"
 ok "with the next step, team main-ci on the commit pushed" "$(printf '%s\n' "$out" | grep -c "^next: team main-ci $pushed --wait, in the background$")" "1"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "pushed already: nothing to push" "$code | $out" "1 | NOT PUSHED: nothing to push: main already has every commit of 42-feature"
@@ -1614,10 +1643,12 @@ rm -f "$G/comments-broken"
 touch "$G/conflicting-92"
 out=$(merge92); code=$?
 ok "a conflict: refused, catching up the way the repository's instructions say" "$code $(printf '%s' "$out" | grep -c "^NOT MERGED: #92 conflicts with main: bring main into your branch the way the repository's instructions say (a merge when they say nothing") $(way)" "1 1 not-merged"
+ok "refused before it waits for the checks: the stage as it was" "$(st "$FLW" stage)" "in progress"
 rm -f "$G/conflicting-92"
 echo '[{"name":"build","state":"SUCCESS"},{"name":"test","state":"IN_PROGRESS"},{"name":"lint","state":"FAILURE"}]' >"$G/checks-92"
 out=$(merge92); code=$?
 ok "checks not green: refused, naming them" "$code | $out | $(way)" "1 | NOT MERGED: checks not green: test: IN_PROGRESS, lint: FAILURE | not-merged"
+ok "it was waiting for the checks to merge: the stage says pushing" "$(st "$FLW" stage)" "pushing"
 rm -f "$G/checks-92"
 touch "$G/checks-broken"
 out=$(merge92); code=$?
@@ -1633,6 +1664,7 @@ ok "its code review, its QA and its checks passed: merged with a merge commit" "
 ok "its branch deleted on the remote" "$(branch91) $(printf '%s\n' "$out" | grep -c '^deleted 91-flow on origin$')" "0 1"
 ok "through GitHub's API, not a git push: the pre-push hook does not run for it" "$(cat "$G/rest.log") | $(wc -l <"$G/hook-deletes" | tr -d ' ')" "api -X DELETE repos/test/repo/git/refs/heads/91-flow | 0"
 ok "the session keeps the pull request merged, and waits for its run" "$(st "$FLW" merged) | $(st "$FLW" state) | $(st "$FLW" detail)" "92 | working | merged #92 to main, waits for its run"
+ok "its stage: CI" "$(st "$FLW" stage)" "CI"
 ok "with the next step, team main-ci on the pull request" "$(printf '%s\n' "$out" | grep -c '^next: team main-ci 92 --wait, in the background$')" "1"
 out=$(merge92); code=$?
 ok "merged already: refused" "$code | $out" "1 | NOT MERGED: #92 is not open"
@@ -1852,8 +1884,13 @@ ok "the brief names the issue" "$(grep -c 'You are the developer of issue #44 of
 ok "and that worktree" "$(grep -c "in the worktree \`$WT/44-new-thing\`" "$T/claude.log")" "1"
 team dispatch >/dev/null 2>&1
 ok "the next minute it is not started again" "$(grep -c -- '--name repo · dev #44' "$T/claude.log")" "1"
+CLAUDE_CODE_SESSION_ID=$NEW team stage testing >/dev/null
 CLAUDE_CODE_SESSION_ID=$NEW team issue-status 44 in_review >/dev/null
-ok "in review: the developer's name says so" "$(cat "$S/$NEW/name") | $(st "$NEW" stage)" "repo · dev #44 · in review · Title 44 | in review"
+ok "in review: the developer's name says so, its stage stays" "$(cat "$S/$NEW/name") | $(st "$NEW" stage)" "repo · dev #44 · in review · Title 44 | testing"
+CLAUDE_CODE_SESSION_ID=$NEW team stage QA >/dev/null
+CLAUDE_CODE_SESSION_ID=$NEW team issue-status 44 in_progress >/dev/null
+ok "in progress again, to fix what failed: its name and its stage say so" "$(cat "$S/$NEW/name") | $(st "$NEW" stage)" "repo · dev #44 · in progress · Title 44 | in progress"
+CLAUDE_CODE_SESSION_ID=$NEW team issue-status 44 in_review >/dev/null
 ok "developers at work on the board, the one beside the main checkout too" "$(jq -r '.developers.busy' "$R/board.json")" "2"
 cd "$WT/44-new-thing" || exit 1
 CLAUDE_CODE_SESSION_ID=$NEW team checkout-scheduler checkout-request --minutes 30 >/dev/null
@@ -1886,7 +1923,7 @@ ok "a QA agent is launched, while the issue is in progress" "$(grep -c -- '--nam
 ok "its brief names the issue and the developer's branch" "$(grep -c "You are the QA agent of issue #42 of test/repo: you test its developer's branch \`42-feature\`, before its work reaches the default branch" "$T/claude.log") $(grep -c '{{PR}}' "$T/claude.log")" "1 0"
 ok "on the account's default model too, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name repo · qa #42' "$T/claude.log")" "1"
 ok "the request is taken" "$(cut -f1 "$R/qa/42")" "testing"
-ok "its role, issue and branch" "$(st "$QA" role) $(st "$QA" issue) $(st "$QA" branch) $(st "$QA" stage)" "qa 42 42-feature in progress"
+ok "its role, issue, branch and its stage on the board" "$(st "$QA" role) $(st "$QA" issue) $(st "$QA" branch) $(st "$QA" stage)" "qa 42 42-feature QA"
 ok "with the time taken just before its launch" "$(st "$QA" started | grep -c -E '^[0-9]{10}$')" "1"
 ok "no place before it takes the lock" "$(st "$QA" place)" ""
 team dispatch >/dev/null 2>&1
@@ -1977,6 +2014,7 @@ ok "the QA agent still there is woken with a comment to it" "$(head -1 "$G/comme
 ok "to go on from where it stopped, on the new head" "$(grep -c "QA again on \`70-qa\` at ${fixed%"${fixed#???????}"}, where the code review passed. Go on from where you stopped: first what failed, then the criteria you had not reached yet; take the main checkout again (team checkout-scheduler checkout-request --minutes N)\.$" "$G/comments/$last")" "1"
 ok "the request is taken by it, at the new head" "$(cut -f1,2 "$R/qa/70")" "testing	$fixed"
 ok "the developer waits on it" "$(st "$DEV70" state) | $(st "$DEV70" waits_on)" "others | qa #70"
+ok "its stage: QA" "$(st "$DEV70" stage)" "QA"
 (cd "$ROOT" && team dispatch >/dev/null 2>&1)
 ok "and no other QA agent starts" "$(grep -c -- '--name repo · qa #70' "$T/claude.log")" "0"
 # Once it is gone, a new one is asked for.
@@ -2177,6 +2215,11 @@ for n in 71 72 73; do
 done
 ok "each machine takes its issue on GitHub, once, with the take of team claim" "$took" "71:11 72:11 73:11 "
 ok "and starts its developer there" "$started" "71:71 72:72 73:73 "
+# What the boards read of the other machines: each developer's session in its machine's presence, with its stage
+# and since when it is in its state.
+presenced() { view "$sched" '[.members[].presence.repos[]? | select(.repo == "test/repo") | .sessions[] | select(.role == "dev") | "\(.issue) \(.stage) \(.since | tostring | test("^[0-9]{10}$"))"] | sort | join(",")'; }
+waits 30 eval '[ "$(presenced)" = "71 in progress true,72 in progress true,73 in progress true" ]'
+ok "each developer in its machine's presence, with its stage and since when, for the boards" "$(presenced)" "71 in progress true,72 in progress true,73 in progress true"
 # Taken, each issue is In progress on GitHub: out of the queue.
 jq -c 'if .number == 71 or .number == 72 or .number == 73 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
 ok "a machine without the repository clones it over SSH, into the team's data folder" "$(for m in box-b box-c; do git -C "$M/$m/data/team/repos/test/repo" remote get-url origin; done | sort -u)" "git@github.com:test/repo.git"
@@ -2631,7 +2674,8 @@ echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]'
 printf 'name: ci\non:\n  push:\n    branches: [main]\n' >"$G/workflow-1.yml"
 echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"},{"status":"completed","conclusion":"success","workflowName":"deploy","url":"u2"}]' >"$G/runs"
 ok "green: the change is deployed" "$(team main-ci "$P")" "GREEN main $p: the CI and deploy runs of your push passed, your change is deployed"
-ok "and the developer's state says it, for the board" "$(st "$CI" state) | $(st "$CI" detail)" "working | pushed $p to main, its run green"
+ok "and the developer's state says it" "$(st "$CI" state) | $(st "$CI" detail)" "working | pushed $p to main, its run green"
+ok "following the runs, its stage is CI" "$(st "$CI" stage)" "CI"
 ok "and --wait ends on it" "$(within 10 team main-ci "$P" --wait | cut -c1-18)" "GREEN main $p"
 ok "with exit 0" "$(cat "$T/within.code")" "0"
 ok "the commit named by its short sha too" "$(team main-ci "$p" | cut -c1-18)" "GREEN main $p"

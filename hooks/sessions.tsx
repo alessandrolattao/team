@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { ApiContentBlock, ElementTable, EngineInterface, Register } from 'claude-code'
 
-import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
+import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 
 // Every team session's look, a tech lead's board and a developer's pane.
 //
@@ -43,10 +43,13 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 //     in every role; a done one, never.
 //   - a prompt the user writes to a team session means working with them, whatever it waited on; a done
 //     session is left as it is.
-//   - in a tech lead it draws the board (/team opens it): the agents of the repository by state, and a
-//     summary with the dispatcher, the repository's cycle in the machine's daemon (team daemon, a user service),
-//     whose row a click starts when it is stopped, and the repository's mode (team mode). In a session not registered as a tech lead the board says it does not know
-//     the repository, and how to register.
+//   - in a tech lead it draws the board (/team opens it): the agents of the repository on every machine of the
+//     cluster, grouped by state, one line each with its stage, how long it has been in its state and its machine;
+//     a CLUSTER box with the machines as the machine's daemon (team daemon, a user service) writes them
+//     (cluster/cluster.json): each one's status, load, this repository's issues and its checkout, or, while the
+//     daemon does not run, a red row a click starts it with; and a summary with the repository's mode (team
+//     mode), the developers at work, its queue, its default branch's CI, the model and the plan usage. In a
+//     session not registered as a tech lead the board says it does not know the repository, and how to register.
 //   - in a developer it draws the developer's pane (/team opens it), in the board's look: its issue and the
 //     issue's own GitHub status, its branch with its pushed head, its push to the default branch (team push) with
 //     the runs of the commit pushed, or its pull request (team merge) with its checks for an issue with the label
@@ -113,12 +116,17 @@ const BACKGROUNDS: Record<string, { bg: string; fg: string }> = {
   idle: { bg: 'green', fg: 'black' },
 }
 const ORDER: Record<string, number> = { 'tech-lead': 0, dev: 1, review: 2, qa: 3, spike: 4 }
-// What the board writes before how long an agent has been in its state: "waiting 9m", "idle 1h20m".
+// What a developer's pane writes before how long it has been in its state: "waiting 9m", "working 1h20m".
 const VERBS: Record<string, string> = { you: 'waiting', others: 'waiting', working: 'working', stuck: 'stuck', idle: 'idle' }
+// The daemon writes the cluster (cluster/cluster.json) every 10 seconds: missing, or older than this, it does
+// not run.
+const CLUSTER_FRESH_S = 60
 
-const board = atom({ plugin: 'team', key: 'board' } as const, { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, mode: '', cwdGone: '', updated: 0 }, {
-  shape: 'board-6',
-})
+const board = atom(
+  { plugin: 'team', key: 'board' } as const,
+  { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, mode: '', cwdGone: '', updated: 0 },
+  { shape: 'board-7' },
+)
 
 // A developer's pane, refreshed with the board's rhythm.
 const dev = atom(
@@ -346,8 +354,8 @@ async function goneCwdOf($: EngineInterface, folder: string): Promise<string> {
   }
 }
 
-// Starts the daemon on this machine, which runs this repository's cycle (the board's dispatcher row), when the
-// user clicks its stopped row on the board or the tech lead finds it stopped: its user service (team daemon
+// Starts the daemon on this machine, which runs this repository's cycle and writes the cluster, when the user
+// clicks the CLUSTER box's red row on the board or the tech lead finds it stopped: its user service (team daemon
 // start), which goes on after this session ends. From a folder that is gone it cannot: a toast says so and what
 // to do.
 async function startDispatcher($: EngineInterface): Promise<void> {
@@ -393,11 +401,11 @@ async function keepDispatcher($: EngineInterface, repo: string, nowMs: number): 
   void startDispatcher($)
 }
 
-// The board's windows: dialogs of the DOS programs of the 80s and 90s (dialogRows), one for the title and
-// one for the summary, 2 columns in from each side of the pane. A row is a list of segments, each drawn
-// with its own look.
+// The board's windows: dialogs of the DOS programs of the 80s and 90s (dialogRows), one for the title, one for
+// the cluster and one for the summary, 2 columns in from each side of the pane. A row is a list of segments,
+// each drawn with its own look.
 // A segment with a press is a control: a click on it runs that action.
-type Look = 'frame' | 'shadow' | 'label' | 'text' | 'strong' | 'ok' | 'alert'
+type Look = 'frame' | 'shadow' | 'label' | 'text' | 'strong' | 'ok' | 'warn' | 'alert'
 type Press = 'start-dispatcher'
 type Segment = { text: string; look: Look; press?: Press }
 type Row = Segment[]
@@ -409,6 +417,7 @@ const LOOKS: Record<Look, { color?: string; dimColor?: boolean; bold?: boolean }
   text: {},
   strong: { bold: true },
   ok: { color: 'green' },
+  warn: { color: 'yellow' },
   alert: { color: 'red', bold: true },
 }
 const SIDE = 2
@@ -471,6 +480,29 @@ function wrap(text: string, max: number): string[] {
   return lines
 }
 
+// wrapParts <parts> <width>: the parts joined by " · " in lines of at most that many characters, broken only
+// between two parts (the " ·" left at the end of the line), a part longer than a line wrapped at its spaces.
+function wrapParts(parts: string[], max: number): string[] {
+  const lines: string[] = []
+  let line = ''
+  parts.forEach((part, i) => {
+    const piece = i < parts.length - 1 ? `${part} ·` : part
+    const joined = line === '' ? piece : `${line} ${piece}`
+    if ([...joined].length <= max) {
+      line = joined
+      return
+    }
+    if (line !== '') {
+      lines.push(line)
+    }
+    const pieces = wrap(piece, max)
+    line = pieces.pop() ?? ''
+    lines.push(...pieces)
+  })
+  lines.push(line)
+  return lines
+}
+
 // cut <text> <width>: the text on one line of at most that many characters, an ellipsis at its end when cut.
 function cut(text: string, max: number): string {
   const chars = [...text]
@@ -507,7 +539,7 @@ function dialogRows(inside: number, left: number, content: Row[], title: string)
 
 // The summary: a dialog across the pane with 2 columns of room on each side, one
 // row per item, long values wrapped inside it, never cut. Null when the pane is too narrow.
-type Item = { label: string; value: string; look?: Look; press?: Press }
+type Item = { label: string; value: string; look?: Look }
 
 // toneLook: the look of a usage window's tone, green when it lasts, red when it runs out first.
 const toneLook = (tone: string): Look => (tone === 'ok' ? 'ok' : tone === 'alert' ? 'alert' : 'text')
@@ -524,11 +556,89 @@ function summaryRows(items: Item[], columns: number): Row[] | null {
       content.push([
         { text: (i === 0 ? item.label : '').padEnd(11), look: 'label' },
         { text: ' ', look: 'text' },
-        { text: part, look: item.look ?? 'text', press: item.press },
+        { text: part, look: item.look ?? 'text' },
       ])
     })
   }
   return dialogRows(inside, SIDE, content, 'SUMMARY')
+}
+
+// What the CLUSTER box says of a machine: its status and since when, in its look (on green, paused yellow, gone
+// red); the parts of its main line (that status, here, scheduler, CPU and RAM, this repository's issues: on it,
+// being finished on a paused one, kept by a gone one); and those of its checkout (its holder or free, who is
+// queued), none for a gone machine or one with no session of the repository.
+type ClusterEntry = { name: string; status: string; look: Look; main: string[]; checkout: string[] }
+
+const STATUS_LOOKS: Record<string, Look> = { on: 'ok', paused: 'warn', gone: 'alert' }
+const ISSUES_ON: Record<string, string> = { on: '', paused: 'finishing ', gone: 'keeps ' }
+
+function clusterEntries(cluster: BoardCluster, now: number): ClusterEntry[] {
+  return cluster.machines.map(machine => {
+    const status = machine.status === 'on' || machine.since <= 0 ? machine.status : `${machine.status} ${age(machine.since, now)}`
+    const parts = [status]
+    if (machine.here) {
+      parts.push('here')
+    }
+    if (machine.scheduler) {
+      parts.push('scheduler')
+    }
+    if (machine.status !== 'gone' && machine.cpu !== null && machine.ram !== null) {
+      parts.push(`CPU ${Math.round(machine.cpu)}%`, `RAM ${Math.round(machine.ram)}%`)
+    }
+    if (machine.issues.length > 0) {
+      parts.push(`${ISSUES_ON[machine.status] ?? ''}${machine.issues.join(' ')}`)
+    }
+    const checkout: string[] = []
+    if (machine.status !== 'gone' && machine.checkout !== null) {
+      checkout.push(`checkout ${machine.checkout.holder || 'free'}`)
+      if (machine.checkout.queue.length > 0) {
+        checkout.push(`queued: ${machine.checkout.queue.join(', ')}`)
+      }
+    }
+    return { name: machine.name, status, look: STATUS_LOOKS[machine.status] ?? 'text', main: parts, checkout }
+  })
+}
+
+// The row the CLUSTER box shows while the daemon does not run: a control that starts it.
+const DAEMON_STOPPED = 'daemon stopped · click to start'
+
+// The cluster: a dialog like the summary, one entry per machine, its name in the label column (as wide as the
+// longest name), its main line and its checkout on a row of its own, both wrapped inside it between their
+// parts, never cut. While the daemon does not run, one red row, a control that starts it. Null when the pane is
+// too narrow.
+function clusterRows(cluster: BoardCluster, columns: number, now: number): Row[] | null {
+  const inside = columns - 5 - 2 * SIDE
+  if (!cluster.running) {
+    return inside < DAEMON_STOPPED.length ? null : dialogRows(inside, SIDE, [[{ text: DAEMON_STOPPED, look: 'alert', press: 'start-dispatcher' }]], 'CLUSTER')
+  }
+  const entries = clusterEntries(cluster, now)
+  const label = Math.max(11, ...entries.map(entry => [...entry.name].length))
+  const room = inside - label - 1
+  if (room < 8) {
+    return null
+  }
+  const content: Row[] = []
+  const lead = (name: string): Row => [
+    { text: name.padEnd(label), look: 'label' },
+    { text: ' ', look: 'text' },
+  ]
+  for (const entry of entries) {
+    wrapParts(entry.main, room).forEach((part, i) => {
+      // The status opens the first row, in its look, when the wrap left it whole there.
+      const head = i === 0 && part.startsWith(entry.status) ? entry.status : ''
+      content.push([
+        ...lead(i === 0 ? entry.name : ''),
+        ...(head === '' ? [] : [{ text: head, look: entry.look }]),
+        { text: part.slice(head.length), look: 'text' },
+      ])
+    })
+    if (entry.checkout.length > 0) {
+      for (const part of wrapParts(entry.checkout, room)) {
+        content.push([...lead(''), { text: part, look: 'text' }])
+      }
+    }
+  }
+  return dialogRows(inside, SIDE, content, 'CLUSTER')
 }
 
 // The elements a pane draws with, on any surface.
@@ -570,8 +680,92 @@ function age(since: number, now: number): string {
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${minutes % 60 === 0 ? '' : `${minutes % 60}m`}`
 }
 
+// The cluster as this machine's daemon writes it, cluster/cluster.json (team daemon): every member with its
+// status and its last presence. A reader ignores what it does not know.
+type ClusterFile = {
+  updated?: number
+  here?: string
+  members?: {
+    machine?: string
+    peer?: string
+    status?: string
+    since?: number
+    here?: boolean
+    scheduler?: boolean
+    presence?: {
+      cpu?: number
+      ram?: number
+      repos?: {
+        repo?: string
+        sessions?: { role?: string; issue?: string; state?: string; stage?: string; since?: number }[]
+        checkout?: { holder?: string; queue?: string[] }
+      }[]
+    }
+  }[]
+}
+
+// The cluster for the board of a repository: whether the daemon runs (cluster.json written in the last minute),
+// its machines with this repository's issues and checkout on each, this machine's name, and the agents of this
+// repository on the other machines not gone, their tech leads left out. While the daemon does not run, no
+// machine and no agent of another one: what it last wrote is no longer so.
+async function clusterOf($: EngineInterface, root: string, repo: string, now: number): Promise<{ cluster: BoardCluster; here: string; agents: BoardRow[] }> {
+  let file: ClusterFile = {}
+  try {
+    file = JSON.parse(await $.fs.read(`${root}/cluster/cluster.json`)) as ClusterFile
+  } catch {
+    file = {}
+  }
+  const here = file.here ?? ''
+  if (now - (file.updated ?? 0) > CLUSTER_FRESH_S) {
+    return { cluster: { running: false, machines: [] }, here, agents: [] }
+  }
+  const machines: BoardMachine[] = []
+  const agents: BoardRow[] = []
+  for (const member of file.members ?? []) {
+    const name = member.machine ?? '?'
+    const status = member.status ?? 'gone'
+    const load = (member.presence?.repos ?? []).find(entry => (entry.repo ?? '').toLowerCase() === repo.toLowerCase())
+    const sessions = (load?.sessions ?? []).filter(session => session.state !== 'done')
+    const numbers = [...new Set(sessions.map(session => session.issue ?? '').filter(issue => issue !== ''))]
+    numbers.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    machines.push({
+      name,
+      status,
+      since: member.since ?? 0,
+      here: member.here === true,
+      scheduler: member.scheduler === true,
+      cpu: member.presence ? (member.presence.cpu ?? 0) : null,
+      ram: member.presence ? (member.presence.ram ?? 0) : null,
+      issues: numbers.map(issue => `#${issue}`),
+      checkout: load ? { holder: load.checkout?.holder ?? '', queue: load.checkout?.queue ?? [] } : null,
+    })
+    if (member.here === true || status === 'gone') {
+      continue
+    }
+    sessions.forEach((session, i) => {
+      const role = session.role ?? ''
+      if (role === '' || role === 'tech-lead') {
+        return
+      }
+      agents.push({
+        id: `${member.peer ?? name}-${i}`,
+        label: role === 'spike' ? 'spike' : `${role} #${session.issue ?? '?'}`,
+        role,
+        state: session.state ?? 'working',
+        stage: session.stage ?? '',
+        since: session.since ?? 0,
+        machine: name,
+      })
+    })
+  }
+  return { cluster: { running: true, machines }, here, agents }
+}
+
 async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
   const root = await rootOf($)
+  const now = Math.floor((await $.clock.now()) / 1000)
+  const { cluster, here, agents } = await clusterOf($, root, repo, now)
+  // The agents of this machine, from their own folders, then those of the other machines, from the cluster.
   const rows: BoardRow[] = []
   let entries: { name: string; kind: string }[] = []
   try {
@@ -595,44 +789,28 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
       label,
       role: status.role,
       state: status.state ?? 'working',
-      place: status.place ?? '',
       stage: status.stage ?? '',
-      detail: status.detail ?? '',
       since: status.since ?? 0,
+      machine: here,
     })
   }
-  rows.sort((a, b) => (ORDER[a.role] ?? 9) - (ORDER[b.role] ?? 9) || a.label.localeCompare(b.label, undefined, { numeric: true }))
+  rows.push(...agents)
+  rows.sort(
+    (a, b) =>
+      (ORDER[a.role] ?? 9) - (ORDER[b.role] ?? 9) ||
+      a.label.localeCompare(b.label, undefined, { numeric: true }) ||
+      a.machine.localeCompare(b.machine),
+  )
   let summary: Board['summary'] = null
   const key = repo.replace('/', '_')
   try {
     const written = JSON.parse(await $.fs.read(`${root}/repos/${key}/board.json`)) as {
-      checkout?: { holder?: string; kept?: string; waiting?: string }
       queue?: { ready?: number; next?: string; backlog?: number; questions?: number }
       ci?: string
       developers?: { busy?: number }
       usage?: { h5?: { text?: string; alt?: string; tone?: string }; d7?: { text?: string; alt?: string; tone?: string } }
-      elsewhere?: { issue: number; host: string; stage?: string; state: string; detail: string; since: number }[]
     }
-    // The developers of other machines, as the dispatcher guesses them from GitHub (team dispatch).
-    for (const remote of written.elsewhere ?? []) {
-      rows.push({
-        id: `remote-${remote.issue}`,
-        label: `dev #${remote.issue}`,
-        role: 'dev',
-        state: remote.state,
-        place: `other PC ${remote.host}`,
-        stage: remote.stage ?? '',
-        detail: remote.detail,
-        since: remote.since,
-      })
-    }
-    rows.sort((a, b) => (ORDER[a.role] ?? 9) - (ORDER[b.role] ?? 9) || a.label.localeCompare(b.label, undefined, { numeric: true }))
-    // The checkout as team dispatch writes it: its holder, or whom the free checkout is kept for, then the
-    // waiting ones in the order they would be chosen.
-    const kept = written.checkout?.kept ? `free, kept for ${written.checkout.kept}` : 'free'
-    const waiting = written.checkout?.waiting ? ` · queued: ${written.checkout.waiting}` : ''
     summary = {
-      checkout: `${written.checkout?.holder || kept}${waiting}`,
       developers: `${written.developers?.busy ?? 0} at work`,
       queue: `${written.queue?.ready ?? 0} ready · ${written.queue?.backlog ?? 0} backlog${written.queue?.next ? ` · next ${written.queue.next}` : ''}`,
       ci: written.ci ?? '?',
@@ -642,16 +820,9 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
   } catch {
     summary = null
   }
-  const now = Math.floor((await $.clock.now()) / 1000)
-  // The dispatcher runs when the repository's last cycle is recent (the daemon writes it at each one).
-  const lastCycle = Number(await readText($, `${root}/repos/${key}/dispatcher.alive`)) || 0
-  const dispatcher = {
-    running: now - lastCycle <= DISPATCHER_ALIVE_S,
-    version: await readText($, `${root}/repos/${key}/dispatcher.version`),
-  }
   const mode = await readText($, `${root}/repos/${key}/mode`)
   const cwdGone = await goneCwdOf($, await folderOf($))
-  await update($, board, () => ({ repo, rows, summary, dispatcher, mode, cwdGone, updated: now }))
+  await update($, board, () => ({ repo, rows, summary, cluster, mode, cwdGone, updated: now }))
 }
 
 // How comments name a session, as the `team` commands' repo.AddressOf does: "tech lead", "dev #<n>", "review #<n>",
@@ -1969,7 +2140,7 @@ export const register: Register = on => {
     const { Box, Text, Button } = ui
     const data: Board = await read($, board)
     // No repository: only a session registered as a tech lead (team role) refreshes the board with its own. Any
-    // other knows neither the agents nor the dispatcher, so it says that instead of showing them empty and stopped.
+    // other knows neither the agents nor the cluster, so it says that instead of showing them empty and stopped.
     if (data.repo === '') {
       return (
         <Box flexDirection="column" paddingLeft={1} paddingRight={1}>
@@ -1989,18 +2160,12 @@ export const register: Register = on => {
     const summary = data.summary
     // Above 90%, a usage window's line alternates with when it resets, a few seconds each.
     const usageText = (u: { text: string; alt: string }) => (u.alt !== '' && Math.floor(now / ALTERNATE_S) % 2 === 1 ? u.alt : u.text)
-    // The dispatcher first: stopped, in red, it is a control that starts it.
-    const dispatcher: Item = data.dispatcher.running
-      ? { label: 'dispatcher', value: `running${data.dispatcher.version ? ` · team ${data.dispatcher.version}` : ''}`, look: 'ok' }
-      : { label: 'dispatcher', value: 'stopped · click to start', look: 'alert', press: 'start-dispatcher' }
     const mode: Item = { label: 'mode', value: MODES[data.mode] ?? 'not chosen · /team:mode' }
     const items: Item[] =
       summary === null
-        ? [dispatcher, mode, { label: '', value: 'the dispatcher has not written its summary yet' }]
+        ? [mode, { label: '', value: 'the dispatcher has not written its summary yet' }]
         : [
-            dispatcher,
             mode,
-            { label: 'checkout', value: summary.checkout },
             { label: 'developers', value: summary.developers },
             { label: 'queue', value: summary.queue },
             { label: 'main CI', value: summary.ci },
@@ -2010,6 +2175,15 @@ export const register: Register = on => {
             { label: 'usage 7d', value: usageText(summary.usage7d), look: toneLook(summary.usage7d.tone) },
           ]
     const bottom = summaryRows(items, columns)
+    const machines = clusterRows(data.cluster, columns, now)
+    // The agents' columns, aligned across the groups: each name on the background of its state, then its stage,
+    // how long it has been in its state and its machine.
+    const ages = new Map(data.rows.map(row => [row.id, row.since > 0 ? age(row.since, now) : '']))
+    const nameWidth = Math.max(0, ...data.rows.map(row => [...row.label].length))
+    const stageWidth = Math.max(0, ...data.rows.map(row => row.stage.length))
+    const ageWidth = Math.max(0, ...[...ages.values()].map(text => text.length))
+    const restOf = (row: BoardRow) =>
+      `${' '.repeat(nameWidth - [...row.label].length)}  ${[...(stageWidth > 0 ? [row.stage.padEnd(stageWidth)] : []), (ages.get(row.id) ?? '').padStart(ageWidth), row.machine].join('  ')}`.trimEnd()
     const version = await versionOf($)
     const newer = await read($, latest)
     const footer = version === '' ? 'team' : `team ${version}`
@@ -2039,28 +2213,31 @@ export const register: Register = on => {
               {group.shown.map(row => {
                 const look = BACKGROUNDS[row.state] ?? { bg: 'gray', fg: 'white' }
                 return (
-                  <Box key={row.id} flexDirection="column">
-                    <Box flexDirection="row">
-                      <Text backgroundColor={look.bg} color={look.fg}> {row.label} </Text>
-                      <Text dimColor>
-                        {'  '}
-                        {row.place ? `${row.place} · ` : ''}
-                        {row.stage ? `${row.stage} · ` : ''}
-                        {`${VERBS[row.state] ?? row.state} ${age(row.since, now)}`}
-                      </Text>
-                    </Box>
-                    {row.detail !== '' && (
-                      <Box paddingLeft={2}>
-                        <Text wrap="wrap">
-                          {row.detail}
-                        </Text>
-                      </Box>
-                    )}
+                  <Box key={row.id} flexDirection="row">
+                    <Text backgroundColor={look.bg} color={look.fg}> {row.label} </Text>
+                    <Text dimColor>{restOf(row)}</Text>
                   </Box>
                 )
               })}
             </Box>
           ))}
+        </Box>
+        {/* The cluster's machines, between the agents and the summary. */}
+        <Box flexDirection="column" marginTop={1}>
+          {machines !== null
+            ? draw(machines, 'cluster')
+            : !data.cluster.running
+              ? (
+                  <Button key="daemon" plain onPress={() => startDispatcher($)}>
+                    <Text {...LOOKS.alert}>{DAEMON_STOPPED}</Text>
+                  </Button>
+                )
+              : clusterEntries(data.cluster, now).map(entry => (
+                  <Text key={`cluster-${entry.name}`}>
+                    <Text dimColor>{entry.name}</Text> <Text {...LOOKS[entry.look]}>{entry.status}</Text>
+                    {[...entry.main.slice(1), ...entry.checkout].map(part => ` · ${part}`).join('')}
+                  </Text>
+                ))}
         </Box>
         <Box flexDirection="column" marginTop={1}>
           {bottom === null

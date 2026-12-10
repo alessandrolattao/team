@@ -17,17 +17,31 @@ const PANE = {
   },
 } as const
 
+// The time the boards below are drawn at, in seconds.
+const NOW = 1_800_003_600
+const ago = (minutes: number) => NOW - minutes * 60
+
+// The board of the issue's sketch: this machine's tech lead and developer, and the agents of the other machines.
 const BOARD: Board = {
   repo: 'acme/widgets',
   rows: [
-    { id: 'a', label: 'tech lead', role: 'tech-lead', state: 'you', place: '', stage: '', detail: 'Registro come tua regola fissa che le domande per te passano tutte da me?', since: 0 },
-    { id: 'b', label: 'dev #318', role: 'dev', state: 'you', place: 'checkout', stage: 'in progress', detail: 'giro vero di #318 sul bucket e su Google Drive, comandi in issue', since: 0 },
-    { id: 'd', label: 'tech lead api', role: 'tech-lead', state: 'idle', place: '', stage: '', detail: 'waiting for work', since: 0 },
-    // A developer whose work is pushed: its row says the push and its run, as team push and team main-ci set them.
-    { id: 'c', label: 'dev #8', role: 'dev', state: 'working', place: 'worktree 8', stage: 'in review', detail: 'pushed 1a2b3c4 to main, its run green', since: 0 },
+    { id: 'a', label: 'tech lead', role: 'tech-lead', state: 'you', stage: '', since: ago(4), machine: 'fedora-1a2b' },
+    { id: 'b', label: 'dev #283', role: 'dev', state: 'working', stage: 'in progress', since: ago(18), machine: 'fedora-1a2b' },
+    { id: 'c', label: 'dev #284', role: 'dev', state: 'others', stage: 'testing', since: ago(3), machine: 'ryzen-7c1e' },
+    { id: 'd', label: 'dev #286', role: 'dev', state: 'working', stage: 'testing', since: ago(31), machine: 'ryzen-7c1e' },
+    { id: 'e', label: 'review #280', role: 'review', state: 'working', stage: 'code review', since: ago(6), machine: 'ryzen-7c1e' },
+    { id: 'f', label: 'qa #279', role: 'qa', state: 'stuck', stage: 'QA', since: ago(22), machine: 'thinkpad-x1' },
   ],
-  summary: { checkout: 'dev #318', developers: '2 at work', queue: '0 ready · 5 backlog', ci: 'green', usage5h: { text: '93% · runs out 12:45', alt: '93% · resets 14:00', tone: 'alert' }, usage7d: { text: '11% · lasts', alt: '', tone: 'ok' } },
-  dispatcher: { running: false, version: '' },
+  summary: { developers: '3 at work', queue: '1 ready · 3 backlog · next #285', ci: 'no runs', usage5h: { text: '93% · runs out 12:45', alt: '93% · resets 14:00', tone: 'alert' }, usage7d: { text: '11% · lasts', alt: '', tone: 'ok' } },
+  cluster: {
+    running: true,
+    machines: [
+      { name: 'fedora-1a2b', status: 'on', since: ago(300), here: true, scheduler: true, cpu: 41.3, ram: 62, issues: ['#283'], checkout: { holder: '', queue: [] } },
+      { name: 'nuc-9f30', status: 'gone', since: ago(12), here: false, scheduler: false, cpu: 9, ram: 30, issues: ['#281'], checkout: { holder: 'dev #281', queue: [] } },
+      { name: 'ryzen-7c1e', status: 'on', since: ago(60), here: false, scheduler: false, cpu: 78.4, ram: 85.2, issues: ['#280', '#284', '#286'], checkout: { holder: 'dev #286', queue: ['dev #284'] } },
+      { name: 'thinkpad-x1', status: 'paused', since: ago(5), here: false, scheduler: false, cpu: 12, ram: 40, issues: ['#279'], checkout: { holder: 'qa #279', queue: [] } },
+    ],
+  },
   mode: 'pr',
   cwdGone: '',
   updated: 0,
@@ -39,52 +53,84 @@ function stored(on: On, newer = '', data: Board = BOARD): void {
   on('state.get', (_$, e) => ({
     value:
       e.key === 'board'
-        ? { value: { shape: 'board-6', value: data }, version: 1 }
+        ? { value: { shape: 'board-7', value: data }, version: 1 }
         : { value: e.key === 'model' ? 'claude-fable-5-2' : e.key === 'effort' ? 'xhigh' : newer, version: 1 },
   }))
 }
 
-test('the board groups the agents by state, names on the color of their state', async ($, on) => {
-  // As the atom keeps it: a value with its shape tag.
+// A Text's own Texts, at any depth.
+type Drawn = { type: string; children: unknown[] }
+const textsIn = (element: Drawn): number =>
+  element.children.reduce<number>((n, child) => (typeof child === 'object' && child !== null ? n + ((child as Drawn).type === 'Text' ? 1 : 0) + textsIn(child as Drawn) : n), 0)
+
+// A mounted board's texts, in the order drawn: each outermost Text whole (a dialog's row), the Texts inside it
+// left out. The two Texts of an agent's line, its name and the rest, come one after the other.
+async function linesOf(ui: { findAll: (query: { type: string }) => Promise<(Drawn & { text: string })[]> }): Promise<string[]> {
+  const texts = await ui.findAll({ type: 'Text' })
+  const lines: string[] = []
+  for (let i = 0; i < texts.length; i++) {
+    const text = texts[i]
+    if (text !== undefined) {
+      lines.push(text.text)
+      i += textsIn(text)
+    }
+  }
+  return lines
+}
+
+// The rows of one of the board's dialogs, by its title: what is inside its frame, trailing spaces cut. A row
+// holding a control is drawn in a row of its parts, not one Text: it is not among them.
+function dialog(lines: string[], title: string): string[] {
+  const top = lines.findIndex(line => new RegExp(`^  ╔═+ ${title} ═+╗$`).test(line))
+  const rows: string[] = []
+  for (const line of lines.slice(top + 1)) {
+    const inside = line.match(/^  ║ (.*) ║▓$/)
+    if (!inside) {
+      break
+    }
+    rows.push((inside[1] ?? '').trimEnd())
+  }
+  return rows
+}
+
+test('one line per agent, grouped by state: its name on the color of its state, its stage, how long it has been in its state, its machine', async ($, on) => {
   stored(on)
-  on('clock.now', () => ({ value: 120000 }))
+  on('clock.now', () => ({ value: NOW * 1000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /WAITING ON YOU/ }))?.text).toBe('WAITING ON YOU (2)')
-  expect((await ui.find({ type: 'Text', text: /^WORKING/ }))?.text).toBe('WORKING (1)')
-  const name = await ui.find({ type: 'Text', text: /dev #318/ })
-  expect(name?.text).toBe(' dev #318 ')
-  expect(name?.props.backgroundColor).toBe('yellow')
-  expect((await ui.find({ type: 'Text', text: /pushed 1a2b3c4/ }))?.text).toBe('pushed 1a2b3c4 to main, its run green')
-  expect((await ui.find({ type: 'Text', text: /worktree 8 · in review · working/ }))?.text).toContain('worktree 8 · in review · working 2m')
-  expect((await ui.find({ type: 'Text', text: /^IDLE/ }))?.text).toBe('IDLE (1)')
-  expect((await ui.find({ type: 'Text', text: /tech lead api/ }))?.props.backgroundColor).toBe('green')
-  expect((await ui.find({ type: 'Text', text: /checkout · in progress · waiting/ }))?.text).toContain('checkout · in progress · waiting 2m')
-  expect((await ui.find({ type: 'Text', text: /idle 2m/ }))?.text).toContain('idle 2m')
+  expect((await ui.find({ type: 'Text', text: /WAITING ON YOU/ }))?.text).toBe('WAITING ON YOU (1)')
+  expect((await ui.find({ type: 'Text', text: /^WORKING/ }))?.text).toBe('WORKING (3)')
+  expect((await ui.find({ type: 'Text', text: /^WAITING ON OTHERS/ }))?.text).toBe('WAITING ON OTHERS (1)')
+  expect((await ui.find({ type: 'Text', text: /^STUCK/ }))?.text).toBe('STUCK (1)')
+  const name = await ui.find({ type: 'Text', text: /dev #283/ })
+  expect(name?.text).toBe(' dev #283 ')
+  expect(name?.props.backgroundColor).toBe('cyan')
+  expect((await ui.find({ type: 'Text', text: /qa #279/ }))?.props.backgroundColor).toBe('red')
+  // Each name, then its line: the columns line up across the groups, as in the sketch, one column in from the
+  // pane's side.
+  const lines = await linesOf(ui)
+  const after = (label: string) => {
+    const i = lines.indexOf(` ${label} `)
+    return `${lines[i]}${lines[i + 1]}`
+  }
+  expect(after('tech lead')).toBe(' tech lead                   4m  fedora-1a2b')
+  expect(after('dev #283')).toBe(' dev #283      in progress  18m  fedora-1a2b')
+  expect(after('dev #286')).toBe(' dev #286      testing      31m  ryzen-7c1e')
+  expect(after('review #280')).toBe(' review #280   code review   6m  ryzen-7c1e')
+  expect(after('dev #284')).toBe(' dev #284      testing       3m  ryzen-7c1e')
+  expect(after('qa #279')).toBe(' qa #279       QA           22m  thinkpad-x1')
+  // The groups in their order, the agents in theirs.
+  const order = ['WAITING ON YOU (1)', ' tech lead ', 'WORKING (3)', ' dev #283 ', ' dev #286 ', ' review #280 ', 'WAITING ON OTHERS (1)', ' dev #284 ', 'STUCK (1)', ' qa #279 ']
+  expect(order.map(line => lines.indexOf(line))).toEqual([...order.map(line => lines.indexOf(line))].sort((a, b) => a - b))
+  // No line of what it does, and no word of a verb or a place.
+  expect(await ui.find({ type: 'Text', text: /working \d|waiting \d|worktree/ })).toBeFalsy()
   // The title: a dialog titled TEAM, the name centered in its thin inner frame, 2 columns in from each side.
   expect((await ui.find({ type: 'Text', text: /TEAM/ }))?.text).toMatch(/^  ╔═+ TEAM ═+╗$/)
   const titleLine = (await ui.find({ type: 'Text', text: /│ +widgets +│/ }))?.text ?? ''
   expect(titleLine).toMatch(/^  ║ │ +widgets +│ ║▓$/)
-  const [, before = '', after = ''] = titleLine.match(/│( +)widgets( +)│/) ?? []
-  expect(Math.abs(before.length - after.length)).toBeLessThanOrEqual(1)
-  // The summary: SUMMARY in the top border of a window as wide as the pane, a row per item.
-  expect((await ui.find({ type: 'Text', text: /SUMMARY/ }))?.text).toMatch(/^  ╔═+ SUMMARY ═+╗$/)
-  const usage = (await ui.find({ type: 'Text', text: /usage 7d/ }))?.text ?? ''
-  expect(usage).toMatch(/^  ║ usage 7d +11% · lasts +║▓$/)
-  // 2 columns of room on each side: 48 less the 2 on the right, which are not drawn.
-  expect([...usage].length).toBe(46)
-  // The usage tones: red when the window runs out first, green when it lasts.
-  expect((await ui.find({ type: 'Text', text: /^93% · runs out 12:45$/ }))?.props.color).toBe('red')
-  expect((await ui.find({ type: 'Text', text: /^11% · lasts$/ }))?.props.color).toBe('green')
-  // The dispatcher, stopped: in red, inside a control that starts it.
-  const stopped = await ui.find({ type: 'Text', text: /^stopped · click to start$/ })
-  expect(stopped?.props.color).toBe('red')
-  expect(await ui.find({ type: 'Button' })).toBeTruthy()
-  // How the repository's issues reach its default branch, as /team:mode recorded it.
-  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +GitHub Flow +║▓$/)
-  // The tech lead's model, by its name, and its effort.
-  expect((await ui.find({ type: 'Text', text: /model +Fable 5\.2/ }))?.text).toMatch(/model +Fable 5\.2 \(xhigh\)/)
+  const [, before = '', afterName = ''] = titleLine.match(/│( +)widgets( +)│/) ?? []
+  expect(Math.abs(before.length - afterName.length)).toBeLessThanOrEqual(1)
   // At the foot, the plugin's version centered in the 48 columns.
   const foot = (await ui.find({ type: 'Text', text: /team 9\.9\.9/ }))?.text ?? ''
   expect(foot.trim()).toBe('team 9.9.9')
@@ -92,9 +138,107 @@ test('the board groups the agents by state, names on the color of their state', 
   await ui.unmount()
 })
 
+test('the CLUSTER box, between the agents and the summary: one entry per machine, its name in the label column, on green, paused yellow, gone red', async ($, on) => {
+  stored(on)
+  on('clock.now', () => ({ value: NOW * 1000 }))
+  on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const lines = await linesOf(ui)
+  const top = lines.findIndex(line => /^  ╔═+ CLUSTER ═+╗$/.test(line))
+  expect(top).toBeGreaterThan(lines.indexOf(' qa #279 '))
+  expect(top).toBeLessThan(lines.findIndex(line => /^  ╔═+ SUMMARY ═+╗$/.test(line)))
+  // Each machine: its status and since when (none for on), here, scheduler, its CPU and RAM, this repository's
+  // issues on it, being finished on a paused one, kept by a gone one; then its checkout, holder and queue, none
+  // for a gone machine. Long lines break between their parts.
+  expect(dialog(lines, 'CLUSTER')).toEqual([
+    'fedora-1a2b on · here · scheduler ·',
+    '            CPU 41% · RAM 62% · #283',
+    '            checkout free',
+    'nuc-9f30    gone 12m · keeps #281',
+    'ryzen-7c1e  on · CPU 78% · RAM 85% ·',
+    '            #280 #284 #286',
+    '            checkout dev #286 ·',
+    '            queued: dev #284',
+    'thinkpad-x1 paused 5m · CPU 12% ·',
+    '            RAM 40% · finishing #279',
+    '            checkout qa #279',
+  ])
+  // As wide as the summary: 2 columns of room on each side.
+  expect([...(lines[top] ?? '')].length).toBe(45)
+  expect((await ui.findAll({ type: 'Text', text: /^on$/ })).map(text => text.props.color)).toEqual(['green', 'green'])
+  expect((await ui.find({ type: 'Text', text: /^paused 5m$/ }))?.props.color).toBe('yellow')
+  expect((await ui.find({ type: 'Text', text: /^gone 12m$/ }))?.props.color).toBe('red')
+  // The machines' names in the label column, dim as the summary's labels.
+  expect((await ui.find({ type: 'Text', text: /^ryzen-7c1e +$/ }))?.props.dimColor).toBe(true)
+  await ui.unmount()
+})
+
+test('the SUMMARY has no dispatcher row and no checkout row: the rest of it as before', async ($, on) => {
+  stored(on)
+  on('clock.now', () => ({ value: NOW * 1000 }))
+  on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const rows = dialog(await linesOf(ui), 'SUMMARY')
+  const labels = rows.map(row => row.slice(0, 11).trim()).filter(label => label !== '')
+  expect(labels).toEqual(['mode', 'developers', 'queue', 'main CI', 'model', 'usage 5h', 'usage 7d'])
+  expect(await ui.find({ type: 'Text', text: /dispatcher/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /║ checkout/ })).toBeFalsy()
+  const usage = (await ui.find({ type: 'Text', text: /usage 7d/ }))?.text ?? ''
+  expect(usage).toMatch(/^  ║ usage 7d +11% · lasts +║▓$/)
+  // 2 columns of room on each side: 48 less the 2 on the right, which are not drawn.
+  expect([...usage].length).toBe(46)
+  // The usage tones: red when the window runs out first, green when it lasts.
+  expect((await ui.find({ type: 'Text', text: /^93% · runs out 12:45$/ }))?.props.color).toBe('red')
+  expect((await ui.find({ type: 'Text', text: /^11% · lasts$/ }))?.props.color).toBe('green')
+  // How the repository's issues reach its default branch, as /team:mode recorded it.
+  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +GitHub Flow +║▓$/)
+  // The tech lead's model, by its name, and its effort.
+  expect((await ui.find({ type: 'Text', text: /model +Fable 5\.2/ }))?.text).toMatch(/model +Fable 5\.2 \(xhigh\)/)
+  // No control: the daemon runs.
+  expect(await ui.find({ type: 'Button' })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('while the daemon does not run, CLUSTER is one red row, a control that starts it', async ($, on) => {
+  stored(on, '', { ...BOARD, cluster: { running: false, machines: [] } })
+  on('clock.now', () => ({ value: NOW * 1000 }))
+  on('fs.read', (_$, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
+      return { value: '{"name":"team","version":"9.9.9"}' }
+    }
+    throw new Error(`ENOENT: ${e.path}`)
+  })
+  on('session.id', () => ({ value: 'abc-123' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('env.get', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  const runs: string[] = []
+  on('process.run', (_$, e) => {
+    runs.push(e.argv.join(' '))
+    return { value: { exitCode: 0, stdout: 'the daemon runs', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // Inside the CLUSTER dialog, its one row: a control.
+  const lines = await linesOf(ui)
+  const top = lines.findIndex(line => /^  ╔═+ CLUSTER ═+╗$/.test(line))
+  // 48 columns: 39 inside the frame, the 31 of the row and 8 more.
+  expect(lines.slice(top + 1, top + 7)).toEqual(['  ', '║ ', 'daemon stopped · click to start', ' '.repeat(8), ' ║', '▓'])
+  expect(lines[top + 7]).toMatch(/^  ╚═+╝▓$/)
+  const row = await ui.find({ type: 'Text', text: /^daemon stopped · click to start$/ })
+  expect(row?.props.color).toBe('red')
+  const control = await ui.find({ type: 'Button', text: /daemon stopped/ })
+  expect(control).toBeTruthy()
+  await ui.press({ key: control?.key ?? '' })
+  expect(runs.filter(run => run === 'team daemon start').length).toBe(1)
+  await ui.unmount()
+})
+
 test('in a session not registered as a tech lead the board says it does not know the repository and how to register', async ($, on) => {
   // The board as it starts: no refresh ever wrote a repository.
-  stored(on, '', { repo: '', rows: [], summary: null, dispatcher: { running: false, version: '' }, mode: '', cwdGone: '', updated: 0 })
+  stored(on, '', { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, mode: '', cwdGone: '', updated: 0 })
   on('clock.now', () => ({ value: 120000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
 
@@ -112,7 +256,7 @@ test('in a session not registered as a tech lead the board says it does not know
 test('the mode line names Trunk-based, and says how to choose one when none is recorded', async ($, on) => {
   let mode = 'trunk'
   on('state.get', (_$, e) => ({
-    value: e.key === 'board' ? { value: { shape: 'board-6', value: { ...BOARD, mode } }, version: 1 } : { value: '', version: 1 },
+    value: e.key === 'board' ? { value: { shape: 'board-7', value: { ...BOARD, mode } }, version: 1 } : { value: '', version: 1 },
   }))
   on('clock.now', () => ({ value: 120000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
@@ -170,15 +314,57 @@ test("a tech lead's board reads the mode its repository recorded, before the dis
   await ui.unmount()
 })
 
-// A tech lead's board with the summary team dispatch wrote, board.json, drawn 120 columns wide: its checkout line.
-async function checkoutLine($: Engine, on: On, written: object): Promise<string> {
-  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+// The cluster as the daemon writes it, cluster.json: the machines of the sketch, written at <updated>, this
+// repository's sessions on each, a tech lead on another machine too, and a session of another repository.
+function clusterFile(updated: number): string {
+  const session = (role: string, issue: string, state: string, stage: string, minutes: number) => ({ role, issue, state, stage, since: ago(minutes) })
+  return JSON.stringify({
+    updated,
+    here: 'fedora-1a2b',
+    scheduler: 'fedora-1a2b',
+    members: [
+      {
+        machine: 'fedora-1a2b', peer: 'p1', status: 'on', since: ago(300), here: true, scheduler: true,
+        presence: { cpu: 41.3, ram: 62, repos: [{ repo: 'acme/widgets', tech_lead: true, sessions: [{ role: 'tech-lead', state: 'idle' }, session('dev', '283', 'working', 'in progress', 18)], checkout: {} }] },
+      },
+      {
+        machine: 'nuc-9f30', peer: 'p4', status: 'gone', since: ago(12),
+        presence: { cpu: 9, ram: 30, repos: [{ repo: 'acme/widgets', sessions: [session('dev', '281', 'working', 'testing', 40)], checkout: { holder: 'dev #281' } }] },
+      },
+      {
+        machine: 'ryzen-7c1e', peer: 'p2', status: 'on', since: ago(60),
+        presence: {
+          cpu: 78.4, ram: 85.2,
+          repos: [
+            { repo: 'acme/other', sessions: [session('dev', '9', 'working', 'testing', 1)], checkout: {} },
+            {
+              repo: 'Acme/Widgets', tech_lead: true,
+              sessions: [{ role: 'tech-lead', state: 'you', since: ago(2) }, session('dev', '286', 'working', 'testing', 31), session('review', '280', 'working', 'code review', 6), session('dev', '284', 'others', 'testing', 3)],
+              checkout: { holder: 'dev #286', queue: ['dev #284'] },
+            },
+          ],
+        },
+      },
+      {
+        machine: 'thinkpad-x1', peer: 'p3', status: 'paused', since: ago(5),
+        presence: { cpu: 12, ram: 40, repos: [{ repo: 'acme/widgets', sessions: [session('qa', '279', 'stuck', 'QA', 22)], checkout: { holder: 'qa #279' } }] },
+      },
+      // On the members list, never heard.
+      { machine: 'zed-0001', peer: 'p5', status: 'gone' },
+    ],
+  })
+}
+
+// A tech lead's board as its refresh draws it from these files of the state folder, 48 columns wide: its lines.
+async function refreshed($: Engine, on: On, written: Record<string, string>): Promise<string[]> {
+  const clock = mock.clock(on, { now: (NOW - 4) * 1000 })
   mock.env(on, { HOME: '/home/u' })
   const state = '/home/u/.local/state/team'
   const files = new Map<string, string>([
     ['sessions/abc-123/role', 'tech-lead'],
-    ['sessions/abc-123/status', JSON.stringify({ role: 'tech-lead', repo: 'acme/widgets', state: 'idle', detail: 'waiting for work' })],
-    ['repos/acme_widgets/board.json', JSON.stringify(written)],
+    ['sessions/abc-123/status', JSON.stringify({ role: 'tech-lead', repo: 'acme/widgets', state: 'idle', detail: 'waiting for work', since: ago(9) })],
+    ['sessions/dev-283/status', JSON.stringify({ role: 'dev', repo: 'acme/widgets', issue: 283, state: 'working', stage: 'in progress', since: ago(18), place: 'worktree 283', detail: 'at work' })],
+    ...Object.entries(written),
   ])
   on('session.id', () => ({ value: 'abc-123' }))
   on('fs.read', (_$, e) => {
@@ -193,7 +379,9 @@ async function checkoutLine($: Engine, on: On, written: object): Promise<string>
   })
   on('fs.write', () => ({ value: undefined }))
   on('fs.rename', () => ({ value: undefined }))
-  on('fs.list', () => ({ value: [] }))
+  on('fs.list', (_$, e) => ({
+    value: e.path === `${state}/sessions` ? ['abc-123', 'dev-283'].map(name => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) : [],
+  }))
   on('session.start', () => ({ cwd: '/repo' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
@@ -206,24 +394,57 @@ async function checkoutLine($: Engine, on: On, written: object): Promise<string>
 
   await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
   await clock.advance(4000)
-  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120 }, surface: 'terminal' })
-  const line = (await ui.find({ type: 'Text', text: /║ checkout/ }))?.text ?? ''
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const lines = await linesOf(ui)
   await ui.unmount()
-  return line
+  return lines
 }
 
-test("the board's checkout: its holder with its minutes and since when, then the waiting ones with theirs, in the order they would be chosen", async ($, on) => {
-  const line = await checkoutLine($, on, { checkout: { holder: 'dev #42 as-is (30m) since 14:05', kept: '', waiting: 'qa #3 (5m), dev #9 (150m)' } })
-  expect(line).toMatch(/║ checkout +dev #42 as-is \(30m\) since 14:05 · queued: qa #3 \(5m\), dev #9 \(150m\) +║▓$/)
+test("a tech lead's board reads the cluster the daemon wrote: the machines, and this repository's agents on the other machines not gone, their tech leads left out", async ($, on) => {
+  const lines = await refreshed($, on, { 'cluster/cluster.json': clusterFile(NOW - 10) })
+  // This machine's agents from their folders, named with this machine as the cluster names it; the others'
+  // from the cluster, each with its stage and since when.
+  const agents = lines.filter(line => /^ (tech lead|dev|review|qa|spike)\b/.test(line))
+  expect(agents).toEqual([' dev #283 ', ' dev #286 ', ' review #280 ', ' dev #284 ', ' qa #279 ', ' tech lead '])
+  const after = (label: string) => {
+    const i = lines.indexOf(` ${label} `)
+    return `${lines[i]}${lines[i + 1]}`
+  }
+  expect(after('dev #283')).toBe(' dev #283      in progress  18m  fedora-1a2b')
+  expect(after('review #280')).toBe(' review #280   code review   6m  ryzen-7c1e')
+  expect(after('qa #279')).toBe(' qa #279       QA           22m  thinkpad-x1')
+  expect(after('tech lead')).toBe(' tech lead                   9m  fedora-1a2b')
+  // No agent of the gone machine, nor of another repository.
+  expect(lines.some(line => /#281|#9\b/.test(line) && !line.includes('║'))).toBe(false)
+  expect(dialog(lines, 'CLUSTER')).toEqual([
+    'fedora-1a2b on · here · scheduler ·',
+    '            CPU 41% · RAM 62% · #283',
+    '            checkout free',
+    'nuc-9f30    gone 12m · keeps #281',
+    'ryzen-7c1e  on · CPU 78% · RAM 85% ·',
+    '            #280 #284 #286',
+    '            checkout dev #286 ·',
+    '            queued: dev #284',
+    'thinkpad-x1 paused 5m · CPU 12% ·',
+    '            RAM 40% · finishing #279',
+    '            checkout qa #279',
+    'zed-0001    gone',
+  ])
 })
 
-test('the board says whom the free checkout is kept for, and until when', async ($, on) => {
-  const line = await checkoutLine($, on, { checkout: { holder: '', kept: 'qa #3 until 14:10', waiting: 'qa #3 (5m), dev #9 (150m)' } })
-  expect(line).toMatch(/║ checkout +free, kept for qa #3 until 14:10 · queued: qa #3 \(5m\), dev #9 \(150m\) +║▓$/)
+test('a cluster.json older than a minute: the daemon does not run, so CLUSTER says so, and no agent of another machine is shown', async ($, on) => {
+  const lines = await refreshed($, on, { 'cluster/cluster.json': clusterFile(NOW - 4 - 61) })
+  expect(lines).toContain('daemon stopped · click to start')
+  expect(dialog(lines, 'CLUSTER')).toEqual([])
+  expect(lines.filter(line => /^ (tech lead|dev|review|qa)\b/.test(line))).toEqual([' dev #283 ', ' tech lead '])
+  // This machine keeps its name, as the daemon last wrote it.
+  expect(lines[lines.indexOf(' dev #283 ') + 1]).toBe('   in progress  18m  fedora-1a2b')
 })
 
-test('a free checkout kept for nobody is free', async ($, on) => {
-  expect(await checkoutLine($, on, { checkout: { holder: '', kept: '', waiting: '' } })).toMatch(/║ checkout +free +║▓$/)
+test('no cluster.json: CLUSTER says the daemon does not run, and the agents have no machine', async ($, on) => {
+  const lines = await refreshed($, on, {})
+  expect(lines).toContain('daemon stopped · click to start')
+  expect(lines[lines.indexOf(' dev #283 ') + 1]).toBe('   in progress  18m')
 })
 
 // A tech lead registered from a folder that went away (a worktree removed, a checkout moved): a dispatcher started from

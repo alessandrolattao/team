@@ -160,8 +160,8 @@ func (c *ciRun) pushWorkflow() bool {
 // signal stops it, as a restart of the session or a kill (exit 4).
 // Every answer names the branch, and everything below is about it: the default branch, or the one the pull
 // request merged into (the default branch when it cannot be read). In the developer's session it also goes into
-// its state, which the board shows ("pushed abc1234 to main, its run green", "merged #50 to main, its run
-// green"); an INTERRUPTED one does not.
+// its state ("pushed abc1234 to main, its run green", "merged #50 to main, its run green"); an INTERRUPTED one
+// does not. Its stage, which the board shows, is CI from the moment it finds the commit.
 // Every workflow that runs on the commit counts; a cancelled one (superseded by a newer push) does not, and
 // when all of them were, the newest commit of the branch, which holds the change, is followed instead, with or
 // without --wait: the answer is then that commit's (PENDING while its runs go). A commit whose runs were all
@@ -246,6 +246,8 @@ func mainCI(io run.IO, args []string) error {
 		since = clock.Unix()
 	}
 	c.sha, c.since, c.look = c.first, since, c.runs
+	// The developer follows its runs: its stage is CI.
+	state.SetStage(c.me, "CI")
 	c.newest = func() string {
 		out := proc.Cmd{Dir: io.Cwd, Stderr: io.Err}.Run("git", "ls-remote", remote, "refs/heads/"+c.base).Out()
 		first, _, _ := strings.Cut(out, "\n")

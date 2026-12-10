@@ -77,6 +77,7 @@ func Root() *cobra.Command {
 		command("role", "Records what a session is in the team and gives it its name", role),
 		command("set-fields", "Sets the issue fields Priority and Effort of an issue", setFields),
 		command("spike", "Starts a spike and waits for its report", spike),
+		command("stage", "Sets this session's stage, the step of its issue's work", stage),
 		command("start-dev", "Has the scheduler start the developer of an issue", startDev),
 		command("start-qa", "Starts the QA agent of an issue", startQA),
 		command("start-review", "Starts the reviewer of an issue", startReview),

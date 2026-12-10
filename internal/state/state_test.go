@@ -14,6 +14,7 @@ func TestSetNeverMakesAFolder(t *testing.T) {
 	const ghost = "99999999-0000-0000-0000-000000000099"
 	Set(ghost, "stuck", "session stopped")
 	StatusSet(ghost, func(o *ojson.Object) { o.Set("waits_on", "tech lead") })
+	SetStage(ghost, "testing")
 	if _, err := os.Stat(Dir(ghost)); !os.IsNotExist(err) {
 		t.Errorf("a folder for %s: %v", ghost, err)
 	}
@@ -30,5 +31,20 @@ func TestSetKeepsDone(t *testing.T) {
 	Set(id, "working", "a comment after")
 	if got := Field(id, "state") + " " + Field(id, "detail"); got != "done pushed" {
 		t.Errorf("got %q, want done pushed", got)
+	}
+}
+
+// A stage is set beside the state, which it leaves as it was.
+func TestSetStageKeepsTheState(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const id = "11111111-0000-0000-0000-000000000002"
+	if err := os.MkdirAll(Dir(id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	Set(id, "others", "waits for the code review on #42")
+	since := Field(id, "since")
+	SetStage(id, "code review")
+	if got := Field(id, "stage") + " | " + Field(id, "state") + " | " + Field(id, "since"); got != "code review | others | "+since {
+		t.Errorf("got %q", got)
 	}
 }

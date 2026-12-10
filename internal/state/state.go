@@ -13,9 +13,11 @@
 //
 // The status of a session is one JSON object, written by the CLI and the hooks module, never by the model:
 //
-//	{"role", "repo", "name", "issue", "title", "topic", "place", "state", "detail", "since", "branch",
+//	{"role", "repo", "name", "issue", "title", "topic", "place", "state", "detail", "since", "stage", "branch",
 //	 "busy_until", "tested_head", "head", "asked_on", "waits_on", "started"}
 //
+// stage: the step a developer, a reviewer or a QA agent is at, one of Stages, which the board shows beside its
+// state: the commands that mark a step write it (SetStage), and the developer writes testing (team stage).
 // head: the pushed head a reviewer reads, from its request (team start-review): team review pass records it.
 // asked_on: the issue where the session asked the user on GitHub (team comment); absent when it asked in its
 // own chat (team hook asks), where the user answers it directly.
@@ -159,6 +161,14 @@ func Set(id, s, d string) {
 		o.Set("detail", d)
 		o.Del("waits_on")
 	})
+}
+
+// Stages are the steps of an issue's work, in their order, as a session's `stage` names them.
+var Stages = []string{"in progress", "testing", "code review", "QA", "pushing", "CI"}
+
+// SetStage sets the session's stage, where its folder is (StatusSet).
+func SetStage(id, stage string) {
+	StatusSet(id, func(o *ojson.Object) { o.Set("stage", stage) })
 }
 
 // CommentedOn records that the session wrote on that issue's thread (an issue and the pull requests that close

@@ -280,6 +280,9 @@ func rowOf(n *ojson.Object, full string) queueRow {
 // board that lacks the option is named on the same line, with the status its card stays in:
 //
 //	issue 42: In review (board "Roadmap" has no "In Review" status: its card stays in "In Progress")
+//
+// The developer, the reviewer and the QA agent of the issue on this machine are renamed with the new status.
+// in_progress also sets the developer's stage back to in progress: it fixes what a code review or a QA failed.
 func issueStatus(io run.IO, args []string) error {
 	const prog = "team issue-status"
 	issue, err := need(io, prog, args, 0, "issue number")
@@ -294,14 +297,14 @@ func issueStatus(io run.IO, args []string) error {
 	if err != nil {
 		return err
 	}
-	var name, board, stage string
+	var name, board, status string
 	switch want {
 	case "todo":
-		name, board, stage = "Todo", "Todo", "todo"
+		name, board, status = "Todo", "Todo", "todo"
 	case "in_progress":
-		name, board, stage = "In progress", "In Progress", "in progress"
+		name, board, status = "In progress", "In Progress", "in progress"
 	case "in_review":
-		name, board, stage = "In review", "In Review", "in review"
+		name, board, status = "In review", "In Review", "in review"
 	default:
 		return io.Fail(2, "usage: team issue-status <issue> todo|in_progress|in_review")
 	}
@@ -363,7 +366,8 @@ func issueStatus(io run.IO, args []string) error {
 	for _, l := range others {
 		io.Println(l)
 	}
-	// The developer, reviewer and QA agent of the issue on this machine say the new stage in their names.
+	// The developer, reviewer and QA agent of the issue on this machine say the new status in their names; back
+	// in progress, the developer's stage is too.
 	for _, roleName := range []string{"dev", "review", "qa"} {
 		for _, sid := range r.SessionsOf(roleName, issue) {
 			st := state.Status(sid)
@@ -374,14 +378,16 @@ func issueStatus(io run.IO, args []string) error {
 			var n string
 			switch st.String("role") {
 			case "dev":
-				n = r.DevName(issue, title, stage)
+				n = r.DevName(issue, title, status)
 			case "review":
-				n = r.ReviewName(issue, title, stage)
+				n = r.ReviewName(issue, title, status)
 			default:
-				n = r.QAName(issue, title, stage)
+				n = r.QAName(issue, title, status)
 			}
 			state.StatusSet(sid, func(o *ojson.Object) {
-				o.Set("stage", stage)
+				if want == "in_progress" && roleName == "dev" {
+					o.Set("stage", "in progress")
+				}
 				o.Set("name", n)
 			})
 			_ = state.Want(sid, "name", n) // the module renames it from its status too

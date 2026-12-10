@@ -108,15 +108,17 @@ func role(io run.IO, args []string) error {
 			title = res.Out()
 		}
 		// A developer starts on an issue its machine just took, a reviewer and a QA agent on its developer's
-		// branch before its work reaches the default branch: the issue is in progress for all of them.
-		const stage = "in progress"
+		// branch before its work reaches the default branch: the issue is in progress on GitHub for all of them,
+		// as their names say. Their stage, on the board, is their step: in progress, code review, QA.
+		const status = "in progress"
+		var stage string
 		switch roleName {
 		case "dev":
-			name = r.DevName(issue, title, stage)
+			name, stage = r.DevName(issue, title, status), "in progress"
 		case "review":
-			name = r.ReviewName(issue, title, stage)
+			name, stage = r.ReviewName(issue, title, status), "code review"
 		default:
-			name = r.QAName(issue, title, stage)
+			name, stage = r.QAName(issue, title, status), "QA"
 		}
 		if err := os.MkdirAll(state.Dir(id), 0o755); err != nil {
 			return io.Fail(1, err.Error())
@@ -205,7 +207,7 @@ func branchHere(io run.IO, me string) (string, error) {
 //
 //	team review needed <issue>    yes when the issue carries the label review, no otherwise
 //	team review request <issue>   the developer: once its branch is pushed, asks for a review of its head; the
-//	                              daemon starts a reviewer on it
+//	                              daemon starts a reviewer on it. The developer's stage: code review
 //	team review pass <issue> "<what the reviewer checked>"
 //	                              the reviewer: records the pass on the head its round started on
 //
@@ -260,6 +262,7 @@ func review(io run.IO, args []string) error {
 		}
 		if me != "" {
 			state.Set(me, "others", "waits for the code review on #"+issue)
+			state.SetStage(me, "code review")
 		}
 		io.Println("code review requested for issue #" + issue + " on " + branch + " at " + run.Short(head) + ": the plugin starts a reviewer")
 	case "pass":
@@ -294,7 +297,8 @@ func review(io run.IO, args []string) error {
 //
 //	team qa needed <issue>      yes when the issue carries the label qa, no otherwise
 //	team qa request <issue>     the developer: asks for QA of its pushed head; the QA agent of an earlier round,
-//	                            still there, is woken to go on, else the daemon starts one
+//	                            still there, is woken to go on, else the daemon starts one. The developer's
+//	                            stage: QA
 //	team qa pass|fail <issue>   the QA agent: records the outcome on the head it tested
 //
 // The record is the repository's state folder's qa/<issue>: `requested\t<head>\t<issue>\t<session>\t<branch>`
@@ -374,6 +378,7 @@ func qa(io run.IO, args []string) error {
 			if err := comment(sub(io, text, stdio.Discard), []string{issue, "qa"}); err != nil {
 				return err
 			}
+			state.SetStage(me, "QA")
 			io.Println("QA requested for issue #" + issue + " on " + branch + " at " + short + ": its QA agent (" + repo.AddressOf(tester) + ") is woken to go on")
 			return nil
 		}
@@ -382,6 +387,7 @@ func qa(io run.IO, args []string) error {
 		}
 		if me != "" {
 			state.Set(me, "others", "waits for QA on #"+issue)
+			state.SetStage(me, "QA")
 		}
 		io.Println("QA requested for issue #" + issue + " on " + branch + " at " + short + ": the plugin starts a QA agent")
 	case "pass", "fail":
