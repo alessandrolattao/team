@@ -27,11 +27,9 @@ import (
 //	    --for: a wait of yours in the background (CI, a long build) that may last that long; until then a
 //	    silent session is not taken for a stuck one
 //	team status others "<who or what you wait for>"
-//	team status you "<what the user has to do>"
-//	team status done "<how it ended>"
 func status(io run.IO, args []string) error {
 	const prog = "team status"
-	st, err := need(io, prog, args, 0, "working, others, you or done")
+	st, err := need(io, prog, args, 0, "working or others")
 	if err != nil {
 		return err
 	}
@@ -44,9 +42,9 @@ func status(io run.IO, args []string) error {
 		return io.Fail(2, prog+": run it from a session")
 	}
 	switch st {
-	case "working", "others", "you", "done":
+	case "working", "others":
 	default:
-		return io.Fail(2, "unknown state '"+st+"': working, others, you or done")
+		return io.Fail(2, "unknown state '"+st+"': working or others")
 	}
 	state.Set(id, st, oneLine(detail))
 	if arg(args, 2) == "--for" {
@@ -93,12 +91,14 @@ func stage(io run.IO, args []string) error {
 
 // inbox shows the messages other repositories left for this repository's tech leads (team tell).
 //
-//	team inbox list   the unread messages, one line each (kind, from, first line)
-//	team inbox read   prints them in full, oldest first, and marks them read (new/ to cur/)
+//	team inbox read   prints the unread ones in full, oldest first, and marks them read (new/ to cur/)
 func inbox(io run.IO, args []string) error {
-	action, err := need(io, "team inbox", args, 0, "list or read")
+	action, err := need(io, "team inbox", args, 0, "read")
 	if err != nil {
 		return err
+	}
+	if action != "read" {
+		return io.Fail(2, "usage: team inbox read")
 	}
 	r, err := repo.Resolve(io, "team inbox")
 	if err != nil {
@@ -119,23 +119,11 @@ func inbox(io run.IO, args []string) error {
 		return nil
 	}
 	for _, f := range files {
-		kind, from := header(f, "Kind: "), header(f, "From: ")
-		switch action {
-		case "list":
-			first := []rune(fsx.Line(f, 5))
-			if len(first) > 100 {
-				first = first[:100]
-			}
-			io.Printf("%s · %s · %s\n", kind, from, string(first))
-		case "read":
-			io.Printf("=== %s · %s\n", kind, from)
-			if lines := fsx.Lines(f); len(lines) >= 5 {
-				io.Println(strings.Join(lines[4:], "\n"))
-			}
-			_ = os.Rename(f, filepath.Join(box, "cur", filepath.Base(f))) // left unread when it cannot move
-		default:
-			return io.Fail(2, "usage: team inbox list|read")
+		io.Printf("=== %s · %s\n", header(f, "Kind: "), header(f, "From: "))
+		if lines := fsx.Lines(f); len(lines) >= 5 {
+			io.Println(strings.Join(lines[4:], "\n"))
 		}
+		_ = os.Rename(f, filepath.Join(box, "cur", filepath.Base(f))) // left unread when it cannot move
 	}
 	return nil
 }
@@ -272,64 +260,6 @@ func block(io run.IO, args []string) error {
 		io.Println("issue " + issue + " is now blocked by " + blocking)
 	} else {
 		io.Println("issue " + issue + " is no longer blocked by " + blocking)
-	}
-	return nil
-}
-
-// modeName is the name of a mode, as hooks/sessions.tsx writes it on the board.
-func modeName(m string) string {
-	switch m {
-	case "trunk":
-		return "Trunk-based with short-lived branches"
-	case "pr":
-		return "GitHub Flow"
-	}
-	return ""
-}
-
-// mode is how the issues of this repository reach its default branch: the repository's default, chosen with
-// /team:mode and kept on the tech lead's machine, in the repository's state folder (`mode`: trunk or pr). The
-// label `pr` decides for each issue: the tech lead adds it, following the default, when it prepares the issue.
-//
-//	team mode              the repository's default, or "not chosen", then the two options
-//	team mode trunk|pr     records it
-//	team mode of <issue>   prints pr when the issue carries the label pr, trunk otherwise
-func mode(io run.IO, args []string) error {
-	r, err := repo.Resolve(io, "team mode")
-	if err != nil {
-		return err
-	}
-	file := r.Path("mode")
-	usage := func() error { return io.Fail(2, "usage: team mode [trunk|pr] | team mode of <issue>") }
-	current := func() {
-		m := fsx.Read(file)
-		if n := modeName(m); n != "" {
-			io.Println(r.Full + ": " + n + " (" + m + ")")
-		} else {
-			io.Println(r.Full + ": not chosen")
-		}
-	}
-	switch arg(args, 0) {
-	case "":
-		current()
-		io.Println("trunk: " + modeName("trunk") + ": the issue's branch is rebased and pushed straight to main, no pull request")
-		io.Println("pr: " + modeName("pr") + ": the issue's branch reaches main through a pull request, merged once its checks pass")
-	case "trunk", "pr":
-		if err := fsx.WriteAtomic(file, file+"."+strconv.Itoa(os.Getpid()), args[0]+"\n"); err != nil {
-			return io.Fail(1, err.Error())
-		}
-		current()
-	case "of":
-		issue := arg(args, 1)
-		if issue == "" {
-			return usage()
-		}
-		res := issueMode(io.Cwd, issue)
-		io.OutRaw(res.Stdout)
-		io.ErrRaw(res.Stderr)
-		return run.Status(res.Code)
-	default:
-		return usage()
 	}
 	return nil
 }

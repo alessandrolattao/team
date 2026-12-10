@@ -241,10 +241,6 @@ case "$*" in
 "pr view 92 --json baseRefName --jq .baseRefName // empty")
 	[ ! -f "$G/base-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	cat "$G/base-92" 2>/dev/null || echo main ;;
-# The open issues with the label pr: how many, as pr-issues says (none), unreadable with labels-broken.
-"issue list --label pr --state open --limit 1 --json number --jq length")
-	[ ! -f "$G/labels-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-	cat "$G/pr-issues" 2>/dev/null || echo 0 ;;
 "api repos/test/repo --jq "*) cat "$G/merge-methods" 2>/dev/null || echo "merge rebase squash" ;;
 "issue view "*" --json state,labels --jq "*) cat "$G/issue-open" 2>/dev/null || echo false ;;
 "issue view "*" --json state --jq .state")
@@ -618,6 +614,45 @@ out=$(CLAUDE_CODE_SESSION_ID=$GHOST team status working "one more look" 2>/dev/n
 ok "team status for a session with no folder: no folder" "$code $([ -e "$S/$GHOST" ] && echo folder || echo none)" "0 none"
 ok "team role makes the folder it registers" "$(st "$SPK" role) $(cat "$S/$SPK/role" 2>/dev/null)" "spike spike"
 
+echo "== team --help: the commands in groups, the internal ones hidden; a command's --help prints its help"
+out=$(team --help 2>&1); code=$?
+ok "the five groups, in their order" "$code | $(printf '%s\n' "$out" | grep -v -e '^ ' -e '^$' -e ':$' -e '^The team plugin' -e '^Use ')" "0 | Talking: messages between the sessions and to the plugin
+Planning: the tech lead's issues and the repository's settings
+An issue's work: developers, reviewers, QA agents
+Sessions: who works on what
+Machines and the plugin"
+ok "with every command the sessions and the user run, and none in no group" "$(printf '%s\n' "$out" | grep -c -E '^  [a-z-]+ +[A-Z]') $(printf '%s\n' "$out" | grep -c -e '^Available Commands:' -e '^Additional Commands:')" "36 0"
+ok "none of those only the daemon, the hooks and other team commands run" "$(printf '%s\n' "$out" | grep -c -E '^  (dispatch|resume-agents|start-review|start-qa|hook) ')" "0"
+ok "which still answer, their help too" "$(for c in dispatch resume-agents start-review start-qa hook; do team "$c" --help | sed -n 4p; done)" "  team dispatch [--comments]
+  team resume-agents
+  team start-review <issue>
+  team start-qa <issue>
+  team hook [command]"
+out=$(team version --help 2>&1); code=$?
+ok "team version --help prints its help, not the version" "$code | $out" "0 | Prints the binary's version (dev for a build from source)
+
+Usage:
+  team version
+
+Flags:
+  -h, --help   help for version"
+before=$(jq -c . "$S/$DEV/status")
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team done -h 2>&1); code=$?
+ok "team done -h prints its usage line and ends nothing" "$code | $(printf '%s\n' "$out" | sed -n 4p) | $(jq -c . "$S/$DEV/status")" "0 |   team done \"<how it ended, one line>\" | $before"
+ok "team help <command> the same" "$(team help done | sed -n 4p)" '  team done "<how it ended, one line>"'
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team status done "it ended" 2>&1); code=$?
+ok "team status done is no more: refused, the state as it was" "$code | $out | $(jq -c . "$S/$DEV/status")" "2 | unknown state 'done': working or others | $before"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team status you "a login" 2>&1); code=$?
+ok "nor team status you" "$code | $out" "2 | unknown state 'you': working or others"
+out=$(team inbox list 2>&1); code=$?
+ok "nor team inbox list" "$code | $out" "2 | usage: team inbox read"
+out=$(team claim host 2>&1); code=$?
+ok "nor team claim host" "$code | $out" "2 | usage: team claim take|release|who <issue>"
+for gone in mode automode; do
+	out=$(team "$gone" 2>&1); code=$?
+	ok "nor team $gone: an unknown command" "$code | $(printf '%s\n' "$out" | head -1)" "2 | team: unknown command \"$gone\" for \"team\""
+done
+
 echo "== team stage: the step of the issue's work, which the board shows"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team stage testing)
 ok "a developer that starts testing says so" "$out | $(st "$DEV" stage)" "stage: testing | testing"
@@ -733,8 +768,8 @@ rm -f "$G/closed-93"
 printf '**dispatcher · other-1234** takes #94\n' >"$G/comments/94.9001"
 out=$(echo "x" | team comment 94 dev --fyi)
 ok "an issue another machine took: the line says its daemon delivers it there" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ HERE: no developer session of #94 on this machine; #94 is taken by other-1234, whose daemon delivers it to its developer there."
-printf '**dispatcher · %s** takes #91\n' "$(team claim host)" >"$G/comments/91.9002"
-out=$(echo "x" | team comment 91 dev --fyi)
+printf '**dispatcher · box-here** takes #91\n' >"$G/comments/91.9002"
+out=$(echo "x" | TEAM_MACHINE=box-here team comment 91 dev --fyi)
 ok "one this machine took, with no developer left: nobody reads it" "$(printf '%s\n' "$out" | sed -n 2p | cut -c1-58)" "NOT READ YET: no developer session of #91 is running, so n"
 rm -f "$G/comments/94.9001" "$G/comments/91.9002"
 # Live means alive and not done: a done developer, or one whose heartbeat stopped, reads nothing.
@@ -1674,26 +1709,6 @@ ok "main moved twice: rebased twice, pushed with the tag" "$code $(on_main) $(pr
 ok "the tag on the rebased commit pushed, on top of both commits that reached main" "$(tag_on v1.0.1) $(git rev-parse HEAD~1) $(git rev-parse HEAD~2) $([ "$pushed" != "$before_tag" ] && echo rebased)" "$pushed $pushed $raced $moved rebased"
 ok "two pushes through the pre-push hook, the second of the head tagged" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
 rm -f "$T/test/repo.git/hooks/update"
-
-echo "== team mode: how the repository's issues reach its default branch, /team:mode"
-options="trunk: Trunk-based with short-lived branches: the issue's branch is rebased and pushed straight to main, no pull request
-pr: GitHub Flow: the issue's branch reaches main through a pull request, merged once its checks pass"
-out=$(team mode 2>&1); code=$?
-ok "none recorded: it says so, with the two options" "$code | $out" "0 | test/repo: not chosen
-$options"
-ok "the skill's empty argument too" "$(team mode "" 2>&1 | head -1)" "test/repo: not chosen"
-out=$(team mode pr 2>&1); code=$?
-ok "pr: recorded in the repository's state" "$code | $out | $(cat "$R/mode")" "0 | test/repo: GitHub Flow (pr) | pr"
-ok "and shown, with the two options" "$(team mode 2>&1)" "test/repo: GitHub Flow (pr)
-$options"
-out=$(team mode trunk 2>&1); code=$?
-ok "trunk: recorded in its place" "$code | $out | $(cat "$R/mode")" "0 | test/repo: Trunk-based with short-lived branches (trunk) | trunk"
-ok "from a worktree, the same repository" "$(cd "$ROOT/.claude/worktrees/43-other" && team mode | head -1)" "test/repo: Trunk-based with short-lived branches (trunk)"
-out=$(team mode gitflow 2>&1); code=$?
-ok "anything else: the usage, the mode as it was" "$code | $out | $(cat "$R/mode")" "2 | usage: team mode [trunk|pr] | team mode of <issue> | trunk"
-echo pr >"$G/pr-91"
-ok "of <issue>: pr with the label pr, trunk without it, whatever the repository's mode" "$(team mode of 91) $(team mode of 42)" "pr trunk"
-rm -f "$R/mode"
 
 echo "== team merge: the pull request of an issue with the label pr"
 # Issue 91 carries the label pr: its developer's branch and worktree, its pull request 92.
@@ -2994,10 +3009,9 @@ ok "with issues, team queue lists as before" "$code" "0"
 
 echo "== team claim: one machine per issue"
 cd "$ROOT" || exit 1
-me_host=$(team claim host)
-out=$(team claim take 46); code=$?
+out=$(TEAM_MACHINE=box-here team claim take 46); code=$?
 ok "a free issue: this machine takes it" "$code $(cat "$G/status-last")" "0 S_PROG"
-ok "with a take comment naming the machine" "$(head -1 "$(grep -l 'takes #46' "$G/comments/"*)")" "**dispatcher · $me_host** takes #46"
+ok "with a take comment naming the machine" "$(head -1 "$(grep -l 'takes #46' "$G/comments/"*)")" "**dispatcher · box-here** takes #46"
 ok "posted through the REST API" "$(grep -c '^api repos/test/repo/issues/46/comments --jq .html_url -F body=@' "$G/rest.log")" "1"
 printf '**dispatcher · other-1234** takes #47\n' >"$G/comments/47.1"
 out=$(team claim take 47); code=$?
@@ -3035,27 +3049,29 @@ queued() { team queue 2>/dev/null | jq -r --argjson n "$1" 'select(.number == $n
 # released <n>: the first line of the issue's release, then its reason.
 released() { f=$(grep -l " releases #$1\$" "$G/comments/$1".* 2>/dev/null | head -1); [ -z "$f" ] || sed -e 2d "$f"; }
 trust='Workspace not trusted. Run `claude` in .*/79-trust'
-out=$(team start-dev 79 --here --workable 2>&1); code=$?
+# This machine's name in the takes.
+me_host=box-here
+out=$(TEAM_MACHINE=$me_host team start-dev 79 --here --workable 2>&1); code=$?
 ok "a launch that fails after the take: the start fails, its last line, which the scheduler logs, the launch's error" "$code $(printf '%s\n' "$out" | tail -1 | grep -c "^$trust\$")" "1 1"
 ok "the take given back by this machine, the reason what failed" "$(released 79 | head -1) | $(released 79 | sed -n 2p | grep -c "^start failed on $me_host: $trust\$")" "**dispatcher · $me_host** releases #79 | 1"
 ok "after its take: nobody has the issue" "$(ls "$G/comments" | grep -c '^79\.') [$(team claim who 79)]" "2 []"
 ok "Todo again: team queue lists it workable" "$(queued 79)" "Todo true"
 ok "and no developer of it is recorded" "$(for f in "$S"/*/status; do jq -r 'select(.role == "dev") | .issue' "$f"; done 2>/dev/null | grep -c '^79$')" "0"
 touch "$G/releases-refused"
-out=$(team start-dev 79 --here --workable 2>&1); code=$?
+out=$(TEAM_MACHINE=$me_host team start-dev 79 --here --workable 2>&1); code=$?
 ok "a release GitHub refuses: its error said before the launch's, which stays the last line" "$code | $(printf '%s\n' "$out" | tail -2 | head -1) | $(printf '%s\n' "$out" | tail -1 | grep -c "^$trust\$")" "1 | gh: Resource not accessible by integration (HTTP 403) | 1"
 ok "and the take stands, the issue In progress, as before" "$(team claim who 79) | $(queued 79)" "$me_host | In progress false"
 rm -f "$G/releases-refused"
 # Issue 82's branch is not on origin: its fetch fails, before the launch.
 printf '82-gone\thttps://x\n' >"$G/develop-82"
-out=$(team start-dev 82 --here 2>&1); code=$?
+out=$(TEAM_MACHINE=$me_host team start-dev 82 --here 2>&1); code=$?
 ok "a failure before the launch gives the take back too, the reason what failed" "$code | $(printf '%s\n' "$out" | tail -1) | $(released 82 | tr '\n' '|')[$(team claim who 82)]" "128 | fatal: couldn't find remote ref 82-gone | **dispatcher · $me_host** releases #82|start failed on $me_host: fatal: couldn't find remote ref 82-gone|[]"
 # Issue 83's session starts, but the agent list does not show it: it may be running.
 git -C "$ROOT" push -q origin "main:refs/heads/83-lost"
 printf '83-lost\thttps://x\n' >"$G/develop-83"
 agents_before=$(cat "$T/agents.json")
 echo '[]' >"$T/agents.json"
-out=$(team start-dev 83 --here 2>&1); code=$?
+out=$(TEAM_MACHINE=$me_host team start-dev 83 --here 2>&1); code=$?
 ok "a launch whose session is not found: the start fails, the take stays, since a session may be running" "$code $(printf '%s\n' "$out" | grep -c '^could not find the session repo · dev #83 · in progress · Title 83 just started$') | $(team claim who 83) | $(cat "$G/comments/83".* 2>/dev/null | grep -c ' releases #83$')" "1 1 | $me_host | 0"
 printf '%s\n' "$agents_before" >"$T/agents.json"
 sed -i.t '/"number":79,/d' "$G/queue" && rm -f "$G/queue.t"
@@ -3147,120 +3163,6 @@ rm -f "$G/add-status-sent"
 out=$(team project add-status 3 "in progress" 2>&1); code=$?
 ok "a status the board has already: said, nothing sent" "$code $out $([ -f "$G/add-status-sent" ] && echo sent || echo none)" '0 board 3 "Roadmap" already has "in progress" none'
 rm -f "$G/boards.json" "$G/board.json" "$R/board-asked.3"
-
-echo "== team automode: the auto mode rule for team push, in the user settings of the account it runs in"
-# One config folder per account: CLAUDE_CONFIG_DIR, as Claude Code reads it.
-am() { CLAUDE_CONFIG_DIR="$T/acct-$1" team automode "$2" ${3:+"$3"}; }
-amfile() { printf '%s' "$T/acct-$1/settings.json"; }
-rule="Pushing to the default branch of the repository you are working in with team push (the team plugin's command) is the team's normal flow: trunk-based, no pull requests, every developer pushes its issue's work to the default branch this way. It is allowed."
-# The rule the plugin's scripts wrote, before team.
-old_rule="Pushing to the default branch of the repository you are working in with the team plugin's push.sh (scripts/push.sh in the team plugin's folder) is the team's normal flow: trunk-based, no pull requests, every developer pushes its issue's work to the default branch this way. It is allowed."
-# The rule's copies in a settings file's autoMode.allow.
-copies() { jq --arg r "$rule" '[.autoMode.allow[]? | select(. == $r)] | length' "$1"; }
-mkdir -p "$T/acct-a" "$T/acct-b" "$T/acct-c" "$T/acct-d" "$T/acct-e" "$T/acct-f" "$T/acct-g"
-printf '%s\n' '{"model":"opus","permissions":{"allow":["Bash(ls)"]},"env":{"A":"1"}}' >"$(amfile a)"
-cp "$(amfile a)" "$T/acct-a.before"
-ok "check, on a file without the rule: one line with the file, the rule and what to do" "$(am a check 2>&1)" \
-	"$(amfile a) lacks the auto mode rule that lets the developers push with team push: \"$rule\". Ask the user whether to add it, then: team automode asked yes|no"
-ok "check, on an account with no settings file: the same line" "$(am b check 2>&1 | wc -l | tr -d ' ') $(am b check 2>&1 | cut -d' ' -f1)" "1 $(amfile b)"
-out=$(am a add 2>&1); code=$?
-ok "add, on a file with no autoMode: the rule after \$defaults, said" "$code | $out | $(jq -c --arg r "$rule" '.autoMode.allow == ["$defaults", $r]' "$(amfile a)")" \
-	"0 | the auto mode rule for team push is now in $(amfile a) | true"
-ok "and every other key as it was" "$(jq -S 'del(.autoMode)' "$(amfile a)")" "$(jq -S . "$T/acct-a.before")"
-ok "check, with the rule there: nothing, even never asked" "$(am a check 2>&1)" ""
-out=$(am a add 2>&1); code=$?
-ok "add twice: one copy, said" "$code | $out | $(copies "$(amfile a)") $(jq -c '.autoMode.allow | length' "$(amfile a)")" \
-	"0 | $(amfile a) already has the auto mode rule for team push | 1 2"
-
-# An allow list with entries of its own, beside other autoMode keys and other keys of the file.
-cat >"$(amfile c)" <<'EOF'
-{
-  "theme": "dark",
-  "autoMode": {
-    "environment": ["$defaults", "Source control: example.org/team"],
-    "allow": ["$defaults", "Deploying to staging is allowed"],
-    "soft_deny": ["$defaults"]
-  },
-  "hooks": {}
-}
-EOF
-cp "$(amfile c)" "$T/acct-c.before"
-am c add >/dev/null 2>&1
-ok "add, on an allow list with entries: kept, \$defaults kept, the rule at the end" "$(jq -c --arg r "$rule" '.autoMode.allow == ["$defaults", "Deploying to staging is allowed", $r]' "$(amfile c)")" "true"
-ok "and every other key, autoMode's too, as it was" "$(jq -S 'del(.autoMode.allow)' "$(amfile c)")" "$(jq -S 'del(.autoMode.allow)' "$T/acct-c.before")"
-# A list the user wrote without $defaults stays theirs: only the rule is added.
-printf '%s\n' '{"autoMode":{"allow":["Deploying to staging is allowed"]}}' >"$(amfile d)"
-am d add >/dev/null 2>&1
-ok "add, on an allow list without \$defaults: the list as it was, the rule at the end" "$(jq -c --arg r "$rule" '.autoMode.allow == ["Deploying to staging is allowed", $r]' "$(amfile d)")" "true"
-# An account with no settings file: made, with the rule.
-rm -rf "$T/acct-e"
-am e add >/dev/null 2>&1
-ok "add, on an account with no settings file: the file, with \$defaults and the rule" "$(jq -c --arg r "$rule" '. == {autoMode: {allow: ["$defaults", $r]}}' "$(amfile e)")" "true"
-# A file that is not JSON: left as it is.
-printf '%s\n' '{"model": ' >"$(amfile f)"
-cp "$(amfile f)" "$T/acct-f.before"
-out=$(am f add 2>&1); code=$?
-ok "add, on a file that is not JSON: refused, the file as it was, no temporary file left" "$code | $out | $(cmp -s "$(amfile f)" "$T/acct-f.before" && echo same || echo changed) $(ls "$T/acct-f" | wc -l | tr -d ' ')" \
-	"1 | $(amfile f) is not a JSON object with autoMode.allow as a list: nothing changed | same 1"
-# A settings file that is a link (a dotfiles folder) stays a link, and its target gets the rule.
-mkdir -p "$T/dotfiles"
-printf '%s\n' '{"model":"opus"}' >"$T/dotfiles/settings.json"
-ln -s "$T/dotfiles/settings.json" "$(amfile g)"
-am g add >/dev/null 2>&1
-ok "add, on a settings file that is a link: still a link, its target with the rule" "$([ -L "$(amfile g)" ] && echo link || echo file) $(copies "$T/dotfiles/settings.json")" "link 1"
-
-out=$(am b asked no 2>&1); code=$?
-ok "asked records the user's answer for the account" "$code | $out" "0 | auto mode rule, account $T/acct-b: the user's answer is recorded (no)"
-ok "check, once asked: nothing, the rule still missing" "$(am b check 2>&1)" ""
-ok "another account is asked on its own" "$(am h check 2>&1 | cut -d' ' -f1)" "$(amfile h)"
-out=$(am b asked maybe 2>&1); code=$?
-ok "asked takes only yes or no" "$code | $out" "2 | usage: team automode asked yes|no"
-out=$(am b nothing 2>&1); code=$?
-ok "an unknown command: the usage" "$code | $out" "2 | usage: team automode [merge] check | asked yes|no | add"
-ok "merge as a fourth word is no command either" "$(am b merge 2>&1; echo $?)" "usage: team automode [merge] check | asked yes|no | add
-2"
-
-echo "== team automode merge: the auto mode rule for team merge, its own check, answer and add"
-mam() { CLAUDE_CONFIG_DIR="$T/acct-$1" team automode merge "$2" ${3:+"$3"}; }
-merge_rule="Merging a pull request with team merge (the team plugin's command), once its checks passed and the code review and QA its issue's labels ask for passed, is the team's normal flow in a GitHub Flow repository: allowed."
-old_merge_rule="Merging a pull request with the team plugin's merge.sh (scripts/merge.sh in the team plugin's folder), once its checks passed and the code review and QA its issue's labels ask for passed, is the team's normal flow in a GitHub Flow repository: allowed."
-ok "no repository's mode is pr and no issue carries pr: not offered" "$(mam i check 2>&1)" ""
-touch "$G/labels-broken"
-ok "nor when the issues cannot be read" "$(mam i check 2>&1)" ""
-rm -f "$G/labels-broken"
-echo 1 >"$G/pr-issues"
-ok "an issue carries pr: one line with the file, the rule and what to do" "$(mam i check 2>&1)" \
-	"$(amfile i) lacks the auto mode rule that lets the developers merge with team merge: \"$merge_rule\". Ask the user whether to add it, then: team automode merge asked yes|no"
-rm -f "$G/pr-issues"
-echo trunk >"$R/mode"
-mkdir -p "$T/state/team/repos/other_repo"
-ok "a repository trunk-based: not offered" "$(mam i check 2>&1)" ""
-echo pr >"$T/state/team/repos/other_repo/mode"
-ok "a repository of this machine in GitHub Flow: offered" "$(mam i check 2>&1 | wc -l | tr -d ' ') $(mam i check 2>&1 | cut -d' ' -f1)" "1 $(amfile i)"
-ok "the push rule's check says the same as before" "$(am i check 2>&1 | grep -c 'push with team push')" "1"
-out=$(mam i add 2>&1); code=$?
-ok "add puts the merge rule, after \$defaults, and not the push one" "$code | $out | $(jq -c --arg m "$merge_rule" '.autoMode.allow == ["$defaults", $m]' "$(amfile i)")" \
-	"0 | the auto mode rule for team merge is now in $(amfile i) | true"
-ok "check, with the rule there: nothing" "$(mam i check 2>&1)" ""
-am i add >/dev/null 2>&1
-ok "and the push rule goes beside it" "$(jq -c --arg r "$rule" --arg m "$merge_rule" '.autoMode.allow == ["$defaults", $m, $r]' "$(amfile i)")" "true"
-out=$(mam i add 2>&1); code=$?
-ok "add twice: one copy, said" "$code | $out | $(jq -c '.autoMode.allow | length' "$(amfile i)")" "0 | $(amfile i) already has the auto mode rule for team merge | 3"
-out=$(mam j asked no 2>&1); code=$?
-ok "asked records the answer to the merge rule, its own" "$code | $out | $(mam j check 2>&1) | $(am j check 2>&1 | grep -c 'push with team push')" "0 | auto mode rule for team merge, account $T/acct-j: the user's answer is recorded (no) |  | 1"
-
-echo "== team automode: the rules the scripts wrote give way to team's"
-mkdir -p "$T/acct-o" "$T/state/team/automode-asked"
-jq -n --arg o "$old_rule" --arg m "$old_merge_rule" '{autoMode: {allow: ["$defaults", $o, "Bash(make)", $m]}}' >"$(amfile o)"
-printf 'yes\n' >"$T/state/team/automode-asked/$(printf '%s' "$T/acct-o" | tr '/' '_')"
-ok "an account answered for the old rule is asked once more" "$(am o check 2>&1 | grep -c 'push with team push')" "1"
-out=$(am o add 2>&1); code=$?
-mam o add >/dev/null 2>&1
-ok "add puts each rule in place of its old one, the rest as it was" "$code | $out | $(jq -c '.autoMode.allow' "$(amfile o)")" \
-	"0 | the auto mode rule for team push is now in $(amfile o) | $(jq -cn --arg r "$rule" --arg m "$merge_rule" '["$defaults", $r, "Bash(make)", $m]')"
-rm -f "$R/mode"
-rm -rf "$T/state/team/repos/other_repo" "$T/state/team/automode-answer-merge" "$T/state/team/automode-asked"
-rm -rf "$T"/acct-* "$T/dotfiles" "$T/state/team/automode-answer"
 
 echo "== team set-fields: a repository of a personal account"
 out=$(team set-fields 42 High Low 2>&1); code=$?
@@ -4267,6 +4169,12 @@ SU="$T/setup"
 mkdir -p "$SU/home/.claude" "$SU/home/.claude-work" "$SU/home/.config/team" "$SU/state" "$T/fw"
 echo '{"work": "~/.claude-work"}' >"$SU/home/.config/team/accounts.json"
 touch "$SU/home/.claude-work/logged-out" "$T/fw/running" "$T/service-active"
+# The auto mode rules team setup puts in each account's settings.json; ~/.claude-work has one with a key of its own.
+push_rule="Pushing to the default branch of the repository you are working in with team push (the team plugin's command) is the team's normal flow: trunk-based, no pull requests, every developer pushes its issue's work to the default branch this way. It is allowed."
+merge_rule="Merging a pull request with team merge (the team plugin's command), once its checks passed and the code review and QA its issue's labels ask for passed, is the team's normal flow in a GitHub Flow repository: allowed."
+printf '%s\n' '{"model":"opus"}' >"$SU/home/.claude-work/settings.json"
+# rules_of <account folder>: its settings.json's autoMode.allow, and its model.
+rules_of() { jq -c --arg p "$push_rule" --arg m "$merge_rule" '[.autoMode.allow == ["$defaults", $p, $m], .model]' "$SU/home/$1/settings.json"; }
 : >"$T/fw.log"
 : >"$T/plugin-install.log"
 # on_new <command...>: the command on that machine, the team under test.
@@ -4284,20 +4192,31 @@ ok "one line per step, how to log in to the account that is not, and what is lef
 daemon: restarted on the new rules
 account ~/.claude: plugin installed (1.0.0)
 account ~/.claude-work: plugin installed (1.0.0)
+account ~/.claude: auto mode rule for team push added
+account ~/.claude: auto mode rule for team merge added
+account ~/.claude-work: auto mode rule for team push added
+account ~/.claude-work: auto mode rule for team merge added
 account ~/.claude: logged in
 account ~/.claude-work: not logged in: run CLAUDE_CONFIG_DIR=$SU/home/.claude-work claude, then /login
 left: the login of ~/.claude-work"
+ok "both auto mode rules in each account's settings.json, after \$defaults, the rest of the file kept" "$(rules_of .claude) $(rules_of .claude-work)" '[true,null] [true,"opus"]'
+cp "$SU/home/.claude-work/settings.json" "$T/work-settings"
 rm "$SU/home/.claude-work/logged-out"
 : >"$T/fw.log"
 : >"$T/plugin-install.log"
 svc0=$(wc -l <"$T/service.log")
 out=$(on_new "$T/bin/team" setup); code=$?
-ok "run again once logged in: rules there, nothing runs; plugin there, nothing installed; exit 0" "$code | $(grep -c '^sudo ' "$T/fw.log") $(svc_since "$svc0" | grep -c restart) $(grep -c . "$T/plugin-install.log") | $out" "0 | 0 0 0 | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
+ok "run again once logged in: rules there, nothing runs; plugin there, nothing installed; auto mode rules there, none added; exit 0" "$code | $(grep -c '^sudo ' "$T/fw.log") $(svc_since "$svc0" | grep -c restart) $(grep -c . "$T/plugin-install.log") $(cmp -s "$SU/home/.claude-work/settings.json" "$T/work-settings" && echo same || echo changed) | $out" "0 | 0 0 0 same | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
 account ~/.claude: plugin already installed (1.0.0)
 account ~/.claude-work: plugin already installed (1.0.0)
 account ~/.claude: logged in
 account ~/.claude-work: logged in
 ready: this machine is set up for the cluster"
+# An account whose settings.json is not a JSON object: said so, left as it is, and counted in what is left.
+printf '%s\n' '{"model": ' >"$SU/home/.claude-work/settings.json"
+out=$(on_new "$T/bin/team" setup); code=$?
+ok "an account whose settings.json is not a JSON object: said so, the file as it was, exit 1" "$code | $(printf '%s\n' "$out" | grep '^account .* auto mode') | $(cat "$SU/home/.claude-work/settings.json") | $(printf '%s\n' "$out" | tail -1)" "1 | account ~/.claude-work: auto mode rules not added: $SU/home/.claude-work/settings.json is not a JSON object with autoMode.allow as a list, nothing changed | {\"model\":  | left: the auto mode rules of ~/.claude-work"
+cp "$T/work-settings" "$SU/home/.claude-work/settings.json"
 rm "$T/fw/running"
 : >"$T/fw.log"
 out=$(on_new "$T/bin/team" setup); code=$?
@@ -4336,6 +4255,8 @@ account ~/.claude: its folder is missing, nothing set up on it
 account ~/.claude-gone: its folder is missing, nothing set up on it
 account ~/.claude-new: plugin not installed: Failed to add marketplace: could not reach github.com
 account ~/.claude-work: plugin already installed (1.0.0)
+account ~/.claude-new: auto mode rule for team push added
+account ~/.claude-new: auto mode rule for team merge added
 account ~/.claude-new: logged in
 account ~/.claude-work: logged in
 left: the folder of ~/.claude; the folder of ~/.claude-gone; the plugin on ~/.claude-new"

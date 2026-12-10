@@ -64,9 +64,6 @@ export type Board = {
   rows: BoardRow[]
   summary: BoardSummary | null
   cluster: BoardCluster
-  // How the repository's issues reach its default branch by default (team mode): trunk, pr, or '' while
-  // none was chosen.
-  mode: string
   // The folder this tech lead was registered from (team role's `cwd`) when it is gone, '' while it is there: the
   // board says so, and to register again from the main checkout.
   cwdGone: string

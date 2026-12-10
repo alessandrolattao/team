@@ -6,9 +6,8 @@
 //	                              read and write)
 //	<team state>/repos/<key>/     one folder per repository: the checkout lock, the dispatcher's lock and
 //	                              cursor, QA and review records, the board, `seen` (what reached its tech
-//	                              leads: hooks/sessions.tsx, team mentions), `base` and `remote` (the default
-//	                              branch and the git remote of the repository), and `mode` (how its issues
-//	                              reach the default branch, team mode)
+//	                              leads: hooks/sessions.tsx, team mentions), and `base` and `remote` (the
+//	                              default branch and the git remote of the repository)
 //	<team state>/messages.jsonl   each comment the daemon reads, as it reads it (team messages -f)
 //	<team data>/                  what is kept: the tech leads' notes, spike reports, other repositories' messages
 //

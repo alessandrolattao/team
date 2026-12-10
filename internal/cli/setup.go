@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -25,11 +26,12 @@ const marketplace = "alessandrolattao/team"
 //     restarts on the new rules when it runs (one stopped by hand stays stopped). With no firewalld running it
 //     changes nothing and says what to open where another firewall runs.
 //  2. The accounts, the default one and the accounts file's: on each whose folder is here, the plugin when it is
-//     not installed (claude plugin install, on that account); then whether each is logged in, and for one that is
-//     not, how to log in. One whose folder is missing is said so.
+//     not installed (claude plugin install, on that account); then the two auto mode rules, for team push and team
+//     merge, in its settings.json when it lacks them (addRules), one line for each added; then whether each is
+//     logged in, and for one that is not, how to log in. One whose folder is missing is said so.
 //
-// It exits 0 when the firewall and every account are ready (folder here, plugin installed, logged in), 1 otherwise,
-// with what is left.
+// It exits 0 when the firewall and every account are ready (folder here, plugin installed, auto mode rules there,
+// logged in), 1 otherwise, with what is left.
 //
 //	team setup
 func setup(io run.IO, args []string) error {
@@ -130,6 +132,11 @@ func setupAccounts(io run.IO) []string {
 		left = append(left, "the plugin on "+name)
 	}
 	for _, c := range here {
+		if !setupRules(io, c) {
+			left = append(left, "the auto mode rules of "+accounts.Name(c))
+		}
+	}
+	for _, c := range here {
 		name := accounts.Name(c)
 		if loggedIn(c) {
 			io.Println("account " + name + ": logged in")
@@ -144,4 +151,24 @@ func setupAccounts(io run.IO) []string {
 		left = append(left, "the login of "+name)
 	}
 	return left
+}
+
+// setupRules puts the auto mode rules the account's settings.json lacks, one line for each added. It tells whether
+// the account has them now; a settings file it cannot read or write is said so and left as it is.
+func setupRules(io run.IO, config string) bool {
+	name := accounts.Name(config)
+	settings := filepath.Join(accounts.Folder(config), "settings.json")
+	added, err := addRules(settings, pushRule, mergeRule)
+	if errors.Is(err, errNotAllowList) {
+		io.Println("account " + name + ": auto mode rules not added: " + settings + " " + err.Error())
+		return false
+	}
+	if err != nil {
+		io.Println("account " + name + ": auto mode rules not added: " + err.Error())
+		return false
+	}
+	for _, rule := range added {
+		io.Println("account " + name + ": auto mode rule for " + rule.which + " added")
+	}
+	return true
 }

@@ -209,7 +209,7 @@ func push(io run.IO, args []string) error {
 	}
 	head := res.Out()
 
-	switch answer(io, mode, "of", issue) {
+	switch issueMode(io.Cwd, issue).Out() {
 	case "trunk":
 	case "pr":
 		return refuse("issue #" + issue + " carries the label pr: it reaches " + base + " through its pull request (team merge <pr>)")
@@ -421,7 +421,7 @@ func merge(io run.IO, args []string) error {
 		return refuse("#" + pr + " closes no issue and this session has none: write Closes #<issue> in its description")
 	}
 
-	switch answer(io, mode, "of", issue) {
+	switch issueMode(io.Cwd, issue).Out() {
 	case "pr":
 	case "trunk":
 		return refuse("issue #" + issue + " does not carry the label pr: push it to " + base + " with team push " + issue)

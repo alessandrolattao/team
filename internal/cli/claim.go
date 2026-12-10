@@ -172,7 +172,6 @@ func envSeconds(name string, def float64) time.Duration {
 //	team claim take <issue>               exit 0 when this machine has it, 1 when another one does or its take is not confirmed (said)
 //	team claim release <issue> "<why>"    ends the takes: the issue is Todo and free again (a takeover)
 //	team claim who <issue>                the machine that has it, or nothing
-//	team claim host                       this machine's name in the takes
 //
 // The first lines of these comments are a contract between machines and versions: only ever extended.
 //
@@ -180,7 +179,7 @@ func envSeconds(name string, def float64) time.Duration {
 //	**<who>** releases #<n>
 func claim(io run.IO, args []string) error {
 	const prog = "team claim"
-	action, err := need(io, prog, args, 0, "take, release, who or host")
+	action, err := need(io, prog, args, 0, "take, release or who")
 	if err != nil {
 		return err
 	}
@@ -191,8 +190,6 @@ func claim(io run.IO, args []string) error {
 	}
 	host := machineHost()
 	switch action {
-	case "host":
-		io.Println(host)
 	case "who":
 		if t := takes(io, r, issue); len(t) > 0 {
 			io.Println(t[0].host)
@@ -251,7 +248,7 @@ func claim(io run.IO, args []string) error {
 		_ = issueStatus(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: stdio.Discard, Err: stdio.Discard}, []string{issue, "todo"}) // released all the same: the status follows at the next change
 		io.Println("issue " + issue + ": released, Todo again")
 	default:
-		return io.Fail(2, "usage: team claim take|release|who <issue> | host")
+		return io.Fail(2, "usage: team claim take|release|who <issue>")
 	}
 	return nil
 }

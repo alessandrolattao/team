@@ -42,7 +42,6 @@ const BOARD: Board = {
       { name: 'thinkpad-x1', status: 'paused', since: ago(5), here: false, scheduler: false, cpu: 12, ram: 40, issues: ['#279'], checkout: { holder: 'qa #279', queue: [] }, trust: '' },
     ],
   },
-  mode: 'pr',
   cwdGone: '',
   updated: 0,
 }
@@ -53,7 +52,7 @@ function stored(on: On, newer = '', data: Board = BOARD): void {
   on('state.get', (_$, e) => ({
     value:
       e.key === 'board'
-        ? { value: { shape: 'board-8', value: data }, version: 1 }
+        ? { value: { shape: 'board-9', value: data }, version: 1 }
         : { value: e.key === 'model' ? 'claude-fable-5-2' : e.key === 'effort' ? 'xhigh' : newer, version: 1 },
   }))
 }
@@ -196,7 +195,7 @@ test('the SUMMARY has no dispatcher row and no checkout row: the rest of it as b
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const rows = dialog(await linesOf(ui), 'SUMMARY')
   const labels = rows.map(row => row.slice(0, 11).trim()).filter(label => label !== '')
-  expect(labels).toEqual(['mode', 'developers', 'queue', 'main CI', 'model', 'usage 5h', 'usage 7d'])
+  expect(labels).toEqual(['developers', 'queue', 'main CI', 'model', 'usage 5h', 'usage 7d'])
   expect(await ui.find({ type: 'Text', text: /dispatcher/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /║ checkout/ })).toBeFalsy()
   const usage = (await ui.find({ type: 'Text', text: /usage 7d/ }))?.text ?? ''
@@ -206,8 +205,6 @@ test('the SUMMARY has no dispatcher row and no checkout row: the rest of it as b
   // The usage tones: red when the window runs out first, green when it lasts.
   expect((await ui.find({ type: 'Text', text: /^93% · runs out 12:45$/ }))?.props.color).toBe('red')
   expect((await ui.find({ type: 'Text', text: /^11% · lasts$/ }))?.props.color).toBe('green')
-  // How the repository's issues reach its default branch, as /team:mode recorded it.
-  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +GitHub Flow +║▓$/)
   // The tech lead's model, by its name, and its effort.
   expect((await ui.find({ type: 'Text', text: /model +Fable 5\.2/ }))?.text).toMatch(/model +Fable 5\.2 \(xhigh\)/)
   // No control: the daemon runs.
@@ -252,7 +249,7 @@ test('while the daemon does not run, CLUSTER is one red row, a control that star
 
 test('in a session not registered as a tech lead the board says it does not know the repository and how to register', async ($, on) => {
   // The board as it starts: no refresh ever wrote a repository.
-  stored(on, '', { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, mode: '', cwdGone: '', updated: 0 })
+  stored(on, '', { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, cwdGone: '', updated: 0 })
   on('clock.now', () => ({ value: 120000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
 
@@ -267,34 +264,13 @@ test('in a session not registered as a tech lead the board says it does not know
   await ui.unmount()
 })
 
-test('the mode line names Trunk-based, and says how to choose one when none is recorded', async ($, on) => {
-  let mode = 'trunk'
-  on('state.get', (_$, e) => ({
-    value: e.key === 'board' ? { value: { shape: 'board-8', value: { ...BOARD, mode } }, version: 1 } : { value: '', version: 1 },
-  }))
-  on('clock.now', () => ({ value: 120000 }))
-  on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
-  // Wide enough for the name on one line.
-  const wide = { ...PANE, props: { ...PANE.props, bodyColumns: 80 } }
-
-  let ui = await $.ui.mount({ ...wide, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +Trunk-based with short-lived branches +║▓$/)
-  await ui.unmount()
-
-  mode = ''
-  ui = await $.ui.mount({ ...wide, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +not chosen · \/team:mode +║▓$/)
-  await ui.unmount()
-})
-
-test("a tech lead's board reads the mode its repository recorded, before the dispatcher wrote a summary too", async ($, on) => {
+test("a tech lead's board before the dispatcher wrote a summary says so, with no mode line", async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   mock.env(on, { HOME: '/home/u' })
   const state = '/home/u/.local/state/team'
   const files = new Map<string, string>([
     ['sessions/abc-123/role', 'tech-lead'],
     ['sessions/abc-123/status', JSON.stringify({ role: 'tech-lead', repo: 'acme/widgets', state: 'idle', detail: 'waiting for work' })],
-    ['repos/acme_widgets/mode', 'pr\n'],
   ])
   on('session.id', () => ({ value: 'abc-123' }))
   on('fs.read', (_$, e) => {
@@ -323,8 +299,8 @@ test("a tech lead's board reads the mode its repository recorded, before the dis
   await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
   await clock.advance(4000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /║ mode/ }))?.text).toMatch(/║ mode +GitHub Flow +║▓$/)
   expect(await ui.find({ type: 'Text', text: /the dispatcher has not/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /║ mode/ })).toBeFalsy()
   await ui.unmount()
 })
 
@@ -496,7 +472,6 @@ test('a tech lead registered from a folder that is gone: its board says so and h
     ['sessions/abc-123/role', 'tech-lead'],
     ['sessions/abc-123/cwd', '/home/u/old-name/.claude/worktrees/x\n'],
     ['sessions/abc-123/status', JSON.stringify({ role: 'tech-lead', repo: 'acme/widgets', state: 'idle', detail: 'waiting for work' })],
-    ['repos/acme_widgets/mode', 'pr\n'],
   ])
   on('session.id', () => ({ value: 'abc-123' }))
   on('fs.read', (_$, e) => {

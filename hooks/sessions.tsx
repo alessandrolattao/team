@@ -51,9 +51,9 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //     a CLUSTER box with the machines as the machine's daemon (team daemon, a user service) writes them
 //     (cluster/cluster.json): each one's status, load, this repository's issues and its checkout, and the command
 //     that gives the workspace trust on this repository there when it has none, or, while the daemon does not run,
-//     a red row a click starts it with; and a summary with the repository's mode (team
-//     mode), the developers at work, its queue, its default branch's CI, the model and the plan usage. In a
-//     session not registered as a tech lead the board says it does not know the repository, and how to register.
+//     a red row a click starts it with; and a summary with the developers at work, its queue, its default branch's
+//     CI, the model and the plan usage. In a session not registered as a tech lead the board says it does not know
+//     the repository, and how to register.
 //   - in a developer it draws the developer's pane (/team opens it), in the board's look: its issue and the
 //     issue's own GitHub status, its branch with its pushed head, its push to the default branch (team push) with
 //     the runs of the commit pushed, or its pull request (team merge) with its checks for an issue with the label
@@ -99,8 +99,6 @@ const DEV_PANE = 'team-dev'
 const GITHUB_EVERY_S = 5 * 60
 const GITHUB_TIMEOUT_MS = 30000
 const GIT_TIMEOUT_MS = 10000
-// The modes of a repository, as team mode names them.
-const MODES: Record<string, string> = { trunk: 'Trunk-based with short-lived branches', pr: 'GitHub Flow' }
 const COLORS: Record<string, string> = { working: 'cyan', others: 'purple', you: 'yellow', stuck: 'red', idle: 'green', done: 'default' }
 const IDLE_DETAIL = 'waiting for work'
 // The board of a session that is no tech lead.
@@ -130,8 +128,8 @@ const CLUSTER_FRESH_S = 60
 
 const board = atom(
   { plugin: 'team', key: 'board' } as const,
-  { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, mode: '', cwdGone: '', updated: 0 },
-  { shape: 'board-8' },
+  { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, cwdGone: '', updated: 0 },
+  { shape: 'board-9' },
 )
 
 // A developer's pane, refreshed with the board's rhythm.
@@ -838,9 +836,8 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
   } catch {
     summary = null
   }
-  const mode = await readText($, `${root}/repos/${key}/mode`)
   const cwdGone = await goneCwdOf($, await folderOf($))
-  await update($, board, () => ({ repo, rows, summary, cluster, mode, cwdGone, updated: now }))
+  await update($, board, () => ({ repo, rows, summary, cluster, cwdGone, updated: now }))
 }
 
 // How comments name a session, as the `team` commands' repo.AddressOf does: "tech lead", "dev #<n>", "review #<n>",
@@ -2200,12 +2197,10 @@ export const register: Register = on => {
     const summary = data.summary
     // Above 90%, a usage window's line alternates with when it resets, a few seconds each.
     const usageText = (u: { text: string; alt: string }) => (u.alt !== '' && Math.floor(now / ALTERNATE_S) % 2 === 1 ? u.alt : u.text)
-    const mode: Item = { label: 'mode', value: MODES[data.mode] ?? 'not chosen · /team:mode' }
     const items: Item[] =
       summary === null
-        ? [mode, { label: '', value: 'the dispatcher has not written its summary yet' }]
+        ? [{ label: '', value: 'the dispatcher has not written its summary yet' }]
         : [
-            mode,
             { label: 'developers', value: summary.developers },
             { label: 'queue', value: summary.queue },
             { label: 'main CI', value: summary.ci },
