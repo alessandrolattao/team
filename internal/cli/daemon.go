@@ -28,6 +28,7 @@ import (
 //	peers.json    the last known addresses of the other machines
 //	cluster.json  the members with their presence and the scheduler's machine, for the board, and each
 //	              repository's path, the last one announced, a tech lead's first, kept across restarts
+//	accounts.good.json  the last valid accounts file read, which the daemon goes by while the file is not valid
 //	memory.json   the memory sync's index: each memory file's hash and modification time, the hash last agreed
 //	              with each machine, its removal for 30 days, and each account's last sync with each machine
 

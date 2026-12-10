@@ -121,11 +121,15 @@ func (d *daemonState) onNudge(_ context.Context, from peer.ID, raw json.RawMessa
 
 // readNow has the comments of a repository with a session here read at once (team dispatch --comments, in its
 // main checkout and on its account), once the run of it going ends; a repository with no session here is left
-// alone.
+// alone, and so is every one while this machine starts nothing (no good accounts file known).
 func (d *daemonState) readNow(full string) reply {
 	d.mu.Lock()
 	repos := localRepos(d.roots, d.accts)
+	blocked := d.blocked
 	d.mu.Unlock()
+	if blocked != "" {
+		return reply{Text: d.name + " starts nothing: " + blocked}
+	}
 	var r *localRepo
 	for name, l := range repos {
 		if strings.EqualFold(name, full) {

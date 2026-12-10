@@ -20,26 +20,72 @@ import (
 // and how each account stands here, checks which repositories' paths this machine can host, and hands the memory
 // sync the accounts it covers.
 
-// refreshAccounts reads the accounts file again (one that is not valid is not used: the last good one stays, and
-// the log says why once), how each account stands here (the default one, the file's, its tech leads' here), and
-// hands the memory sync the default account and the file's whose folder is here.
+// goodAccounts is the accounts file the daemon goes by: the last valid one it read, kept on disk (path) so that
+// it survives a restart; known is false while no valid one was ever read on this machine.
+type goodAccounts struct {
+	path  string
+	m     accounts.Map
+	known bool
+}
+
+// loadGoodAccounts is the last good accounts file kept at path: not known when there is none there, or it is not
+// valid.
+func loadGoodAccounts(path string) goodAccounts {
+	g := goodAccounts{path: path, m: accounts.Map{}}
+	if b, err := os.ReadFile(path); err == nil {
+		if m, err := accounts.Parse(b); err == nil {
+			g.m, g.known = m, true
+		}
+	}
+	return g
+}
+
+// take takes the accounts file as accounts.Read gave it (readErr its error): a valid one, no file included, is the
+// good one from then on, written to disk when it changed; one that is not valid leaves the good one as it was.
+// The error is the write's.
+func (g *goodAccounts) take(m accounts.Map, readErr error) error {
+	if readErr != nil || (g.known && maps.Equal(g.m, m) && fsx.IsFile(g.path)) {
+		return nil
+	}
+	g.m, g.known = m, true
+	return cluster.WriteJSON(g.path, m)
+}
+
+// notReadYet is why a daemon that knows no good accounts file starts nothing before its first read of the file.
+const notReadYet = "the accounts file is not read yet"
+
+// refreshAccounts reads the accounts file again: a valid one is the good one, kept on disk; one that is not valid
+// is not used, the last good one stays, and the log says why once; with no good one known, the machine starts
+// nothing until the file is valid, every account here not ready, and the log says why once. Then it reads how
+// each account stands here (the default one, the file's, its tech leads' here), and hands the memory sync the
+// default account and the file's whose folder is here.
 func (d *daemonState) refreshAccounts() {
 	m, err := accounts.Read()
 	d.mu.Lock()
+	if werr := d.good.take(m, err); werr != nil {
+		d.say(d.good.path + " is not written: " + werr.Error())
+	}
+	blocked := ""
 	switch {
-	case err != nil:
-		if why := err.Error(); why != d.acctErr {
-			d.acctErr = why
-			d.say(accounts.File() + " is not used, the last good one stays: " + why)
-		}
-		m = d.accts
-	default:
+	case err == nil:
 		if d.acctErr != "" {
 			d.acctErr = ""
 			d.say(accounts.File() + " is used again")
 		}
-		d.accts = m
+	case d.good.known:
+		if why := err.Error(); why != d.acctErr {
+			d.acctErr = why
+			d.say(accounts.File() + " is not used, the last good one stays: " + why)
+		}
+	default:
+		blocked = accounts.File() + " is not valid, and no good one is known here: " + err.Error()
+		if why := err.Error(); why != d.acctErr {
+			d.acctErr = why
+			d.say(d.name + " starts nothing until it is valid: " + blocked)
+		}
 	}
+	m = d.good.m
+	d.accts, d.blocked = m, blocked
 	repos := localRepos(d.roots, m)
 	d.mu.Unlock()
 	configs := append([]string{""}, m.Configs()...)
@@ -54,6 +100,9 @@ func (d *daemonState) refreshAccounts() {
 	synced := map[string]string{}
 	for _, c := range configs {
 		st := readAccount(c)
+		if blocked != "" {
+			st.status = accounts.Status{Why: blocked}
+		}
 		states = append(states, st)
 		if !st.missing && (c == "" || slices.Contains(m.Configs(), c)) {
 			synced[st.name] = accounts.Folder(c)
@@ -63,19 +112,6 @@ func (d *daemonState) refreshAccounts() {
 	d.states = states
 	d.mu.Unlock()
 	d.mem.SetAccounts(d.ctx, synced)
-}
-
-// accountState is how the account stands here, as the last cycle read it; read now when it did not.
-func (d *daemonState) accountState(config string) accountState {
-	d.mu.Lock()
-	for _, st := range d.states {
-		if st.config == config {
-			d.mu.Unlock()
-			return st
-		}
-	}
-	d.mu.Unlock()
-	return readAccount(config)
 }
 
 // readPaths are the repositories' paths cluster.json kept, from the daemon's last run.

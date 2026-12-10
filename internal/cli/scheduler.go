@@ -214,20 +214,25 @@ func (d *daemonState) onAssign(_ context.Context, from peer.ID, raw json.RawMess
 
 // runAssignment starts the developer of an assigned issue on this machine: in the repository's main checkout
 // here (cloned at its known path when there is none), on the account accounts.Choose gives, one start at a time;
-// refused when that account is not ready here. The developer's start (team start-dev --here) checks the issue on
-// GitHub and takes it first.
+// refused when that account is not ready here, read again now, and while this machine starts nothing (no good
+// accounts file known). The developer's start (team start-dev --here) checks the issue on GitHub and takes it
+// first.
 func (d *daemonState) runAssignment(req assignment) reply {
 	if fsx.IsFile(clusterFile("paused")) {
 		return reply{Text: d.name + " is paused"}
 	}
 	d.mu.Lock()
+	blocked := d.blocked
 	r := localRepos(d.roots, d.accts)[req.Repo]
 	config := accounts.Choose(d.accts, req.Repo, "", false)
 	d.mu.Unlock()
+	if blocked != "" {
+		return reply{Text: d.name + " starts nothing: " + blocked}
+	}
 	if r != nil {
 		config = r.config
 	}
-	if st := d.accountState(config); !st.status.Ready {
+	if st := readAccount(config); !st.status.Ready {
 		return reply{Text: "the account " + st.name + " is not ready on " + d.name + ": " + st.status.Why}
 	}
 	root, err := d.checkoutOf(req.Repo, r)

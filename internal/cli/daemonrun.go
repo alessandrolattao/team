@@ -93,7 +93,9 @@ type daemonState struct {
 	agents   map[string][]*ojson.Object // the agent lists, by account
 	roots    map[string]string          // folder -> main checkout
 	accts    accounts.Map               // the accounts file, the last good one read
+	good     goodAccounts               // the last good accounts file, kept on disk
 	acctErr  string                     // why the accounts file is not used now, "" when it is
+	blocked  string                     // why this machine starts nothing (no good accounts file known), "" when it may
 	states   []accountState             // how the accounts stand here, at the last cycle
 	paths    map[string]cluster.Kept    // each repository's path, the last one announced, a tech lead's first
 	cannot   map[string]string          // the repositories whose path this machine cannot host, and why
@@ -158,9 +160,13 @@ func daemonRun(io run.IO) error {
 	_ = fsx.Write(clusterFile("daemon.version"), Version+"\n") // the board shows no version then
 	ctx, stop := signal.NotifyContext(io.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	good := loadGoodAccounts(clusterFile("accounts.good.json"))
 	d := &daemonState{io: io, ctx: ctx, name: machineHost(), born: clock.Now(), log: logFile, agents: map[string][]*ojson.Object{},
-		roots: map[string]string{}, accts: accounts.Map{}, paths: readPaths(), cannot: map[string]string{}, placed: map[string]time.Time{},
+		roots: map[string]string{}, accts: good.m, good: good, paths: readPaths(), cannot: map[string]string{}, placed: map[string]time.Time{},
 		refused: cluster.Refusals{}, cloning: map[string]*sync.Mutex{}, runs: map[string]*oneAtATime{}, announce: make(chan struct{}, 1)}
+	if !good.known {
+		d.blocked = notReadYet
+	}
 	if err := d.start(); err != nil {
 		d.say("the daemon did not start: " + err.Error())
 		return io.Fail(1, "the daemon did not start: "+err.Error())
@@ -458,10 +464,12 @@ func (d *daemonState) handStarts(send func()) bool {
 
 // repoCycles runs today's cycle (team dispatch) of each repository with a session here, in its main checkout
 // and on its account, once the reading a nudge asked for ends (oneAtATime), and keeps writing the files the board
-// reads of it (dispatcher.alive, dispatcher.version).
+// reads of it (dispatcher.alive, dispatcher.version). While this machine starts nothing (no good accounts file
+// known) it runs none: a cycle starts sessions, and their account is unknown.
 func (d *daemonState) repoCycles() {
 	d.mu.Lock()
 	repos := localRepos(d.roots, d.accts)
+	blocked := d.blocked
 	d.mu.Unlock()
 	agents := map[string][]*ojson.Object{}
 	for _, r := range repos {
@@ -475,6 +483,9 @@ func (d *daemonState) repoCycles() {
 	d.mu.Lock()
 	d.agents = agents
 	d.mu.Unlock()
+	if blocked != "" {
+		return
+	}
 	names := make([]string, 0, len(repos))
 	for full := range repos {
 		names = append(names, full)
