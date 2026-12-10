@@ -148,20 +148,25 @@ test('the CLUSTER box, between the agents and the summary: one entry per machine
   const top = lines.findIndex(line => /^  ╔═+ CLUSTER ═+╗$/.test(line))
   expect(top).toBeGreaterThan(lines.indexOf(' qa #279 '))
   expect(top).toBeLessThan(lines.findIndex(line => /^  ╔═+ SUMMARY ═+╗$/.test(line)))
-  // Each machine: its status and since when (none for on), here, scheduler, its CPU and RAM, this repository's
-  // issues on it, being finished on a paused one, kept by a gone one; then its checkout, holder and queue, none
-  // for a gone machine. Long lines break between their parts.
+  // Each machine's parts on fixed lines, in this order: its status and since when (none for on), here and
+  // scheduler; its CPU and RAM, none for a gone machine; this repository's issues on it, being finished on a paused
+  // one, kept by a gone one; its checkout, holder and queue, none for a gone machine. A line longer than the box
+  // breaks between its parts.
   expect(dialog(lines, 'CLUSTER')).toEqual([
-    'fedora-1a2b on · here · scheduler ·',
-    '            CPU 41% · RAM 62% · #283',
+    'fedora-1a2b on · here · scheduler',
+    '            CPU 41% · RAM 62%',
+    '            #283',
     '            checkout free',
-    'nuc-9f30    gone 12m · keeps #281',
-    'ryzen-7c1e  on · CPU 78% · RAM 85% ·',
+    'nuc-9f30    gone 12m',
+    '            keeps #281',
+    'ryzen-7c1e  on',
+    '            CPU 78% · RAM 85%',
     '            #280 #284 #286',
     '            checkout dev #286 ·',
     '            queued: dev #284',
-    'thinkpad-x1 paused 5m · CPU 12% ·',
-    '            RAM 40% · finishing #279',
+    'thinkpad-x1 paused 5m',
+    '            CPU 12% · RAM 40%',
+    '            finishing #279',
     '            checkout qa #279',
   ])
   // As wide as the summary: 2 columns of room on each side.
@@ -172,6 +177,15 @@ test('the CLUSTER box, between the agents and the summary: one entry per machine
   // The machines' names in the label column, dim as the summary's labels.
   expect((await ui.find({ type: 'Text', text: /^ryzen-7c1e +$/ }))?.props.dimColor).toBe(true)
   await ui.unmount()
+  // In a wide pane, the same lines: none joins another, and the checkout's no longer breaks.
+  const wide = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 100 }, surface: 'terminal' })
+  expect(dialog(await linesOf(wide), 'CLUSTER').slice(6, 10)).toEqual([
+    'ryzen-7c1e  on',
+    '            CPU 78% · RAM 85%',
+    '            #280 #284 #286',
+    '            checkout dev #286 · queued: dev #284',
+  ])
+  await wide.unmount()
 })
 
 test('the SUMMARY has no dispatcher row and no checkout row: the rest of it as before', async ($, on) => {
@@ -417,16 +431,20 @@ test("a tech lead's board reads the cluster the daemon wrote: the machines, and 
   // No agent of the gone machine, nor of another repository.
   expect(lines.some(line => /#281|#9\b/.test(line) && !line.includes('║'))).toBe(false)
   expect(dialog(lines, 'CLUSTER')).toEqual([
-    'fedora-1a2b on · here · scheduler ·',
-    '            CPU 41% · RAM 62% · #283',
+    'fedora-1a2b on · here · scheduler',
+    '            CPU 41% · RAM 62%',
+    '            #283',
     '            checkout free',
-    'nuc-9f30    gone 12m · keeps #281',
-    'ryzen-7c1e  on · CPU 78% · RAM 85% ·',
+    'nuc-9f30    gone 12m',
+    '            keeps #281',
+    'ryzen-7c1e  on',
+    '            CPU 78% · RAM 85%',
     '            #280 #284 #286',
     '            checkout dev #286 ·',
     '            queued: dev #284',
-    'thinkpad-x1 paused 5m · CPU 12% ·',
-    '            RAM 40% · finishing #279',
+    'thinkpad-x1 paused 5m',
+    '            CPU 12% · RAM 40%',
+    '            finishing #279',
     '            checkout qa #279',
     'zed-0001    gone',
   ])

@@ -574,10 +574,11 @@ function summaryRows(items: Item[], columns: number): Row[] | null {
 }
 
 // What the CLUSTER box says of a machine: its status and since when, in its look (on green, paused yellow, gone
-// red); the parts of its main line (that status, here, scheduler, CPU and RAM, this repository's issues: on it,
-// being finished on a paused one, kept by a gone one); and those of its checkout (its holder or free, who is
-// queued), none for a gone machine or one with no session of the repository.
-type ClusterEntry = { name: string; status: string; look: Look; main: string[]; checkout: string[] }
+// red), and its lines, each the list of its parts, always in this order, a line with nothing to show left out:
+// that status, here and scheduler; its CPU and RAM, none for a gone machine; this repository's issues on it,
+// being finished on a paused one, kept by a gone one; its checkout, its holder or free and who is queued, none
+// for a gone machine or one with no session of the repository.
+type ClusterEntry = { name: string; status: string; look: Look; lines: string[][] }
 
 const STATUS_LOOKS: Record<string, Look> = { on: 'ok', paused: 'warn', gone: 'alert' }
 const ISSUES_ON: Record<string, string> = { on: '', paused: 'finishing ', gone: 'keeps ' }
@@ -585,27 +586,28 @@ const ISSUES_ON: Record<string, string> = { on: '', paused: 'finishing ', gone: 
 function clusterEntries(cluster: BoardCluster, now: number): ClusterEntry[] {
   return cluster.machines.map(machine => {
     const status = machine.status === 'on' || machine.since <= 0 ? machine.status : `${machine.status} ${age(machine.since, now)}`
-    const parts = [status]
+    const head = [status]
     if (machine.here) {
-      parts.push('here')
+      head.push('here')
     }
     if (machine.scheduler) {
-      parts.push('scheduler')
+      head.push('scheduler')
     }
+    const lines = [head]
     if (machine.status !== 'gone' && machine.cpu !== null && machine.ram !== null) {
-      parts.push(`CPU ${Math.round(machine.cpu)}%`, `RAM ${Math.round(machine.ram)}%`)
+      lines.push([`CPU ${Math.round(machine.cpu)}%`, `RAM ${Math.round(machine.ram)}%`])
     }
     if (machine.issues.length > 0) {
-      parts.push(`${ISSUES_ON[machine.status] ?? ''}${machine.issues.join(' ')}`)
+      lines.push([`${ISSUES_ON[machine.status] ?? ''}${machine.issues.join(' ')}`])
     }
-    const checkout: string[] = []
     if (machine.status !== 'gone' && machine.checkout !== null) {
-      checkout.push(`checkout ${machine.checkout.holder || 'free'}`)
+      const checkout = [`checkout ${machine.checkout.holder || 'free'}`]
       if (machine.checkout.queue.length > 0) {
         checkout.push(`queued: ${machine.checkout.queue.join(', ')}`)
       }
+      lines.push(checkout)
     }
-    return { name: machine.name, status, look: STATUS_LOOKS[machine.status] ?? 'text', main: parts, checkout }
+    return { name: machine.name, status, look: STATUS_LOOKS[machine.status] ?? 'text', lines }
   })
 }
 
@@ -613,9 +615,9 @@ function clusterEntries(cluster: BoardCluster, now: number): ClusterEntry[] {
 const DAEMON_STOPPED = 'daemon stopped · click to start'
 
 // The cluster: a dialog like the summary, one entry per machine, its name in the label column (as wide as the
-// longest name), its main line and its checkout on a row of its own, both wrapped inside it between their
-// parts, never cut. While the daemon does not run, one red row, a control that starts it. Null when the pane is
-// too narrow.
+// longest name), each of its lines on a row of its own whatever the width, one longer than the room wrapped on
+// rows of its own between its parts, never cut. While the daemon does not run, one red row, a control that
+// starts it. Null when the pane is too narrow.
 function clusterRows(cluster: BoardCluster, columns: number, now: number): Row[] | null {
   const inside = columns - 5 - 2 * SIDE
   if (!cluster.running) {
@@ -633,20 +635,18 @@ function clusterRows(cluster: BoardCluster, columns: number, now: number): Row[]
     { text: ' ', look: 'text' },
   ]
   for (const entry of entries) {
-    wrapParts(entry.main, room).forEach((part, i) => {
-      // The status opens the first row, in its look, when the wrap left it whole there.
-      const head = i === 0 && part.startsWith(entry.status) ? entry.status : ''
-      content.push([
-        ...lead(i === 0 ? entry.name : ''),
-        ...(head === '' ? [] : [{ text: head, look: entry.look }]),
-        { text: part.slice(head.length), look: 'text' },
-      ])
+    entry.lines.forEach((line, l) => {
+      wrapParts(line, room).forEach((part, i) => {
+        const first = l === 0 && i === 0
+        // The status opens the entry's first row, in its look, when the wrap left it whole there.
+        const head = first && part.startsWith(entry.status) ? entry.status : ''
+        content.push([
+          ...lead(first ? entry.name : ''),
+          ...(head === '' ? [] : [{ text: head, look: entry.look }]),
+          { text: part.slice(head.length), look: 'text' },
+        ])
+      })
     })
-    if (entry.checkout.length > 0) {
-      for (const part of wrapParts(entry.checkout, room)) {
-        content.push([...lead(''), { text: part, look: 'text' }])
-      }
-    }
   }
   return dialogRows(inside, SIDE, content, 'CLUSTER')
 }
@@ -2264,12 +2264,21 @@ export const register: Register = on => {
                     <Text {...LOOKS.alert}>{DAEMON_STOPPED}</Text>
                   </Button>
                 )
-              : clusterEntries(data.cluster, now).map(entry => (
-                  <Text key={`cluster-${entry.name}`}>
-                    <Text dimColor>{entry.name}</Text> <Text {...LOOKS[entry.look]}>{entry.status}</Text>
-                    {[...entry.main.slice(1), ...entry.checkout].map(part => ` · ${part}`).join('')}
-                  </Text>
-                ))}
+              : clusterEntries(data.cluster, now).flatMap(entry =>
+                  entry.lines.map((line, l) =>
+                    l === 0 ? (
+                      <Text key={`cluster-${entry.name}`}>
+                        <Text dimColor>{entry.name}</Text> <Text {...LOOKS[entry.look]}>{entry.status}</Text>
+                        {line
+                          .slice(1)
+                          .map(part => ` · ${part}`)
+                          .join('')}
+                      </Text>
+                    ) : (
+                      <Text key={`cluster-${entry.name}-${l}`}>{`  ${line.join(' · ')}`}</Text>
+                    ),
+                  ),
+                )}
         </Box>
         <Box flexDirection="column" marginTop={1}>
           {bottom === null
