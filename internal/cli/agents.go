@@ -421,7 +421,7 @@ func qa(io run.IO, args []string) error {
 	return nil
 }
 
-// mention is one comment of the team's account, as team mentions reads it.
+// mention is one comment of the team's account, or one message between the machines, as team mentions reads it.
 type mention struct {
 	created, issue, link, text string
 	from, to                   *string
@@ -429,13 +429,16 @@ type mention struct {
 	thread                     string
 }
 
-// mentions are the comments written to this tech lead (`**<who> → tech lead**`) in the last days that it has
-// not answered yet: neither a comment of its own to their author on the same thread after them, nor, for one
-// already shown, after it was shown. A thread closed since is not shown.
+// mentions are the questions written to this tech lead in the last days that it has not answered yet: the
+// messages between the machines this one has (messages.go), and the comments on GitHub (`**<who> → tech lead**`,
+// another repository's tech lead's, the older ones). Answered: a message or a comment of its own to their author
+// on the same thread after them, or, for one already shown, after it was shown. --fyi owes no answer. A thread
+// closed since is not shown.
 //
 //	team mentions [days, 7 by default]
 //
-// One line each: `#<issue> · <from> · <when> · <first line> · <link>`, or `nothing waits for <address>`.
+// One line each: `#<issue> · <from> · <when> · <first line> · <link>`, the link of a message being how it is
+// read whole (team messages <issue> · <id>); or `nothing waits for <address>`.
 func mentions(io run.IO, args []string) error {
 	const prog = "team mentions"
 	days := arg(args, 0)
@@ -493,6 +496,23 @@ func mentions(io run.IO, args []string) error {
 		}
 		all = append(all, m)
 	}
+	// The messages between the machines this one has (messages.go): the questions written to this tech lead here
+	// and its answers, named by how they are read whole.
+	if st, err := storeOpen(); err != nil {
+		io.Errln("this machine's messages cannot be read: " + err.Error())
+	} else {
+		ms, err := st.With(r.Full, mine, clock.Now().AddDate(0, 0, -n).Unix())
+		if err != nil {
+			io.Errln("this machine's messages cannot be read: " + err.Error())
+		}
+		_ = st.Close() // only read
+		for _, msg := range ms {
+			from, to := msg.Sender, msg.Recipient
+			all = append(all, &mention{created: time.Unix(msg.Created, 0).UTC().Format("2006-01-02T15:04:05Z"), issue: msg.Issue,
+				link: msg.Link(), text: msg.FirstLine(), from: &from, to: &to, fyi: msg.FYI})
+		}
+	}
+	slices.SortStableFunc(all, func(a, b *mention) int { return strings.Compare(a.created, b.created) })
 	is := func(p *string, s string) bool { return p != nil && *p == s }
 
 	// The thread of each issue named: the issue a pull request closes.

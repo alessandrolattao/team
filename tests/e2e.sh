@@ -563,12 +563,22 @@ CLAUDE_CODE_SESSION_ID=$DEV team stage in progress >/dev/null
 
 echo "== team comment"
 tab=$(printf '\t')
+# messages <n>: an issue's messages between the machines, as team messages prints them, without their time.
+messages() { team messages "$1" 2>/dev/null | sed 's/^[0-9-]* [0-9:]* · //'; }
 : >"$G/rest.log"
+comments=$(ls "$G/comments" | wc -l)
+# A question to the tech lead travels between the machines (the daemon's two-machine section delivers one): this
+# machine keeps it, and with no daemon here it waits.
 out=$(echo "Quale tabella legge il nuovo endpoint?" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead")
-last=$(ls -t "$G/comments" | head -1)
-ok "header names writer and reader" "$(head -1 "$G/comments/$last")" "**dev #42 → tech lead**"
-ok "posted through the REST API, the body from a file" "$(sed 's/body=@.*/body=@/' "$G/rest.log")" "api repos/test/repo/issues/42/comments --jq .html_url -F body=@"
-ok "and its link printed" "$out" "https://github.com/test/repo/issues/42#issuecomment-${last#42.}"
+msg_id=$(printf '%s\n' "$out" | sed -n '1s/^team messages 42 · \([0-9a-f]\{12\}\)$/\1/p')
+ok "a developer's question to the tech lead: a message, how it is read whole printed" "$(printf '%s\n' "$out" | head -1)" "team messages 42 · $msg_id"
+ok "with no daemon here, it waits on this machine" "$(printf '%s\n' "$out" | sed -n 2p)" "waits on this machine until its daemon runs: team daemon status says how it stands"
+ok "nothing of it reaches GitHub" "$(wc -l <"$G/rest.log" | tr -d ' ') $(ls "$G/comments" | wc -l)" "0 $comments"
+ok "team messages prints it whole, with its writer and reader" "$(messages 42)" "dev #42 → tech lead · $msg_id
+Quale tabella legge il nuovo endpoint?"
+ok "an issue with no message: team messages says so" "$(team messages 41 2>/dev/null)" "no message between the team's sessions on #41"
+out=$(team messages 4x 2>&1); code=$?
+ok "team messages takes an issue or pull request number" "$code | $out" "2 | usage: team messages <issue-or-pr>"
 ok "the writer waits on another agent" "$(st "$DEV" state)" "others"
 ok "and records whom it waits on" "$(st "$DEV" waits_on)" "tech lead"
 echo "Serve il login AWS" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 you >/dev/null 2>&1; code=$?
@@ -582,8 +592,9 @@ ok "to the user: waits on the user" "$(st "$TL1" waits_on)" "the user"
 # The user's answer reached it: the hooks module ended the wait.
 jq -c '.state = "working" | del(.asked_on, .waits_on)' "$S/$TL1/status" >"$S/$TL1/status.t" && mv "$S/$TL1/status.t" "$S/$TL1/status"
 echo "PR 50 riguarda la 42" | CLAUDE_CODE_SESSION_ID=$TL1 team comment 50 dev --fyi >/dev/null
-last=$(ls -t "$G/comments" | head -1)
-ok "on a pull request, dev means the issue's developer; news says fyi" "$(head -1 "$G/comments/$last")" "**tech lead → dev #42** · fyi"
+ok "the tech lead's to a developer is a message too; on a pull request, dev means the issue's developer; news says fyi" "$(messages 50 | tail -2 | sed 's/ · [0-9a-f]\{12\}$//')" "tech lead → dev #42 · fyi
+PR 50 riguarda la 42"
+ok "a message on a pull request is about the issue it closes" "$(messages 42 | grep -c '^tech lead → dev #42 · fyi')" "1"
 ok "--fyi leaves the writer's state" "$(st "$TL1" state)" "working"
 ok "--fyi records nobody to wait on" "$(st "$TL1" waits_on)" ""
 # What each session wrote on GitHub, and to whom: a wake for a comment it answered since is dropped.
@@ -860,10 +871,13 @@ date +%s >"$S/$DEV2/idle"
 printf '%s\n%s\n%s\n%s\n' "$(($(date +%s) - 400))" "Quale porta uso?" 43 "Quale porta uso?" >"$S/$DEV2/asked"
 rm -f "$G/repo-comments.tsv"
 : >"$G/rest.log"
+comments=$(ls "$G/comments" | wc -l)
 team dispatch >/dev/null 2>&1
-last=$(ls -t "$G/comments" | head -1)
-ok "posted to the tech lead" "$(head -1 "$G/comments/$last")" "**dev #43 → tech lead**"
-ok "through the REST API" "$(sed 's/body=@.*/body=@/' "$G/rest.log")" "api repos/test/repo/issues/43/comments -F body=@"
+ok "a message to the tech lead, kept for the daemon here to deliver" "$(messages 43 | sed -n '1s/ · [0-9a-f]\{12\}$//p')" "dev #43 → tech lead"
+ok "with what it asked in its chat" "$(messages 43 | sed -n '2,$p')" "Asked in its own chat:
+
+Quale porta uso?"
+ok "nothing of it reaches GitHub" "$(wc -l <"$G/rest.log" | tr -d ' ') $(ls "$G/comments" | wc -l)" "0 $comments"
 ok "and the agent waits on it" "$(st "$DEV2" state)" "others"
 ok "and records whom it waits on" "$(st "$DEV2" waits_on)" "tech lead"
 
@@ -936,8 +950,7 @@ ok "a developer that pushed nothing tells nobody" "$(ls "$G/comments" | wc -l)" 
 # Woken after team done by a comment written before it, the developer answers the tech lead, without --fyi, and
 # sets its state again: done is final, it stays done and goes as announced.
 echo "Already pushed." | (cd "$WT/60-done" && CLAUDE_CODE_SESSION_ID=$DEV60 team comment 60 "tech lead" >/dev/null)
-last=$(ls -t "$G/comments" | head -1)
-ok "a done developer that writes to the tech lead posts its comment, and stays done" "$(head -1 "$G/comments/$last") $(st "$DEV60" state) $(st "$DEV60" detail)" "**dev #60 → tech lead** done pushed"
+ok "a done developer that writes to the tech lead sends its message, and stays done" "$(messages 60 | head -1 | sed 's/ · [0-9a-f]\{12\}$//') $(st "$DEV60" state) $(st "$DEV60" detail)" "dev #60 → tech lead done pushed"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV60 team status working "one more look")
 ok "nor does team status move it: it says the state it stays in" "$out $(st "$DEV60" state)" "state: done done"
 date +%s >"$S/$DEV60/alive"
@@ -1768,9 +1781,8 @@ git push -q origin --delete 91-flow 2>/dev/null
 
 echo "== team done: after team merge"
 CLAUDE_CODE_SESSION_ID=$FLW team done "merged" >/dev/null
-last=$(ls -t "$G/comments" | head -1)
-ok "a developer whose pull request merged tells the tech lead, expecting no answer" "$(head -1 "$G/comments/$last") | $(sed -n 3p "$G/comments/$last")" "**dev #91 → tech lead** · fyi | merged as #92"
-rm -f "$G/comments/$last"
+ok "a developer whose pull request merged tells the tech lead, expecting no answer, in a message" "$(messages 91 | tail -2 | sed 's/ · [0-9a-f]\{12\}$//')" "dev #91 → tech lead · fyi
+merged as #92"
 rm -rf "${S:?}/$FLW"
 cd "$ROOT" || exit 1
 git worktree remove --force "$WT/91-flow"
@@ -1812,8 +1824,8 @@ ok "never on another repository" "$code | $out | $(wc -l <"$G/rest.log" | tr -d 
 
 echo "== team done"
 (cd "$ROOT/.claude/worktrees/42-feature" && CLAUDE_CODE_SESSION_ID=$DEV team done "pushata" >/dev/null)
-last=$(ls -t "$G/comments" | head -1)
-ok "a developer that pushed its work tells the tech lead the commit, expecting no answer" "$(head -1 "$G/comments/$last") | $(sed -n 3p "$G/comments/$last")" "**dev #42 → tech lead** · fyi | pushed as ${pushed%"${pushed#???????}"}"
+ok "a developer that pushed its work tells the tech lead the commit, expecting no answer, in a message" "$(messages 42 | tail -2 | sed 's/ · [0-9a-f]\{12\}$//')" "dev #42 → tech lead · fyi
+pushed as ${pushed%"${pushed#???????}"}"
 ok "done" "$(st "$DEV" state)" "done"
 
 echo "== team hook migrate"
@@ -2287,6 +2299,110 @@ printf '%s\n' "$saved_queue" >"$G/queue"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 rm -f "$T/bg-unique" "$G"/develop-7*
 
+echo "== team daemon: the questions to the tech lead and its answers travel between two machines"
+# box-d has the developer of #75, box-e the tech lead, each in its clone of test/repo, both live; the scheduler has
+# nothing to place. What they write each other goes from one daemon to the other, never to GitHub.
+saved_queue=$(cat "$G/queue")
+: >"$G/queue"
+echo '[]' >"$G/mentions.json"
+TLE=11111111-0000-0000-0000-00000000000e
+DVD=22222222-0000-0000-0000-000000000d75
+for m in box-d box-e; do
+	mkdir -p "$M/$m"
+	git clone -q "$T/test/repo.git" "$M/$m/repo"
+done
+(cd "$M/box-e/repo" && as_machine box-e team role "$TLE" tech-lead >/dev/null)
+(cd "$M/box-d/repo" && as_machine box-d team role "$DVD" dev 75 75-messages >/dev/null)
+date +%s >"$M/box-e/state/team/sessions/$TLE/alive"
+date +%s >"$M/box-d/state/team/sessions/$DVD/alive"
+# as_session <machine> <session> <command...>: the command in that session, in that machine's clone.
+as_session() {
+	m=$1 sid=$2
+	shift 2
+	(cd "$M/$m/repo" && as_machine "$m" env CLAUDE_CODE_SESSION_ID="$sid" "$@")
+}
+# lists <machine> <of> <address>: that machine sees the other one has that session of test/repo.
+lists() { [ "$(view "$1" "[.members[] | select(.machine == \"$2\") | .presence.repos[]? | select(.repo == \"test/repo\") | .addresses[]?] | any(. == \"$3\")")" = true ]; }
+# wake_of <machine> <session>: the wake lines of that session, without their time.
+wake_of() { cut -f2- "$M/$1/state/team/sessions/$2/wake" 2>/dev/null; }
+# id_of <output>: the message's id, from how it is read whole.
+id_of() { printf '%s\n' "$1" | sed -n '1s/^team messages 7[56] · \([0-9a-f]\{12\}\)$/\1/p'; }
+untimed() { sed 's/^[0-9-]* [0-9:]* · //'; }
+start_daemon box-e
+waits 20 eval 'dlog box-e | grep -q " listening on "'
+start_daemon box-d "$(addr box-e)"
+waits 60 eval 'lists box-d box-e "tech lead" && lists box-e box-d "dev #75"'
+ok "each machine's presence names its sessions, where their messages go" "$(lists box-d box-e 'tech lead' && echo yes) $(lists box-e box-d 'dev #75' && echo yes) $(view box-d '.members[] | select(.machine == "box-d") | .presence.repos[] | select(.repo == "test/repo") | .addresses | join(",")')" "yes yes dev #75"
+: >"$G/rest.log"
+out=$(echo "Su quale porta ascolta il servizio 75?" | as_session box-d "$DVD" team comment 75 "tech lead")
+q=$(id_of "$out")
+ok "a developer's question to the tech lead on another machine: delivered there" "$(printf '%s\n' "$out" | sed -n 2p) $([ -n "$q" ] && echo named)" "delivered to box-e named"
+ok "its wake line wakes the tech lead there: writer, first line, how it is read whole" "$(wake_of box-e "$TLE")" "dev #75 on #75${tab}Su quale porta ascolta il servizio 75?${tab}team messages 75 · $q"
+ok "with the time it was written" "$(cut -f1 "$M/box-e/state/team/sessions/$TLE/wake" | grep -c -E '^[0-9]{10}$')" "1"
+ok "the developer waits on the tech lead" "$(jq -r .waits_on "$M/box-d/state/team/sessions/$DVD/status")" "tech lead"
+out=$(as_session box-e "$TLE" team mentions 2>&1)
+ok "team mentions lists it, by how it is read whole" "$(printf '%s\n' "$out" | grep -c "^#75 · dev #75 · .* · Su quale porta ascolta il servizio 75? · team messages 75 · $q\$")" "1"
+sleep 1
+out=$(echo "La 4000" | as_session box-e "$TLE" team comment 75 dev)
+a=$(id_of "$out")
+ok "the tech lead's answer: delivered to the developer's machine" "$(printf '%s\n' "$out" | sed -n 2p)" "delivered to box-d"
+ok "it wakes the developer there" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}La 4000${tab}team messages 75 · $a"
+ok "answered, the question is listed no more" "$(as_session box-e "$TLE" team mentions 2>&1)" "nothing waits for tech lead"
+conversation="dev #75 → tech lead · $q
+Su quale porta ascolta il servizio 75?
+
+tech lead → dev #75 · $a
+La 4000"
+ok "team messages: the whole conversation, in order, on either machine" "$(as_session box-d "$DVD" team messages 75 2>&1 | untimed) | $(as_session box-e "$TLE" team messages 75 2>&1 | untimed)" "$conversation | $conversation"
+
+# box-d's daemon stops: the tech lead's next message waits on box-e, and the developer's, written while it is
+# stopped, on box-d; both leave once it runs again.
+p=$(cat "$M/box-d/state/team/cluster/daemon.pid")
+kill "$p"
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+out=$(echo "Poi apri la PR" | as_session box-e "$TLE" team comment 75 dev --fyi)
+b=$(id_of "$out")
+ok "a message to a machine whose daemon stopped waits on the sender's" "$(printf '%s\n' "$out" | sed -n 2p | cut -c1-6) $([ -n "$b" ] && echo named)" "waits: named"
+sleep 1
+out=$(echo "Ultima domanda" | as_session box-d "$DVD" team comment 75 "tech lead" --fyi)
+c=$(id_of "$out")
+ok "one written while this machine's daemon is stopped waits here until it runs" "$(printf '%s\n' "$out" | sed -n 2p) $([ -n "$c" ] && echo named)" "waits on this machine until its daemon runs: team daemon status says how it stands named"
+start_daemon box-d "$(addr box-e)"
+waits 90 eval 'wake_of box-d "$DVD" | grep -q "$b" && wake_of box-e "$TLE" | grep -q "$c"'
+ok "box-d back, the tech lead's message waiting on box-e wakes the developer" "$(wake_of box-d "$DVD" | grep -c "^tech lead on #75${tab}Poi apri la PR${tab}team messages 75 · $b\$")" "1"
+ok "and the developer's, waiting on box-d, the tech lead" "$(wake_of box-e "$TLE" | grep -c "^dev #75 on #75${tab}Ultima domanda${tab}team messages 75 · $c\$")" "1"
+sleep 3
+ok "each is delivered once" "$(wake_of box-d "$DVD" | grep -c "$b") $(wake_of box-e "$TLE" | grep -c "$c")" "1 1"
+
+# A message to the developer of an issue no machine has waits; once the issue is closed it is dropped.
+out=$(echo "Riprendi la 76" | as_session box-e "$TLE" team comment 76 dev --fyi)
+d=$(id_of "$out")
+ok "a message to a developer no machine has waits on the sender's" "$(printf '%s\n' "$out" | sed -n 2p)" "waits: no machine of the cluster that is on has the dev #76 of test/repo; it leaves once one has"
+touch "$G/closed-76"
+waits 20 eval 'dlog box-e | grep -q "dropped message $d"'
+ok "its issue closed, it is dropped" "$(dlog box-e | grep -c "dropped message $d from tech lead to dev #76: test/repo#76 is closed")" "1"
+rm -f "$G/closed-76"
+ok "nothing of it reached GitHub" "$(grep -c -e 'issues/7[56]/comments' "$G/rest.log")" "0"
+# A message a machine does not have reaches team messages from the one that has it.
+rm -f "$M/box-e/state/team/messages.db"*
+ok "one machine's store gone, team messages reads the other's" "$(as_session box-e "$TLE" team messages 75 2>&1 | untimed)" "$conversation
+
+tech lead → dev #75 · fyi · $b
+Poi apri la PR
+
+dev #75 → tech lead · fyi · $c
+Ultima domanda"
+for m in box-d box-e; do
+	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
+	[ -z "$p" ] || kill "$p" 2>/dev/null
+done
+for m in box-d box-e; do
+	p=$(cat "$M/$m/pid")
+	waits 10 eval '! kill -0 "$p" 2>/dev/null'
+done
+printf '%s\n' "$saved_queue" >"$G/queue"
+rm -f "$G/mentions.json"
+
 echo "== a repository gh cannot resolve"
 cd "$ROOT" || exit 1
 touch "$G/repo-view-broken"
@@ -2308,6 +2424,9 @@ ok "no repos// path is touched: the state folder is as it was" "$(cd "$T/state/t
 rm -f "$G/repo-view-broken"
 
 echo "== team mentions"
+# The questions here are GitHub comments (another repository's tech lead's, the older ones): the messages the
+# sections above kept on this machine are not theirs (the two-machine section lists one).
+rm -f "$T/state/team/messages.db"*
 now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # Issue 42 and pull request 50, which closes it, are one thread; issue 44 and pull request 51 another.
 cat >"$G/mentions.json" <<EOF
@@ -2887,8 +3006,8 @@ ok "a first 5xx answer is tried again, and the second try posts it" "$code $(wc 
 ok "the same body both times, and only the link printed" "$(cut -d' ' -f2 "$G/rest.log" | sort -u) $out $(cat "$T/rest.err")" "repos/test/repo/issues/42/comments https://github.com/test/repo/issues/42#issuecomment-${last#42.} "
 : >"$G/rest.log"
 printf '%s\n' "error connecting to api.github.com" 'Post "https://api.github.com/repos/test/repo/issues/42/comments": dial tcp: connect: connection refused' >"$G/fail-next"
-echo "Ci sei?" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" --fyi >/dev/null 2>&1; code=$?
-ok "a connection that fails is tried again too, 3 tries in all" "$code $(wc -l <"$G/rest.log") $(head -1 "$G/comments/$(ls -t "$G/comments" | head -1)")" "0 3 **dev #42 → tech lead** · fyi"
+echo "Ci sei?" | team comment 42 "tech lead" --fyi >/dev/null 2>&1; code=$?
+ok "a connection that fails is tried again too, 3 tries in all" "$code $(wc -l <"$G/rest.log") $(head -1 "$G/comments/$(ls -t "$G/comments" | head -1)")" "0 3 **team → tech lead** · fyi"
 : >"$G/rest.log"
 echo "gh: Validation Failed (HTTP 422)" >"$G/fail-next"
 out=$(printf 'x\n' | team note 42 2>"$T/rest.err"); code=$?

@@ -746,8 +746,8 @@ func note(io run.IO, args []string) error {
 // done ends this session's work: its state becomes done (no color) and the plugin removes the session soon
 // after, with its worktree. The conversation stays: `claude --resume` finds it.
 // A developer that pushed its work to the default branch (team push), or merged its pull request (team merge),
-// tells the tech lead first, "pushed as <sha>" or "merged as #<pr>" (team comment --fyi): the plugin wakes the
-// tech lead with it, as with any comment written to it.
+// tells the tech lead first, "pushed as <sha>" or "merged as #<pr>" (team comment --fyi, a message between the
+// machines): the plugin wakes the tech lead with it, as with any message written to it.
 //
 //	team done "<how it ended, one line>"
 func done(io run.IO, args []string) error {

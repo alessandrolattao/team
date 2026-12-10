@@ -64,8 +64,8 @@ type cycle struct {
 //     tech lead writes here (a comment or a new issue, signed `<!-- team · tech lead of <owner/name> -->`) to
 //     this repository's tech lead;
 //
-//  2. turns a question an agent left in its own chat, unanswered for 5 minutes, into a comment to the
-//     repository's tech lead;
+//  2. turns a question an agent left in its own chat, unanswered for 5 minutes, into a message to the
+//     repository's tech lead (messages.go);
 //
 //  3. marks dead sessions stuck (red, in the agent list too), or done when they are developers, reviewers or QA
 //     agents whose issue is closed, and removes finished ones with their worktree, unless a live session is in
@@ -181,15 +181,9 @@ func (c *cycle) fromElsewhere(signer string) bool {
 	return ok && asciiLower(other) != asciiLower(c.r.Full)
 }
 
-// wake leaves a message for the session, which its hooks module delivers between turns. at is the comment's
-// time (epoch seconds): a session that answered on its thread after it is not woken.
-func (c *cycle) wake(id, at, from, text, link string) {
-	text = flattened.Replace(text)
-	if t := []rune(text); len(t) > 200 {
-		text = string(t[:200])
-	}
-	_ = fsx.Append(state.File(id, "wake"), at+"\t"+from+"\t"+text+"\t"+link+"\n") // a session gone meanwhile
-}
+// wake leaves a message for the session, which its hooks module delivers between turns (wakeLine). at is the
+// comment's time (epoch seconds): a session that answered on its thread after it is not woken.
+func (c *cycle) wake(id, at, from, text, link string) { wakeLine(id, at, from, text, link) }
 
 // note keeps what last happened on an issue, from the comments read here (which machine took it, the last team
 // message and when), for the board's agents of other machines.
@@ -443,8 +437,8 @@ func (c *cycle) issues() {
 	keepLast(seen, 2000)
 }
 
-// chatQuestions sends the questions an agent left in its own chat, which nobody reads, to the tech lead on the
-// issue.
+// chatQuestions sends the questions an agent left in its own chat, which nobody reads, to the tech lead, as a
+// message about its issue.
 func (c *cycle) chatQuestions() {
 	for _, kind := range []string{"dev", "review", "qa"} {
 		for _, id := range c.r.SessionsOf(kind, "") {
@@ -461,8 +455,10 @@ func (c *cycle) chatQuestions() {
 			if lines := fsx.Lines(asked); len(lines) > 3 {
 				question = strings.TrimRight(strings.Join(lines[3:], "\n"), "\n")
 			}
-			body := "**" + repo.AddressOf(id) + " → tech lead**\n\nAsked in its own chat:\n\n" + question + "\n"
-			if !gh.RestBody(c.io.Cwd, body, "repos/"+c.r.Full+"/issues/"+issue+"/comments").OK() {
+			// A question to the tech lead: a message between the machines (messages.go), which the daemon here
+			// delivers at its next round.
+			m, err := newMessage(c.r, issue, repo.AddressOf(id), "tech lead", "Asked in its own chat:\n\n"+question+"\n", false)
+			if err != nil || keepMessage(m) != nil {
 				continue
 			}
 			_ = fsx.Touch(asked + ".told") // asked again next time
