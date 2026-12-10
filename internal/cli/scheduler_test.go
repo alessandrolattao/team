@@ -3,6 +3,8 @@ package cli
 import (
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,4 +164,31 @@ func TestHandStartsBesideTheCycle(t *testing.T) {
 		time.Sleep(time.Millisecond) // the first one's goroutine gives the hand-off back right after it ends
 	}
 	<-ran
+}
+
+// Two assignments that reach the machine together run their developers' starts one after the other, never at
+// once in one checkout.
+func TestOneStartAtATime(t *testing.T) {
+	d := &daemonState{}
+	var running, overlaps atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			ans := d.oneStart(func() reply {
+				if running.Add(1) > 1 {
+					overlaps.Add(1)
+				}
+				time.Sleep(2 * time.Millisecond) // a start takes a while: the take's wait, the launch
+				running.Add(-1)
+				return reply{OK: true, Text: "started"}
+			})
+			if !ans.OK || ans.Text != "started" {
+				t.Errorf("answer %+v", ans)
+			}
+		})
+	}
+	wg.Wait()
+	if overlaps.Load() != 0 {
+		t.Fatalf("%d starts ran beside another one", overlaps.Load())
+	}
 }

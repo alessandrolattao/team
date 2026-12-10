@@ -93,6 +93,7 @@ type daemonState struct {
 
 	startsMu sync.Mutex
 	handing  sync.Mutex // held while the starts waiting are handed to the scheduler
+	starting sync.Mutex // held while a developer starts on this machine
 	announce chan struct{}
 }
 

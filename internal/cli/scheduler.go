@@ -192,8 +192,8 @@ func (d *daemonState) onAssign(_ context.Context, from peer.ID, raw json.RawMess
 }
 
 // runAssignment starts the developer of an assigned issue on this machine: in the repository's main checkout
-// here (cloned when there is none), on the account of its tech lead here, else the default one. The developer's
-// start (team start-dev --here) checks the issue on GitHub and takes it first.
+// here (cloned when there is none), on the account of its tech lead here, else the default one, one start at a
+// time. The developer's start (team start-dev --here) checks the issue on GitHub and takes it first.
 func (d *daemonState) runAssignment(req assignment) reply {
 	if fsx.IsFile(clusterFile("paused")) {
 		return reply{Text: d.name + " is paused"}
@@ -206,16 +206,26 @@ func (d *daemonState) runAssignment(req assignment) reply {
 	if !req.Requested {
 		args = append(args, "--workable")
 	}
-	var out strings.Builder
-	res := proc.Cmd{Dir: root, Env: envOf(config), Stdout: &out, Stderr: &out}.Run(self(), args...)
-	said := strings.TrimSpace(out.String())
-	first, _, _ := strings.Cut(said, "\n")
-	if !res.OK() {
-		return reply{Text: lastLine(said)}
-	}
-	// Its new developer is in this machine's presence at once: the scheduler counts it at its next round.
-	d.announceNow()
-	return reply{OK: true, Text: first}
+	return d.oneStart(func() reply {
+		var out strings.Builder
+		res := proc.Cmd{Dir: root, Env: envOf(config), Stdout: &out, Stderr: &out}.Run(self(), args...)
+		said := strings.TrimSpace(out.String())
+		first, _, _ := strings.Cut(said, "\n")
+		if !res.OK() {
+			return reply{Text: lastLine(said)}
+		}
+		// Its new developer is in this machine's presence at once: the scheduler counts it at its next round.
+		d.announceNow()
+		return reply{OK: true, Text: first}
+	})
+}
+
+// oneStart runs a developer's start, one at a time on this machine: two assignments that arrive together (the
+// scheduler's, a start the user asked for) never run their starts at once in one checkout; the second waits.
+func (d *daemonState) oneStart(start func() reply) reply {
+	d.starting.Lock()
+	defer d.starting.Unlock()
+	return start()
 }
 
 // checkoutOf is the main checkout of a repository on this machine, and the account its developers start on:
