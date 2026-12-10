@@ -32,14 +32,15 @@ func validID(id string) bool {
 	return true
 }
 
-// role records what a session is in the team and gives it its name. The dispatcher runs it for the developers,
-// the reviewers and the QA agents it starts, the tech lead skill for the tech lead, team spike for a spike.
+// role records what a session is in the team and gives it its name. team start-dev, team start-review and team
+// start-qa run it for the developers, the reviewers and the QA agents they start, the tech lead skill for the
+// tech lead, team spike for a spike.
 //
 //	team role <session-id> tech-lead
 //	team role <session-id> dev|review|qa <issue> [<branch> [<started>]]
 //	team role <session-id> spike "<topic>"
 //
-// <started>: when the dispatcher launched it (epoch seconds), kept as the status' `started` unless it has one.
+// <started>: when it was launched (epoch seconds), kept as the status' `started` unless it has one.
 // Prints the session's name. For a tech lead, when the repository already has a live one on this machine, it
 // says so and records nothing.
 func role(io run.IO, args []string) error {
@@ -204,7 +205,7 @@ func branchHere(io run.IO, me string) (string, error) {
 //
 //	team review needed <issue>    yes when the issue carries the label review, no otherwise
 //	team review request <issue>   the developer: once its branch is pushed, asks for a review of its head; the
-//	                              dispatcher starts a reviewer on it
+//	                              daemon starts a reviewer on it
 //	team review pass <issue> "<what the reviewer checked>"
 //	                              the reviewer: records the pass on the head its round started on
 //
@@ -293,7 +294,7 @@ func review(io run.IO, args []string) error {
 //
 //	team qa needed <issue>      yes when the issue carries the label qa, no otherwise
 //	team qa request <issue>     the developer: asks for QA of its pushed head; the QA agent of an earlier round,
-//	                            still there, is woken to go on, else the dispatcher starts one
+//	                            still there, is woken to go on, else the daemon starts one
 //	team qa pass|fail <issue>   the QA agent: records the outcome on the head it tested
 //
 // The record is the repository's state folder's qa/<issue>: `requested\t<head>\t<issue>\t<session>\t<branch>`
@@ -359,7 +360,7 @@ func qa(io run.IO, args []string) error {
 			}
 		}
 		if tester != "" {
-			// Taken by that agent: the dispatcher starts no other one.
+			// Taken by that agent: the daemon starts no other one.
 			if err := fsx.Write(record, "testing\t"+head+"\t"+issue+"\t"+me+"\t"+branch+"\n"); err != nil {
 				return io.Fail(1, err.Error())
 			}

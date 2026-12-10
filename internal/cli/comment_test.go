@@ -26,7 +26,7 @@ func TestRecipientAddress(t *testing.T) {
 	}
 }
 
-// A comment's header reads back as it was written, for every sender and recipient of the team: the dispatcher
+// A comment's header reads back as it was written, for every sender and recipient of the team: the daemon
 // routes the comment by it.
 func TestHeaderReadsBack(t *testing.T) {
 	for _, c := range []struct{ from, to string }{

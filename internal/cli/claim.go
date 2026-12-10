@@ -18,9 +18,13 @@ import (
 	"github.com/alessandrolattao/team/internal/run"
 )
 
-// machineHost is this machine's name in the takes: its host name, which several installs may share
-// ("fedora"), and the start of its machine id, which they do not.
+// machineHost is this machine's name in the takes and in the cluster: its host name, which several installs may
+// share ("fedora"), and the start of its machine id, which they do not. TEAM_MACHINE names it instead, for the
+// tests (several daemons on one host).
 func machineHost() string {
+	if name := os.Getenv("TEAM_MACHINE"); name != "" {
+		return name
+	}
 	h, err := os.Hostname()
 	if err != nil {
 		h = ""
@@ -104,7 +108,7 @@ type take struct {
 }
 
 // takes are the takes of the issue still standing, oldest first. Only the team's own account counts, as for
-// the dispatcher.
+// the comments the daemon hands out.
 func takes(io run.IO, r *repo.Repo, issue string) []take {
 	login := gh.Run(io.Cwd, "api", "user", "--jq", ".login").Out()
 	list := gh.Run(io.Cwd, "api", "--paginate", "repos/"+r.Full+"/issues/"+issue+"/comments?per_page=100")

@@ -213,7 +213,7 @@ func heartbeat(folder string) int64 {
 // hookRevive is the SessionStart hook that, after the machine restarts, resumes the tech leads that were running
 // when it went down: the first Claude Code session that starts after a boot does it, any other one exits at
 // once. Each comes back with its own skill (/team:tech-lead), on its own account, as if started again; then its
-// dispatcher resumes the developers, reviewers and QA agents that died with the machine. "Running when it went
+// repository's cycle in the daemon resumes the developers, reviewers and QA agents that died with the machine. "Running when it went
 // down": its heartbeat (hooks/sessions.tsx writes it every minute) is from before this boot and within 3 minutes
 // of the last heartbeat of that boot. One stopped earlier stays stopped.
 //
@@ -394,7 +394,7 @@ func askedOnGitHub(transcript string) bool {
 // line, a last line that asks, or a request for a go-ahead written without a question mark).
 //   - a tech lead asks the user, who talks to it: its state becomes "waits on you" (yellow);
 //   - a developer, reviewer or QA agent asks in a chat nobody reads (the user talks only with the tech leads):
-//     the question is recorded, its state becomes "waits on others", and the dispatcher turns it into a comment
+//     the question is recorded, its state becomes "waits on others", and the daemon turns it into a comment
 //     to the repository's tech lead.
 //
 // A turn that asked on GitHub (team comment) or that asks nothing changes nothing here.
@@ -432,7 +432,7 @@ func hookAsks(io run.IO, _ []string) error {
 		state.StatusSet(p.sid, func(o *ojson.Object) { o.Del("asked_on") })
 		return nil
 	}
-	// An agent never waits on the user: the dispatcher hands the question to the tech lead at once.
+	// An agent never waits on the user: the daemon hands the question to the tech lead at once.
 	state.Set(p.sid, "others", "asks the tech lead: "+short)
 	_ = os.Remove(record + ".told") // none is fine
 	issue := fieldOf(state.Status(p.sid), "issue")

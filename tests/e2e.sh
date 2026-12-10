@@ -9,14 +9,13 @@ S="$T/state/team/sessions"
 R="$T/state/team/repos/test_repo"
 spk=""
 busy=""
-# On the way out, even after a failure: the dispatchers started here stop with every process of theirs (each
-# runs in a session of its own), a spike or a busy session's toucher left running is killed, and the
-# temporary folder goes.
+# On the way out, even after a failure: the daemons started here stop, a spike or a busy session's toucher
+# left running is killed, and the temporary folder goes.
 cleanup() {
 	cd / || true
 	[ -z "$spk" ] || kill "$spk" 2>/dev/null
 	[ -z "$busy" ] || kill "$busy" 2>/dev/null
-	for f in "$T"/state/team/repos/*/dispatcher.pid; do
+	for f in "$T"/state/team/cluster/daemon.pid "$T"/m/*/state/team/cluster/daemon.pid; do
 		pid=$(cat "$f" 2>/dev/null || true)
 		case "$pid" in "" | *[!0-9]*) continue ;; esac
 		kill -TERM -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null
@@ -84,7 +83,7 @@ case "$*" in
 "repo view --json defaultBranchRef --jq .defaultBranchRef.name") echo main ;;
 # Whether the repository has issues: yes, or not with issues-disabled.
 "repo view --json hasIssuesEnabled --jq .hasIssuesEnabled") if [ -f "$G/issues-disabled" ]; then echo false; else echo true; fi ;;
-"repo view --json nameWithOwner,hasIssuesEnabled --jq "*)
+"repo view --json nameWithOwner,hasIssuesEnabled --jq "* | "repo view test/repo --json nameWithOwner,hasIssuesEnabled --jq "*)
 	if [ -f "$G/issues-disabled" ]; then i=false; else i=true; fi
 	J='{"nameWithOwner":"test/repo","hasIssuesEnabled":'$i'}' answer "$@" ;;
 # The user's permission on the repository: ADMIN, or the one in permission.
@@ -92,6 +91,27 @@ case "$*" in
 "repo view --json url --jq .url") echo https://github.com/test/repo ;;
 "repo view --json nameWithOwner,owner --jq "*) J='{"nameWithOwner":"test/repo","owner":{"login":"test"}}' answer "$@" ;;
 "api user --jq .login") echo tester ;;
+# The cluster's members list: the user's secret gists, in gists/ (gists/list: "<created_at>\t<id>\t<description>"
+# per gist; gists/<id>: its members.json). One write at a time, as GitHub does them.
+"api --paginate gists?per_page=100 --jq "*)
+	J=$(jq -R -s -c 'split("\n") | map(select(. != "") | split("\t") | {created_at: .[0], id: .[1], description: .[2]})' "$G/gists/list" 2>/dev/null || echo '[]') answer "$@" ;;
+"api gists/"*" --jq "*)
+	f="$G/gists/${2#gists/}"
+	[ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+	J=$(jq -n -c --rawfile c "$f" '{files: {"members.json": {content: $c}}}') answer "$@" ;;
+"api gists -X POST "* | "api gists/"*" -X PATCH "*)
+	mkdir -p "$G/gists"
+	until mkdir "$G/gists.lock" 2>/dev/null; do sleep 0.05; done
+	c=$(F='files[members.json][content]' field "$@")
+	if [ "$2" = gists ]; then
+		id="g$(next_id)"
+		printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$id" "$(F=description field "$@")" >>"$G/gists/list"
+	else
+		id=${2#gists/}
+	fi
+	cp "${c#@}" "$G/gists/$id"
+	rmdir "$G/gists.lock"
+	echo "{\"id\":\"$id\"}" ;;
 "issue view "*" --json title --jq .title") echo "Title $3" ;;
 "issue view "*" --json id --jq .id") echo "I_$3" ;;
 "api repos/"*"/issues/"*"/comments "*)
@@ -270,6 +290,10 @@ case "$*" in
 		[ ! -f "$G/boards-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 		cat "$G/boards.json" 2>/dev/null || echo '{"data":{"repository":{"projectsV2":{"nodes":[]}}}}' ;;
 	*"projectV2(number"*) cat "$G/board.json" 2>/dev/null || echo null ;;
+	# One issue as the queue has it, open and assigned to the user: what team start-dev --workable reads.
+	*"assignees(first"*)
+		n=$(F=n field "$@")
+		jq -c --argjson n "$n" 'select(.number == $n) | .state = (.state // "OPEN") | .assignees = (.assignees // {nodes: [{login: "tester"}]})' "$G/queue" 2>/dev/null ;;
 	*"issue(number"*) echo I_1 ;;
 	# A "blocked by" relationship added or taken away: the mutation and the two issues, in blocks.
 	*BlockedBy*) printf '%s\n' "$*" | grep -o -e '[a-zA-Z]*BlockedBy(' -e '[ib]=I_[0-9]*' | tr -d '(' | paste -sd' ' >>"$G/blocks"; echo '{}' ;;
@@ -278,6 +302,8 @@ case "$*" in
 "issue develop 44 --list") echo "44-new-thing	https://x" ;;
 "issue develop 66 --list") echo "66-older	https://x" ;;
 "issue develop 80 --list") echo "80-fork-thing	https://x" ;;
+# Any other issue's linked branch: the one in develop-<n>, none without it.
+"issue develop "*" --list") cat "$G/develop-$3" 2>/dev/null || true ;;
 # The plugin's own repository, for team report. The REST listing has an issue as soon as it is opened, and a
 # pull request among the issues it lists; the search index behind `gh issue list --label` has not seen it yet.
 "api repos/"*"/issues?labels=flow-report&state=open&per_page=100")
@@ -309,10 +335,24 @@ agents)
 	{ cat "$TT/agents.json" 2>/dev/null || echo '[]'; } | jq --arg u "$under" --arg root "$TT/repo" \
 		'[.[] | ((.cwd // $root) | sub("/\\.claude/worktrees/.*$"; "")) as $c | select($u == "" or $c == $u or ($c | startswith($u + "/")))]' ;;
 # With bg-stdin, what a background session gets on its stdin goes there: what it would read as more of its prompt.
+# With bg-unique, each background session gets a job and a session id of its own, added to the agent list, as
+# when several machines start developers at once; one at a time.
 --bg)
 	echo "$*" >>"$TT/claude.log"
 	[ ! -f "$TT/bg-stdin" ] || cat >>"$TT/bg-stdin"
-	echo "backgrounded · abcd1234 · started" ;;
+	if [ -f "$TT/bg-unique" ]; then
+		until mkdir "$TT/bg.lock" 2>/dev/null; do sleep 0.05; done
+		n=$(($(cat "$TT/bg-n" 2>/dev/null || echo 0) + 1))
+		echo "$n" >"$TT/bg-n"
+		job=$(printf 'bb%06x' "$n")
+		sid=$(printf 'bbbbbbbb-0000-0000-0000-%012d' "$n")
+		{ cat "$TT/agents.json" 2>/dev/null || echo '[]'; } | jq --arg j "$job" --arg s "$sid" --arg c "$PWD" '. + [{id: $j, sessionId: $s, cwd: $c, status: "running", state: "working"}]' >"$TT/agents.json.t"
+		mv "$TT/agents.json.t" "$TT/agents.json"
+		rmdir "$TT/bg.lock"
+		echo "backgrounded · $job · started"
+	else
+		echo "backgrounded · abcd1234 · started"
+	fi ;;
 plugin)
 	echo "$*" >>"$TT/claude.log"
 	[ "$2" = update ] || exit 0
@@ -382,7 +422,66 @@ cat <<JSON
 ]}
 JSON
 EOF
-chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/clessidra"
+# The service managers, for team daemon and install.sh: each call in service.log. A service started (enable --now,
+# restart, bootstrap, kickstart) is active (service-active) and runs the team its unit or launch agent names,
+# whose version it records as the daemon does (cluster/daemon.version), only later with service-slow; stopped,
+# it is not active. With systemd-quiet, systemd's user manager does not answer.
+cat >"$T/bin/systemctl" <<'EOF'
+#!/bin/sh
+echo "systemctl $*" >>"$TT/service.log"
+runs() {
+	bin=$(sed -n 's/^ExecStart=//p' "$XDG_CONFIG_HOME/systemd/user/team.service" 2>/dev/null | sed 's/ daemon$//; s/^"//; s/"$//; s#^%h#'"$HOME"'#')
+	touch "$TT/service-active"
+	[ ! -f "$TT/service-slow" ] || return 0
+	mkdir -p "$XDG_STATE_HOME/team/cluster"
+	"$bin" version >"$XDG_STATE_HOME/team/cluster/daemon.version" 2>/dev/null || true
+}
+case "$*" in
+"--user daemon-reload") [ ! -f "$TT/systemd-quiet" ] ;;
+"--user is-active --quiet team.service") [ -f "$TT/service-active" ] ;;
+"--user enable --now team.service" | "--user restart team.service") runs ;;
+"--user disable --now team.service") rm -f "$TT/service-active" ;;
+esac
+EOF
+cat >"$T/bin/launchctl" <<'EOF'
+#!/bin/sh
+echo "launchctl $*" >>"$TT/service.log"
+runs() {
+	bin=$(sed -n 's#.*<key>ProgramArguments</key><array><string>\([^<]*\)</string>.*#\1#p' "$HOME/Library/LaunchAgents/team.daemon.plist" 2>/dev/null)
+	touch "$TT/service-active"
+	[ ! -f "$TT/service-slow" ] || return 0
+	mkdir -p "$XDG_STATE_HOME/team/cluster"
+	"$bin" version >"$XDG_STATE_HOME/team/cluster/daemon.version" 2>/dev/null || true
+}
+case "$1" in
+print) [ -f "$TT/service-active" ] && echo "	state = running" ;;
+bootstrap | kickstart) runs ;;
+bootout) rm -f "$TT/service-active" ;;
+esac
+EOF
+chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/clessidra" "$T/bin/systemctl" "$T/bin/launchctl"
+: >"$T/service.log"
+# service_of <team>: the daemon's service as install.sh registers it (a systemd user unit and a launch agent, the
+# one of this platform counts), running that team.
+service_of() {
+	mkdir -p "$XDG_CONFIG_HOME/systemd/user" "$HOME/Library/LaunchAgents"
+	printf '[Service]\nExecStart="%s" daemon\n' "$1" >"$XDG_CONFIG_HOME/systemd/user/team.service"
+	printf '<plist><dict><key>ProgramArguments</key><array><string>%s</string><string>daemon</string></array></dict></plist>\n' "$1" >"$HOME/Library/LaunchAgents/team.daemon.plist"
+}
+# waits <seconds> <command...>: until the command succeeds, at most that long.
+waits() {
+	w=$(($1 * 10))
+	shift
+	until "$@" || [ "$w" -le 0 ]; do
+		sleep 0.1
+		w=$((w - 1))
+	done
+}
+# What install.sh says of the daemon's service it started, on this platform.
+case "$(uname -s)" in
+Darwin) svc_runs="the daemon runs as the launch agent team.daemon" ;;
+*) svc_runs="the daemon runs as the user service team.service" ;;
+esac
 
 # A real repository with an origin, a branch for issue 42 and its worktree. Its URL ends in test/repo, the
 # repository gh resolves. 42 and 43 have theirs where older developers had them, under the main checkout's
@@ -495,9 +594,9 @@ printf '%s\n' '{"number":90,"title":"Ready one","labels":{"nodes":[{"name":"read
 out=$(echo "Riprendi da qui" | team comment 90 dev); code=$?
 last=$(ls -t "$G/comments" | head -1)
 ok "to no developer, the comment is posted all the same" "$code $(head -1 "$G/comments/$last")" "0 **team → dev #90**"
-ok "then the link and a line: nobody reads it, and the dispatcher starts one on a workable issue" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ YET: no developer session of #90 is running, so nobody reads this comment now. The dispatcher starts one, which reads it: #90 is workable."
+ok "then the link and a line: nobody reads it, and the scheduler starts one on a workable issue" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ YET: no developer session of #90 is running, so nobody reads this comment now. The scheduler starts one, which reads it: #90 is workable."
 out=$(echo "Manca un passo" | team comment 50 "dev #91" --fyi)
-ok "an issue in review: not workable, and team start-dev starts one" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ YET: no developer session of #91 is running, so nobody reads this comment now, and the dispatcher does not start one (In review: not workable); team start-dev 91 starts one."
+ok "an issue in review: not workable, and team start-dev starts one" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ YET: no developer session of #91 is running, so nobody reads this comment now, and the scheduler does not start one (In review: not workable); team start-dev 91 starts one."
 ok "dev #<n> is that issue's developer, whatever the thread" "$(head -1 "$G/comments/$(ls -t "$G/comments" | head -1)")" "**team → dev #91** · fyi"
 out=$(echo "x" | team comment 92 dev --fyi)
 ok "each reason the issue is not workable" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "not ready for development, blocked by #12, label question: not workable"
@@ -510,7 +609,7 @@ rm -f "$G/closed-93"
 # The sessions folder is this machine's: an issue another machine took has its developer there.
 printf '**dispatcher · other-1234** takes #94\n' >"$G/comments/94.9001"
 out=$(echo "x" | team comment 94 dev --fyi)
-ok "an issue another machine took: the line says its dispatcher delivers it there" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ HERE: no developer session of #94 on this machine; #94 is taken by other-1234, whose dispatcher delivers it to its developer there."
+ok "an issue another machine took: the line says its daemon delivers it there" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ HERE: no developer session of #94 on this machine; #94 is taken by other-1234, whose daemon delivers it to its developer there."
 printf '**dispatcher · %s** takes #91\n' "$(team claim host)" >"$G/comments/91.9002"
 out=$(echo "x" | team comment 91 dev --fyi)
 ok "one this machine took, with no developer left: nobody reads it" "$(printf '%s\n' "$out" | sed -n 2p | cut -c1-58)" "NOT READ YET: no developer session of #91 is running, so n"
@@ -1724,7 +1823,7 @@ rm -f "$T/bg-stdin"
 rm -rf "$RV"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 
-echo "== team dispatch starts a developer on the next workable issue"
+echo "== team start-dev --here: the developer of an issue the scheduler placed on this machine"
 cd "$ROOT" || exit 1
 git -C "$ROOT" branch -q 44-new-thing
 git -C "$ROOT" push -q origin 44-new-thing
@@ -1734,6 +1833,13 @@ cat >"$T/agents.json" <<EOF
 [{"id":"abcd1234","sessionId":"$NEW","cwd":"$WT/44-new-thing","name":"dev #44 · repo · new-thing","status":"running","state":"working"}]
 EOF
 team dispatch >/dev/null 2>&1
+ok "a repository's cycle starts no developer: the scheduler places the issue on a machine" "$(grep -c -- '--name repo · dev #44' "$T/claude.log")" "0"
+ok "the board names it the next one" "$(jq -r '.queue.next' "$R/board.json")" "#44"
+echo '{"number":45,"title":"Not ready","labels":{"nodes":[]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
+out=$(team start-dev 45 --here --workable 2>&1); code=$?
+ok "--workable: an issue not workable now is neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^45\.')" "1 | issue 45 is not started: it is not workable (not ready for development, started, blocked or with a question) | 0"
+sed -i.t '/"number":45,/d' "$G/queue" && rm -f "$G/queue.t"
+team start-dev 44 --here --workable >/dev/null 2>&1
 ok "a developer session is launched with its name" "$(grep -c -- '--name repo · dev #44 · in progress · Title 44' "$T/claude.log")" "1"
 ok "on the account's default model, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name repo · dev #44' "$T/claude.log")" "1"
 ok "its role is recorded" "$(cat "$S/$NEW/role" 2>/dev/null)" "dev"
@@ -1932,7 +2038,7 @@ ok "a dead holder frees the checkout and wakes the queue" "$(grep -c 'checkout i
 ok "and the lock is gone" "$([ -f "$R/checkout" ] && echo held || echo free)" "free"
 date +%s >"$S/$NEW/alive"
 
-out=$(team start-dev 44 2>&1); code=$?
+out=$(team start-dev 44 --here 2>&1); code=$?
 ok "a second developer for an issue is refused" "$code $(printf '%s' "$out" | grep -c 'already has a developer')" "1 1"
 
 echo "== team start-dev: an older worktree under the main checkout stays where it is"
@@ -1943,7 +2049,7 @@ git -C "$ROOT" worktree add -q "$ROOT/.claude/worktrees/66-older" 66-older
 DEV66=22222222-0000-0000-0000-000000000066
 saved_agents=$(cat "$T/agents.json")
 echo "[{\"id\":\"abcd1234\",\"sessionId\":\"$DEV66\",\"status\":\"running\",\"state\":\"working\"}]" >"$T/agents.json"
-team start-dev 66 >/dev/null 2>&1; code=$?
+team start-dev 66 --here >/dev/null 2>&1; code=$?
 ok "its developer starts in it, and none goes beside" "$code $(cat "$S/$DEV66/cwd" 2>/dev/null) $([ -e "$WT/66-older" ] && echo beside || echo none)" "0 $ROOT/.claude/worktrees/66-older none"
 ok "its place is that worktree" "$(st "$DEV66" place)" "worktree 66"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
@@ -1956,40 +2062,168 @@ CLAUDE_CODE_SESSION_ID=$QA team qa pass 42 >/dev/null
 ok "QA passes the head it tested, not the branch's newest" "$(cut -f2 "$R/qa/42")" "deadbeef00"
 
 
-echo "== team dispatcher"
+echo "== team daemon: the user service"
 cd "$ROOT" || exit 1
-rm -f "$R/board.json"
-team dispatcher start >/dev/null 2>&1; code=$?
-ok "the dispatcher starts" "$code $(team dispatcher status | cut -d' ' -f1)" "0 running"
-pid=$(cat "$R/dispatcher.pid")
-n=0
-while [ ! -f "$R/board.json" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
-ok "its first cycle writes the board's summary" "$([ -f "$R/board.json" ] && echo yes || echo no)" "yes"
-ok "it records its team's version" "$(cat "$R/dispatcher.version")" "$(team version)"
-team dispatcher start >/dev/null 2>&1
-ok "a second start leaves the one running" "$(cat "$R/dispatcher.pid")" "$pid"
-team dispatcher stop >/dev/null
-n=0
-while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
-ok "it stops at once, not after its minute" "$(kill -0 "$pid" 2>/dev/null && echo alive || echo gone) $(team dispatcher status)" "gone stopped (by hand)"
-ok "a stop by hand is recorded, so the tech lead leaves it stopped" "$([ -s "$R/dispatcher.stopped" ] && echo yes || echo no)" "yes"
-team dispatcher start >/dev/null 2>&1
-ok "a start by hand clears it" "$([ -f "$R/dispatcher.stopped" ] && echo yes || echo no) $(team dispatcher status | cut -d' ' -f1)" "no running"
-old_pid=$(cat "$R/dispatcher.pid")
-team dispatcher stop >/dev/null
-ok "a stop returns once the process is gone" "$(kill -0 "$old_pid" 2>/dev/null && echo alive || echo gone)" "gone"
-team dispatcher start >/dev/null 2>&1
-sleep 2
-pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
-ok "the one started right after keeps its pid file" "$([ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && echo yes || echo no)" "yes"
-team dispatcher stop >/dev/null
-n=0
-while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
-echo READ >"$G/permission"
-out=$(team dispatcher start 2>&1); code=$?
-ok "where the user can only read, a start is refused with the read-only line (read_only)" "$code | $out" "1 | the user can only read test/repo here, so the plugin's flow cannot run"
-ok "and nothing starts or changes" "$([ -f "$R/dispatcher.pid" ] && echo pid || echo no-pid) $(team dispatcher status)" "no-pid stopped (by hand)"
-rm -f "$G/permission"
+CL="$T/state/team/cluster"
+ok "never started: stopped" "$(team daemon status)" "stopped"
+service_of "$T/bin/team"
+case "$(uname -s)" in
+Darwin)
+	svc_start="launchctl enable gui/$(id -u)/team.daemon|launchctl bootstrap gui/$(id -u) $HOME/Library/LaunchAgents/team.daemon.plist|"
+	svc_stop="launchctl bootout gui/$(id -u)/team.daemon|launchctl disable gui/$(id -u)/team.daemon|" ;;
+*)
+	svc_start="systemctl --user enable --now team.service|"
+	svc_stop="systemctl --user disable --now team.service|" ;;
+esac
+: >"$T/service.log"
+out=$(team daemon start 2>&1); code=$?
+ok "a start starts the user service, and enables it at login" "$code | $out | $(tr '\n' '|' <"$T/service.log")" "0 | the daemon runs on this machine, and starts at login | $svc_start"
+ok "the service runs it" "$(team daemon status | cut -d' ' -f1)" "running"
+: >"$T/service.log"
+out=$(team daemon stop 2>&1); code=$?
+ok "a stop stops the service, and disables it" "$code | $out | $(tr '\n' '|' <"$T/service.log")" "0 | the daemon is stopped on this machine, until you start it again | $svc_stop"
+ok "recorded as by hand, so the tech lead leaves it stopped" "$(team daemon status) $([ -s "$CL/stopped" ] && echo yes || echo no)" "stopped (by hand) yes"
+team daemon start >/dev/null 2>&1
+ok "a start by hand clears it" "$([ -f "$CL/stopped" ] && echo yes || echo no) $(team daemon status | cut -d' ' -f1)" "no running"
+team daemon stop >/dev/null 2>&1
+rm -f "$CL/stopped" "$CL/daemon.version" "$XDG_CONFIG_HOME/systemd/user/team.service" "$HOME/Library/LaunchAgents/team.daemon.plist"
+out=$(team cluster list 2>&1); code=$?
+ok "with no daemon running, team cluster says so and how to start it" "$code | $(printf '%s' "$out" | grep -c 'team daemon start starts it')" "1 | 1"
+
+echo "== team daemon: three machines on one host, the scheduler places the issues on them"
+# Three daemons, each with its own state and data folders and machine name, its cycle a second long, any free
+# port, the loopback allowed (TEAM_LOOPBACK) and mDNS off: each finds the others at the addresses it is given
+# (TEAM_PEERS), all against the same fake GitHub. An SSH clone of test/repo comes from the local origin.
+M="$T/m"
+# as_machine <machine> <command...>: the command as on that machine.
+as_machine() {
+	m=$1
+	shift
+	XDG_STATE_HOME="$M/$m/state" XDG_DATA_HOME="$M/$m/data" TEAM_MACHINE="$m" "$@"
+}
+# start_daemon <machine> [<peers>]: that machine's daemon, detached.
+start_daemon() {
+	mkdir -p "$M/$1/state" "$M/$1/data"
+	as_machine "$1" env TEAM_PORT=0 TEAM_LOOPBACK=on TEAM_MDNS=off TEAM_PEERS="${2:-}" DAEMON_CYCLE=1 \
+		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/test/repo.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:test/repo.git" \
+		sh -c 'cd / && team daemon >/dev/null 2>&1 </dev/null & echo $!' >"$M/$1/pid"
+}
+dlog() { cat "$M/$1/state/team/cluster/daemon.log" 2>/dev/null; }
+# addr <machine>: its daemon's address on the loopback with its peer ID, from its log.
+addr() {
+	l=$(dlog "$1" | grep -m1 ' listening on ')
+	echo "$(printf '%s' "$l" | grep -o '/ip4/127\.0\.0\.1/tcp/[0-9]*' | head -1)/p2p/$(printf '%s' "$l" | sed -n 's/.*, peer \([^ ,]*\),.*/\1/p')"
+}
+# view <machine> <jq>: that machine's cluster.json through jq.
+view() { jq -r "$2" "$M/$1/state/team/cluster/cluster.json" 2>/dev/null; }
+# status_of <machine> <of>: how that machine sees the other one.
+status_of() { view "$1" ".members[] | select(.machine == \"$2\") | .status"; }
+hears() { [ "$(view "$1" '[.members[] | select(.status == "on")] | length')" = "$2" ]; }
+all_hear() { hears box-a 3 && hears box-b 3 && hears box-c 3; }
+# devs <machine>: the issues of the developers started on that machine.
+devs() { for f in "$M/$1/state/team/sessions"/*/status; do [ -f "$f" ] && jq -r 'select(.role == "dev") | .issue' "$f"; done | sort | tr '\n' ' '; }
+dev_count() { [ "$(for m in box-a box-b box-c; do devs "$m"; done | wc -w | tr -d ' ')" = "$1" ]; }
+saved_queue=$(cat "$G/queue")
+saved_agents=$(cat "$T/agents.json")
+: >"$G/queue"
+touch "$T/bg-unique"
+for n in 71 72 73 74; do
+	git -C "$ROOT" push -q origin "main:refs/heads/$n-cluster"
+	printf '%s-cluster\thttps://x\n' "$n" >"$G/develop-$n"
+done
+# box-a has a clone of test/repo with its tech lead; the others have nothing of it.
+mkdir -p "$M/box-a"
+git clone -q "$T/test/repo.git" "$M/box-a/repo"
+TLA=11111111-0000-0000-0000-00000000000a
+(cd "$M/box-a/repo" && as_machine box-a team role "$TLA" tech-lead >/dev/null)
+start_daemon box-a
+waits 20 eval 'dlog box-a | grep -q "on the members list as box-a"'
+gist=$(cut -f2 "$G/gists/list" 2>/dev/null | head -1)
+ok "the first machine puts itself on the members list, a secret gist" "$(jq -r '[.[].machine] | join(" ")' "$G/gists/$gist" 2>/dev/null) $(grep -c 'gists -X POST -f description=team cluster -F public=false ' "$G/rest.log")" "box-a 1"
+ok "with its peer ID, the public part of its key, which only it can read" "$(jq -r '.[0].peer' "$G/gists/$gist" | cut -c1-4) $(ls -l "$M/box-a/state/team/cluster/key" | cut -c1-10)" "12D3 -rw-------"
+ok "the socket the commands reach it on is the user's alone" "$(ls -l "$M/box-a/state/team/cluster/daemon.sock" | cut -c1-10)" "srw-------"
+waits 20 test -f "$M/box-a/state/team/repos/test_repo/board.json"
+ok "it runs the cycle of a repository with a session here, in its main checkout" "$([ -f "$M/box-a/state/team/repos/test_repo/board.json" ] && echo yes || echo no) $(cat "$M/box-a/state/team/repos/test_repo/dispatcher.version" 2>/dev/null)" "yes dev"
+ok "team daemon status says it runs" "$(as_machine box-a team daemon status | cut -d' ' -f1)" "running"
+out=$(as_machine box-a env TEAM_PORT=0 TEAM_MDNS=off team daemon 2>&1); code=$?
+ok "a second daemon on a machine is refused" "$code | $(printf '%s' "$out" | grep -c '^the daemon already runs on this machine (pid [0-9]*)$')" "1 | 1"
+a=$(addr box-a)
+start_daemon box-b "$a"
+waits 20 eval 'dlog box-b | grep -q " listening on "'
+start_daemon box-c "$a,$(addr box-b)"
+waits 90 all_hear
+ok "each machine hears the two others, on" "$(all_hear && echo yes || echo no) $(jq -r '[.[].machine] | sort | join(" ")' "$G/gists/$gist")" "yes box-a box-b box-c"
+sched=$(view box-a '.scheduler')
+lowest=$(view box-a '.members | min_by(.peer) | .machine')
+ok "they agree on the scheduler: the machine with the lowest peer ID" "$(view box-b .scheduler) $(view box-c .scheduler) $sched" "$lowest $lowest $lowest"
+ok "none of the others runs a repository's cycle: none has a session" "$(ls "$M/box-b/state/team/repos" "$M/box-c/state/team/repos" 2>/dev/null | grep -c test_repo)" "0"
+out=$(as_machine box-b team cluster list); code=$?
+ok "team cluster list: every machine, on, this one marked" "$code | $(printf '%s\n' "$out" | awk '{print $1, $2}' | tr '\n' '|') $(printf '%s\n' "$out" | grep '^box-b ' | grep -c ' here')" "0 | box-a on|box-b on|box-c on| 1"
+
+# Three ready issues: one on each machine, the least loaded first; each machine takes its own and starts its
+# developer, the two without the repository after cloning it.
+printf '%s\n' \
+	'{"number":71,"title":"Cluster one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
+	'{"number":72,"title":"Cluster two","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
+	'{"number":73,"title":"Cluster three","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/queue"
+waits 60 dev_count 3
+placed=$(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#\(7[123]\) on \([a-z-]*\)$/\1 \2/p' | sort)
+ok "the scheduler places the three issues, one on each machine" "$(printf '%s\n' "$placed" | cut -d' ' -f2 | sort | tr '\n' ' ')" "box-a box-b box-c "
+took="" started=""
+for n in 71 72 73; do
+	m=$(printf '%s\n' "$placed" | sed -n "s/^$n //p")
+	took="$took$n:$(cat "$G/comments/$n".* 2>/dev/null | grep -c '^\*\*dispatcher · ')$(cat "$G/comments/$n".* 2>/dev/null | grep -c "^\*\*dispatcher · $m\*\* takes #$n$") "
+	started="$started$n:$(devs "$m")"
+done
+ok "each machine takes its issue on GitHub, once, with the take of team claim" "$took" "71:11 72:11 73:11 "
+ok "and starts its developer there" "$started" "71:71 72:72 73:73 "
+ok "a machine without the repository clones it over SSH, into the team's data folder" "$(for m in box-b box-c; do git -C "$M/$m/data/team/repos/test/repo" remote get-url origin; done | sort -u)" "git@github.com:test/repo.git"
+sleep 3
+ok "an issue placed is placed once" "$(dlog "$sched" | grep -c 'scheduler: placed test/repo#7[123] on ')" "3"
+
+# A machine paused gets no new issue; a start asked for it waits, kept by the machine it was asked on, and is
+# placed once it is on again.
+out=$(as_machine box-a team cluster pause box-c); code=$?
+ok "team cluster pause <machine>: told over the network" "$code | $out" "0 | box-c is paused: it gets no new issue, its sessions finish their work"
+waits 15 eval '[ "$(status_of box-a box-c)" = paused ] && [ "$(status_of box-b box-c)" = paused ]'
+ok "every machine sees it paused, and it stays paused across a restart" "$(status_of box-a box-c) $(status_of box-b box-c) $([ -f "$M/box-c/state/team/cluster/paused" ] && echo kept || echo lost)" "paused paused kept"
+out=$(cd "$ROOT" && as_machine box-a team start-dev 74 --on box-c 2>&1); code=$?
+ok "team start-dev --on a paused machine waits" "$code | $out | $(jq -r '.[] | .repo + "#" + .issue + " on " + .on' "$M/box-a/state/team/cluster/starts.json" 2>/dev/null)" "0 | #74 waits for box-c | test/repo#74 on box-c"
+out=$(as_machine box-c team cluster resume); code=$?
+ok "team cluster resume: this machine is on again" "$code | $out" "0 | box-c is on again: it gets new issues"
+waits 30 eval 'devs box-c | grep -q 74'
+ok "the start waiting is placed on it, ahead of the queue, not workable" "$(devs box-c | tr ' ' '\n' | grep -c '^74$') $(jq -r 'length' "$M/box-a/state/team/cluster/starts.json" 2>/dev/null)" "1 0"
+waits 15 eval 'view "$sched" "[.members[] | select(.machine == \"box-c\") | .issues[]] | join(\" \")" | grep -q "#74"'
+out=$(cd "$ROOT" && as_machine box-b team start-dev 74 2>&1); code=$?
+ok "a start of an issue with a developer is refused, wherever it runs" "$code | $out" "1 | #74 already has a developer, on box-c"
+
+# The scheduler's machine dies: the others see it gone, keep its issues on it, and the next lowest peer ID
+# schedules.
+spid=$(cat "$M/$sched/state/team/cluster/daemon.pid")
+kill -9 "$spid"
+m1="" m2=""
+for m in box-a box-b box-c; do
+	[ "$m" != "$sched" ] || continue
+	if [ -z "$m1" ]; then m1=$m; else m2=$m; fi
+done
+waits 45 eval '[ "$(status_of "$m1" "$sched")" = gone ] && [ "$(status_of "$m2" "$sched")" = gone ]'
+ok "the machine killed is gone for the others" "$(status_of "$m1" "$sched") $(status_of "$m2" "$sched")" "gone gone"
+ok "the others stay on for each other" "$(status_of "$m1" "$m2") $(status_of "$m2" "$m1")" "on on"
+next=$(view "$m1" "[.members[] | select(.status != \"gone\")] | min_by(.peer) | .machine")
+ok "the scheduler moves to the lowest peer ID left" "$(view "$m1" .scheduler) $(view "$m2" .scheduler)" "$next $next"
+ok "the machine gone keeps its issues: no other takes them over" "$(as_machine "$m1" team cluster list | grep "^$sched " | grep -c 'gone since') $(view "$m1" "[.members[] | select(.machine == \"$sched\") | .issues[] | sub(\"repo#\"; \"\")] | sort | join(\" \")") " "1 $(devs "$sched")"
+for m in box-a box-b box-c; do
+	p=$(cat "$M/$m/state/team/cluster/daemon.pid" 2>/dev/null)
+	[ -z "$p" ] || kill "$p" 2>/dev/null
+done
+for m in box-a box-b box-c; do
+	p=$(cat "$M/$m/pid")
+	waits 10 eval '! kill -0 "$p" 2>/dev/null'
+done
+ok "a daemon stops on a signal" "$(for m in box-a box-b box-c; do kill -0 "$(cat "$M/$m/pid")" 2>/dev/null && echo alive; done | wc -l | tr -d ' ')" "0"
+printf '%s\n' "$saved_queue" >"$G/queue"
+printf '%s\n' "$saved_agents" >"$T/agents.json"
+rm -f "$T/bg-unique" "$G"/develop-7*
 
 echo "== a repository gh cannot resolve"
 cd "$ROOT" || exit 1
@@ -1998,7 +2232,7 @@ touch "$G/repo-view-broken"
 before=$(cd "$T/state/team" && find . | sort)
 stopped="the GitHub repository of $ROOT cannot be resolved (gh repo view failed): stopped before reading or writing any state"
 # Each stops before it reads or writes any state.
-for cmd in "team dispatch" "team dispatcher start" "team dispatcher status" "team checkout-scheduler checkout-request --minutes 30" "team issue-status 42 in_review" "team review needed 42"; do
+for cmd in "team dispatch" "team start-dev 42" "team checkout-scheduler checkout-request --minutes 30" "team issue-status 42 in_review" "team review needed 42"; do
 	# team and the command's name, then its arguments.
 	# shellcheck disable=SC2086
 	set -- $cmd
@@ -2637,28 +2871,31 @@ mkdir -p "$T/dl/latest"
 cp "$T/dl/v9.9.9/"* "$T/dl/latest/"
 # inst <install.sh> [<argument>]: that install.sh run into $T/inst, its output and errors.
 inst() { TEAM_BIN_DIR="$T/inst" sh "$@" 2>&1; }
+# inst_team <file>: <file> as the team in $T/inst, moved into place as install.sh does: the one there was just run
+# (by install.sh, the service it restarted, a check), and a write into its file could find it still busy.
+inst_team() { cp "$1" "$T/inst/.team.t" && mv -f "$T/inst/.team.t" "$T/inst/team"; }
 gh_releases=https://github.com/alessandrolattao/team/releases
 : >"$T/curl.log"
 out=$(inst "$W/install.sh" 0.9.0); code=$?
 ok "a version: its release's team for this platform, and its checksums" "$code | $(tr '\n' ' ' <"$T/curl.log")" "0 | $gh_releases/download/v0.9.0/team_$platform $gh_releases/download/v0.9.0/checksums.txt "
-ok "installed where TEAM_BIN_DIR says, said, and its folder not on PATH said too" "$("$T/inst/team" version) | $(printf '%s\n' "$out" | tr '\n' '|')" "0.9.0 | team 0.9.0 installed in $T/inst/team|$T/inst is not on PATH: add it (export PATH=\"$T/inst:\$PATH\" in your shell's profile), the plugin runs team from there|"
+ok "installed where TEAM_BIN_DIR says, said, and its folder not on PATH said too" "$("$T/inst/team" version) | $(printf '%s\n' "$out" | tr '\n' '|')" "0.9.0 | team 0.9.0 installed in $T/inst/team|$svc_runs|$T/inst is not on PATH: add it (export PATH=\"$T/inst:\$PATH\" in your shell's profile), the plugin runs team from there|"
 : >"$T/curl.log"
 inst "$W/install.sh" v9.9.9 >/dev/null
 ok "a version with its v: the same release" "$("$T/inst/team" version) $(grep -c "/download/v9.9.9/" "$T/curl.log")" "9.9.9 2"
-cp "$T/dl/v0.9.0/team_$platform" "$T/inst/team"
+inst_team "$T/dl/v0.9.0/team_$platform"
 : >"$T/curl.log"
 out=$(PATH="$T/inst:$PATH" inst "$W/install.sh"); code=$?
-ok "no version: the latest release, and nothing said of a folder on PATH" "$code | $out | $(grep -c '/releases/latest/download/' "$T/curl.log")" "0 | team 9.9.9 installed in $T/inst/team | 2"
-cp "$T/dl/v0.9.0/team_$platform" "$T/inst/team"
+ok "no version: the latest release, and nothing said of a folder on PATH" "$code | $(printf '%s' "$out" | tr '\n' '|') | $(grep -c '/releases/latest/download/' "$T/curl.log")" "0 | team 9.9.9 installed in $T/inst/team|$svc_runs | 2"
+inst_team "$T/dl/v0.9.0/team_$platform"
 : >"$T/curl.log"
 out=$(inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
 ok "--if-needed with a build from source on PATH: it counts as current, nothing downloaded" "$code [$out] $(wc -l <"$T/curl.log" | tr -d ' ')" "0 [] 0"
 out=$(PATH="$T/inst:$PATH" inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
-ok "--if-needed with another version on PATH: the plugin's own installed" "$code | $out | $("$T/inst/team" version)" "0 | team 9.9.9 installed in $T/inst/team | 9.9.9"
+ok "--if-needed with another version on PATH: the plugin's own installed" "$code | $(printf '%s' "$out" | tr '\n' '|') | $("$T/inst/team" version)" "0 | team 9.9.9 installed in $T/inst/team|$svc_runs | 9.9.9"
 : >"$T/curl.log"
 out=$(PATH="$T/inst:$PATH" inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
 ok "--if-needed with the plugin's version on PATH: nothing downloaded" "$code [$out] $(wc -l <"$T/curl.log" | tr -d ' ')" "0 [] 0"
-cp "$T/dl/v0.9.0/team_$platform" "$T/inst/team"
+inst_team "$T/dl/v0.9.0/team_$platform"
 mkdir -p "$T/dl/v9.9.8"
 cp "$T/dl/v9.9.9/team_$platform" "$T/dl/v9.9.8/"
 printf '0000  team_%s\n' "$platform" >"$T/dl/v9.9.8/checksums.txt"
@@ -2668,7 +2905,36 @@ out=$(inst "$W/install.sh" 9.9.7); code=$?
 ok "a release that is not there: said, nothing changed" "$code | $(printf '%s\n' "$out" | tail -1) | $("$T/inst/team" version)" "1 | team install: cannot download $gh_releases/download/v9.9.7/team_$platform | 0.9.0"
 out=$(inst "$W/install.sh" --now); code=$?
 ok "an unknown flag: the usage" "$code | $out" "1 | team install: usage: install.sh [<version> | --if-needed]"
+
+echo "== install.sh: the daemon's user service, registered and restarted on each team it installs"
+: >"$T/service.log"
+out=$(inst "$W/install.sh" 0.9.0); code=$?
+case "$(uname -s)" in
+Darwin)
+	plist="$HOME/Library/LaunchAgents/team.daemon.plist"
+	ok "a launch agent runs team daemon from where it installed team, kept alive, with this PATH" "$(grep -c "<string>$T/inst/team</string><string>daemon</string>" "$plist") $(grep -c '<key>KeepAlive</key><true/>' "$plist") $(grep -c '<key>PATH</key>' "$plist")" "1 1 1"
+	ok "booted out and in again, on the team installed" "$(tr '\n' '|' <"$T/service.log") $(cat "$XDG_STATE_HOME/team/cluster/daemon.version")" "launchctl bootout gui/$(id -u)/team.daemon|launchctl bootstrap gui/$(id -u) $plist| 0.9.0" ;;
+*)
+	unit="$XDG_CONFIG_HOME/systemd/user/team.service"
+	ok "a systemd user unit runs team daemon from where it installed team, restarted always, at login" "$(grep -cxF "ExecStart=\"$T/inst/team\" daemon" "$unit") $(grep -cx 'Restart=always' "$unit") $(grep -cx 'WantedBy=default.target' "$unit")" "1 1 1"
+	ok "with this PATH, and the state and data folders the sessions have" "$(grep -cxF "Environment=\"PATH=$PATH\"" "$unit") $(grep -cxF "Environment=\"XDG_STATE_HOME=$XDG_STATE_HOME\"" "$unit") $(grep -cxF "Environment=\"XDG_DATA_HOME=$XDG_DATA_HOME\"" "$unit")" "1 1 1"
+	ok "systemd reads it again, and the service restarts on the team installed" "$(tr '\n' '|' <"$T/service.log") $(cat "$XDG_STATE_HOME/team/cluster/daemon.version")" "systemctl --user daemon-reload|systemctl --user enable team.service|systemctl --user restart team.service| 0.9.0"
+	touch "$T/systemd-quiet"
+	out=$(inst "$W/install.sh" 0.9.0); code=$?
+	ok "a systemd that does not answer: the install goes on, and says so" "$code | $(printf '%s\n' "$out" | sed -n 2p)" "0 | the daemon's service is in $unit, but systemd's user manager does not answer: team daemon start starts it"
+	rm -f "$T/systemd-quiet" ;;
+esac
+mkdir -p "$XDG_STATE_HOME/team/cluster"
+date +%s >"$XDG_STATE_HOME/team/cluster/stopped"
+: >"$T/service.log"
+out=$(inst "$W/install.sh" 9.9.9); code=$?
+ok "a daemon stopped by hand stays stopped" "$code | $(printf '%s\n' "$out" | sed -n 2p) | $(grep -c -e restart -e bootstrap "$T/service.log")" "0 | the daemon was stopped by hand: it stays stopped (team daemon start starts it) | 0"
+rm -f "$XDG_STATE_HOME/team/cluster/stopped"
+: >"$T/service.log"
+out=$(PATH="$T/inst:$PATH" inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
+ok "no team installed: the service is left as it is" "$code [$out] $(wc -l <"$T/service.log" | tr -d ' ')" "0 [] 0"
 rm -rf "$T/inst" "$T/dl/v9.9.8" "$T/dl/latest"
+rm -f "$T/service-active" "$XDG_STATE_HOME/team/cluster/daemon.version"
 
 echo "== team update"
 cd "$ROOT" || exit 1
@@ -2694,15 +2960,19 @@ echo "$ROOT" >"$S/$DONE61/cwd"
 echo 0.5.7 >"$S/$DONE61/version"
 date +%s >"$S/$DONE61/alive"
 echo $(($(date +%s) - 60)) >"$S/$DONE61/idle"
-team dispatcher start >/dev/null 2>&1
-old_pid=$(cat "$R/dispatcher.pid")
+# The daemon's service runs, on 0.9.0: the team on PATH, where install.sh put it (TEAM_BIN_DIR).
+service_of "$T/up/team"
+touch "$T/service-active"
+mkdir -p "$T/state/team/cluster"
+echo 0.9.0 >"$T/state/team/cluster/daemon.version"
+: >"$T/service.log"
 : >"$T/claude.log"
 # Two live sessions with an `idle` file: the first listed in a turn (its `idle` empty, its transcript
 # untouched for an hour) until the second has restarted, then between turns; the second between turns for a
 # minute, its transcript touched again and again as while it waits, until it restarts. The tech lead, listed
 # before them, started the update and has no `idle` file, as with a version that did not write it: its
 # transcript touched until the first one has restarted. The toucher notes when the sessions' step starts (the
-# dispatchers' line, the last before it) and when each session restarts.
+# daemon's line, the last before it) and when each session restarts.
 mkdir -p "$T/config/projects/repo"
 touch -d '1 hour ago' "$T/config/projects/repo/$DEV2.jsonl"
 : >"$S/$DEV2/idle"
@@ -2715,7 +2985,7 @@ echo "$NEW" >"$R/checkout.queue"
 (
 	n=0
 	until grep -q -- "--resume $TL1 " "$T/claude.log" || [ "$n" -ge 400 ]; do
-		[ -s "$T/step3-at" ] || ! grep -q '^dispatcher test_repo: ' "$T/update.out" || date +%s >"$T/step3-at"
+		[ -s "$T/step3-at" ] || ! grep -q '^daemon: ' "$T/update.out" || date +%s >"$T/step3-at"
 		if [ ! -s "$T/new-at" ]; then
 			touch "$T/config/projects/repo/$NEW.jsonl"
 			if grep -q -- "--resume $NEW " "$T/claude.log"; then
@@ -2755,15 +3025,14 @@ ok "and that its subagents may have been stopped, to start again when their hand
 ok "with no flags, which would start a copy" "$(grep -- '--resume' "$T/claude.log" | grep -c -- '--name')" "0"
 ok "the one waiting in the queue for the main checkout is told to take it, no other" "$(grep -- "--bg --resume $NEW " "$T/claude.log" | grep -cF 'and end your turn. You are in the queue for the main checkout: run team checkout-scheduler checkout-request --minutes N now, N your estimate of how long you hold it (GRANTED when it is free, QUEUED otherwise).') $(grep -c 'You are in the queue for the main checkout' "$T/claude.log")" "1 1"
 mv "$T/queue.saved" "$R/checkout.queue"
-new_pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
-ok "a running dispatcher restarts, on 9.9.9" "$([ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ] && echo yes || echo no) $(grep -c '^dispatcher test_repo: the dispatcher of test/repo runs' "$T/update.out") $(cat "$R/dispatcher.version")" "yes 1 9.9.9"
-ok "before any session" "$(grep -e '^dispatcher ' -e ': backgrounded' "$T/update.out" | head -1 | cut -d: -f1)" "dispatcher test_repo"
+ok "the running daemon restarts on 9.9.9, as its install restarts the service" "$(grep -c -e 'restart team.service' -e 'bootstrap ' "$T/service.log") $(grep -cx "$svc_runs" "$T/update.out") $(grep -cx 'daemon: already on 9.9.9' "$T/update.out") $(cat "$T/state/team/cluster/daemon.version")" "1 1 1 9.9.9"
+ok "before any session" "$(grep -e '^daemon: ' -e ': backgrounded' "$T/update.out" | head -1 | cut -d: -f1)" "daemon"
 ok "a done session is neither stopped nor restarted, and has no line" "$(grep -c -e "--resume $DONE61" -e "^stop ${DONE61%%-*}" "$T/claude.log") $(grep -c 'dev #61' "$T/update.out") $(st "$DONE61" state)" "0 0 done"
 ok "and the update says it is done" "$(tail -1 "$T/update.out" | cut -c21-)" "update done"
 rm -rf "${S:?}/$DONE61"
 
 echo "== team update: a second run right after the first restarts nothing"
-pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
+: >"$T/service.log"
 date +%s >"$S/$TL1/alive"
 date +%s >"$S/$DEV2/alive"
 date +%s >"$S/$NEW/alive"
@@ -2772,12 +3041,12 @@ CLAUDE_CODE_SESSION_ID=$TL1 UPDATE_QUIET=0 UPDATE_GONE=1 team update run >"$T/up
 ok "the plugin is updated on each account, and none gets a new version" "$(grep -c 'plugin update team@team' "$T/claude.log") $(grep -c 'is already at the latest version$' "$T/update.out")" "2 2"
 ok "nothing to update" "$(grep -c '^nothing to update$' "$T/update.out")" "1"
 ok "no session restarts" "$(grep -c -- '--resume' "$T/claude.log")" "0"
-ok "nor the dispatcher" "$(cat "$R/dispatcher.pid" 2>/dev/null) $(grep -c '^dispatcher ' "$T/update.out")" "$pid 0"
+ok "nor the daemon" "$(wc -l <"$T/service.log" | tr -d ' ') $(grep -c '^daemon' "$T/update.out")" "0 0"
 ok "and the update says it is done" "$(tail -1 "$T/update.out" | cut -c21-)" "update done"
 
 echo "== team update: a new version on one account: the session behind it reloads it, and none restarts"
 # The default account has 9.9.9 too, and 9.9.10 is published there alone. Its session runs 9.9.9; the team's
-# account stays on 9.9.9, where its sessions, restarted by the first run, run it already. The dispatcher runs the
+# account stays on 9.9.9, where its sessions, restarted by the first run, run it already. The daemon runs the
 # machine's one team, which becomes 9.9.10.
 # The session behind reloads it by itself (hooks/sessions.tsx): its `version` reaches 9.9.10 a few seconds in.
 ACC=55555555-0000-0000-0000-000000000045
@@ -2793,8 +3062,8 @@ for id in $TL1 $DEV2 $NEW $ACC; do
 	date +%s >"$S/$id/alive"
 	echo 9.9.9 >"$S/$id/version"
 done
-ok "the dispatcher runs 9.9.9" "$(cat "$R/dispatcher.version")" "9.9.9"
-pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
+ok "the daemon runs 9.9.9" "$(cat "$T/state/team/cluster/daemon.version")" "9.9.9"
+: >"$T/service.log"
 : >"$T/claude.log"
 (
 	sleep 3
@@ -2806,13 +3075,12 @@ wait "$reloader"
 ok "the default account gets 9.9.10" "$(grep -c '^account .*/home/.claude: Plugin "team" updated to 9.9.10$' "$T/update.out")" "1"
 ok "no session restarts" "$(grep -c -e '--resume' -e '^stop ' "$T/claude.log")" "0"
 ok "the update waits for the session behind to reach 9.9.10, and says so" "$(grep -c '^repo · dev #45 · in progress · Title 45: now on 9.9.10$' "$T/update.out")" "1"
-ok "every session already on its account's newest version is left alone, with its line" "$(grep ': already on 9.9.9$' "$T/update.out" | grep -v '^dispatcher ' | cut -d: -f1 | sort | tr '\n' '|')" "repo · dev #43 · in progress · Title 43|repo · dev #44 · in review · Title 44|repo · tech lead|"
-new_pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
-ok "the dispatcher restarts on 9.9.10, the team every account runs" "$([ -n "$new_pid" ] && [ "$new_pid" != "$pid" ] && echo yes || echo no) $(grep -c '^dispatcher test_repo: ' "$T/update.out") $(cat "$R/dispatcher.version")" "yes 1 9.9.10"
+ok "every session already on its account's newest version is left alone, with its line" "$(grep ': already on 9.9.9$' "$T/update.out" | grep -v '^daemon' | cut -d: -f1 | sort | tr '\n' '|')" "repo · dev #43 · in progress · Title 43|repo · dev #44 · in review · Title 44|repo · tech lead|"
+ok "the daemon restarts on 9.9.10, the team every account runs" "$(grep -c -e 'restart team.service' -e 'bootstrap ' "$T/service.log") $(cat "$T/state/team/cluster/daemon.version")" "1 9.9.10"
 ok "and the update says it is done" "$(tail -1 "$T/update.out" | cut -c21-)" "update done"
 
-echo "== team update: a new version on the team's account restarts the dispatcher, and no session"
-# 9.9.11 published on the team's account, where the dispatcher and the sessions run 9.9.9. The two developers
+echo "== team update: a new version on the team's account restarts the daemon, and no session"
+# 9.9.11 published on the team's account, where the sessions run 9.9.9. The two developers
 # reload it by themselves: one as soon as it is installed, before the update looks at the sessions, the other
 # a few seconds in; the tech lead, which started the update, reloads like them but has not when the update
 # stops waiting.
@@ -2820,14 +3088,11 @@ release 9.9.11
 echo "$T/config 9.9.11" >>"$T/publish"
 echo "$S/$DEV2 9.9.11" >"$T/reloads"
 for id in $TL1 $DEV2 $NEW $ACC; do date +%s >"$S/$id/alive"; done
-# The dispatcher running on 9.9.9 is a stand-in that never cycles: a real one hands over to 9.9.11 by itself at its
-# next cycle (team dispatcher run), and one that came between the install and step 2 would leave the update
-# nothing to restart. The first team update section restarts a real one. Detached, so its end needs nobody to reap it.
-team dispatcher stop >/dev/null
-rm -f "$R/dispatcher.stopped"
-pid=$(sh -c 'sleep 300 >/dev/null 2>&1 & echo $!')
-echo "$pid" >"$R/dispatcher.pid"
-echo 9.9.9 >"$R/dispatcher.version"
+# The daemon runs 9.9.10, and its service is slow to start a new one: when the update looks at it, the one install.sh
+# restarted has not said its version yet, so the update restarts the service itself.
+echo 9.9.10 >"$T/state/team/cluster/daemon.version"
+touch "$T/service-slow"
+: >"$T/service.log"
 : >"$T/claude.log"
 (
 	sleep 3
@@ -2836,14 +3101,13 @@ echo 9.9.9 >"$R/dispatcher.version"
 reloader=$!
 CLAUDE_CODE_SESSION_ID=$TL1 UPDATE_QUIET=0 UPDATE_GONE=1 UPDATE_WAIT=5 team update run >"$T/update.out" 2>&1
 wait "$reloader"
-new_pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
-ok "the dispatcher restarts on 9.9.11" "$([ -n "$new_pid" ] && [ "$new_pid" != "$pid" ] && echo yes || echo no) $(grep -c '^dispatcher test_repo: the dispatcher of test/repo runs' "$T/update.out") $(cat "$R/dispatcher.version")" "yes 1 9.9.11"
+ok "the daemon is restarted on 9.9.11, by its install and by the update" "$(grep -c -e 'restart team.service' -e 'bootstrap ' -e 'kickstart -k ' "$T/service.log") $(grep -cx 'daemon: restarted on team 9.9.11' "$T/update.out")" "2 1"
 ok "no session restarts, the one that started the update neither" "$(grep -c -e '--resume' -e '^stop ' "$T/claude.log")" "0"
 ok "each session that reached 9.9.11 has its line, the one that reloaded before the update looked at it too" "$(grep ': now on 9.9.11$' "$T/update.out" | cut -d: -f1 | sort | tr '\n' '|') $(grep -c ': already on 9.9.11$' "$T/update.out")" "repo · dev #43 · in progress · Title 43|repo · dev #44 · in review · Title 44| 0"
 ok "the one on another account, already on its newest, is left alone" "$(grep -c '^repo · dev #45 · in progress · Title 45: already on 9.9.10$' "$T/update.out")" "1"
 ok "one still behind when the update stops waiting is reported, last" "$(tail -2 "$T/update.out" | head -1)" "repo · tech lead: still behind after 0 minutes, on 9.9.9"
 ok "and the update says it is done" "$(tail -1 "$T/update.out" | cut -c21-)" "update done"
-team dispatcher stop >/dev/null
+rm -f "$T/service-slow"
 rm -rf "${S:?}/$ACC" "$T/home/.claude/plugins"
 rm -f "$S/$TL1/version" "$S/$DEV2/version" "$S/$NEW/version" "$T/config/plugins/cache/team/team/9.9.11"
 : >"$T/publish"
@@ -2906,46 +3170,44 @@ ok "a newer folder marked .orphaned_at is not installed: the restart is on the n
 rm -f "$CACHE/9.9.11/.orphaned_at" "$CACHE/9.9.11"
 rm -f "$S/$DEV2/version"
 
-echo "== team dispatcher: a newer team installed at its path takes over"
+echo "== team daemon: a newer team installed at its path takes over"
 cd "$ROOT" || exit 1
-# A dispatcher started from 0.0.1, its cycle a second long here (DISPATCHER_CYCLE): once install.sh puts 9.9.9
-# in its place, its next cycle goes on with 9.9.9's loop, which keeps running.
+# A daemon started from 0.0.1, as its service starts it, its cycle a second long: once install.sh puts 9.9.9 in
+# its place, it exits at its next cycle, for the service to start 9.9.9. The service is slow: the daemon's own
+# files say what runs. Nothing in the queue, so no developer starts here.
+CL="$T/state/team/cluster"
+saved_queue=$(cat "$G/queue")
+: >"$G/queue"
+touch "$T/service-slow"
+# daemon_of <team>: that team's daemon on this machine, detached; its pid.
+daemon_of() { DAEMON_CYCLE=1 TEAM_PORT=0 TEAM_MDNS=off TEAM_MACHINE=box-up sh -c '"$1" daemon >/dev/null 2>&1 </dev/null & echo $!' sh "$1"; }
 put_team "$T/dl/v0.0.1/team_$platform"
-: >"$R/dispatcher.log"
-out=$(DISPATCHER_CYCLE=1 team dispatcher start 2>&1); code=$?
-old=$(cat "$R/dispatcher.pid" 2>/dev/null)
-ok "started from 0.0.1, it runs 0.0.1" "$code $out" "0 the dispatcher of test/repo runs on this machine (pid $old, team 0.0.1)"
+rm -f "$CL/daemon.log"
+old=$(daemon_of "$T/up/team")
+waits 20 eval 'grep -q "^[0-9: -]* team 0.0.1 on box-up, peer " "$CL/daemon.log" 2>/dev/null'
+ok "started from 0.0.1, it runs 0.0.1" "$(cat "$CL/daemon.version" 2>/dev/null) $(cat "$CL/daemon.pid" 2>/dev/null)" "0.0.1 $old"
 sh "$T/releases/9.9.9/install.sh" --if-needed >/dev/null
-n=0
-while { [ "$(cat "$R/dispatcher.pid" 2>/dev/null)" = "$old" ] || [ ! -s "$R/dispatcher.pid" ] || kill -0 "$old" 2>/dev/null; } && [ "$n" -lt 100 ]; do
-	sleep 0.1
-	n=$((n + 1))
-done
-pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
-ok "9.9.9 installed in its place: at its next cycle it goes on with 9.9.9's loop, and 0.0.1's leaves" "$(ps -o args= -p "$pid" 2>/dev/null) | $(kill -0 "$old" 2>/dev/null && echo alive || echo gone) | $(team dispatcher status | cut -d, -f2)" "$T/up/team dispatcher run | gone |  team 9.9.9"
-sleep 2.5
-ok "with no newer team, it keeps running, cycle after cycle; its log says once that it moved on" "$(cat "$R/dispatcher.pid" 2>/dev/null) $(kill -0 "$pid" 2>/dev/null && echo alive || echo gone) $(grep -c ' now on team 9.9.9$' "$R/dispatcher.log") $(grep -c 'now on team' "$R/dispatcher.log")" "$pid alive 1 1"
-team dispatcher stop >/dev/null
-# A stop by hand as an older one hands over: the newer one it started leaves at once.
-timeout 20 team dispatcher run >>"$R/dispatcher.log" 2>&1 </dev/null
-code=$?
-ok "a stopped dispatcher stays stopped" "$code $(pgrep -fc "$T/up/team dispatcher run") $(team dispatcher status)" "0 0 stopped (by hand)"
-# A team at its path that does not say its version (a broken install): it is no newer, the dispatcher stays and
-# runs its cycle with it.
+waits 20 eval '! kill -0 "$old" 2>/dev/null'
+ok "9.9.9 installed in its place: at its next cycle it exits, for the service to start 9.9.9" "$(kill -0 "$old" 2>/dev/null && echo alive || echo gone) $(grep -c ' now on team 9.9.9: the service starts it$' "$CL/daemon.log")" "gone 1"
+pid=$(daemon_of "$T/up/team")
+sleep 3
+ok "with no newer team, the one the service starts keeps running, cycle after cycle" "$(kill -0 "$pid" 2>/dev/null && echo alive || echo gone) $(cat "$CL/daemon.version") $(grep -c 'now on team' "$CL/daemon.log")" "alive 9.9.9 1"
+# A team at its path that does not say its version (a broken install): it is no newer, the daemon stays and runs
+# the repositories' cycles with it.
 mkdir -p "$T/real"
 cp "$T/up/team" "$T/real/team"
-DISPATCHER_CYCLE=1 team dispatcher start >/dev/null 2>&1
-pid=$(cat "$R/dispatcher.pid" 2>/dev/null)
 printf '#!/bin/sh\n[ "$1" != version ] || exit 1\nexec "%s" "$@"\n' "$T/real/team" >"$T/up/.team.t"
 chmod +x "$T/up/.team.t"
 mv -f "$T/up/.team.t" "$T/up/team"
-: >"$R/dispatcher.log"
 rm -f "$R/board.json"
-n=0
-while [ ! -f "$R/board.json" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-ok "a team at its path that does not say its version: it stays, and runs its cycle with it" "$([ -f "$R/board.json" ] && echo yes || echo no) $(cat "$R/dispatcher.pid" 2>/dev/null) $(kill -0 "$pid" 2>/dev/null && echo alive || echo gone) $(grep -c 'now on team' "$R/dispatcher.log")" "yes $pid alive 0"
-team dispatcher stop >/dev/null
+waits 20 test -f "$R/board.json"
+ok "a team at its path that does not say its version: it stays, and runs the cycles with it" "$([ -f "$R/board.json" ] && echo yes || echo no) $(kill -0 "$pid" 2>/dev/null && echo alive || echo gone) $(grep -c 'now on team' "$CL/daemon.log")" "yes alive 1"
+kill "$pid" 2>/dev/null
+waits 20 eval '! kill -0 "$pid" 2>/dev/null'
+ok "it stops on a signal, and its pid file goes" "$(kill -0 "$pid" 2>/dev/null && echo alive || echo gone) $([ -f "$CL/daemon.pid" ] && echo pid || echo no-pid)" "gone no-pid"
 put_team "$T/real/team"
+printf '%s\n' "$saved_queue" >"$G/queue"
+rm -f "$T/service-slow"
 
 echo "== team update: a session that holds the main checkout restarts only once it has given it back"
 # 9.9.12 published on the team's account. The developer, too old to reload by itself and between turns, holds
@@ -3016,7 +3278,7 @@ FRK=88888888-0000-0000-0000-000000000080
 cat >"$T/agents.json" <<EOF
 [{"id":"abcd1234","sessionId":"$FRK","name":"repo · dev #80","status":"running","state":"working"}]
 EOF
-out=$(team start-dev 80 2>&1); code=$?
+out=$(team start-dev 80 --here 2>&1); code=$?
 ok "team start-dev fetches the issue's branch from that remote" "$code $(git -C "$WT/80-fork-thing" rev-parse HEAD 2>/dev/null)" "0 $forked"
 ok "and the worktree's branch follows it there" "$(git -C "$WT/80-fork-thing" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null)" "fork/80-fork-thing"
 date +%s >"$S/$FRK/alive"
@@ -3070,7 +3332,7 @@ ok "and a spike's brief" "$(grep -cF 'First run `git fetch -q fork main`, so `fo
 git -C "$ROOT" remote remove fork
 missing="no git remote of $ROOT points to test/repo, the repository gh works on here: add it with git -C $ROOT remote add test https://github.com/test/repo.git, then run this again"
 before=$(ls "$G/comments" | wc -l)
-out=$(team start-dev 81 2>&1); code=$?
+out=$(team start-dev 81 --here 2>&1); code=$?
 ok "with no remote on it, team start-dev stops, saying which repository and how to add the remote" "$code | $out" "1 | $missing"
 ok "before claiming the issue" "$(ls "$G/comments" | grep -c '^81\.') $(ls "$G/comments" | wc -l)" "0 $before"
 cd "$WT/80-fork-thing" || exit 1

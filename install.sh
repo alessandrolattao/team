@@ -11,6 +11,10 @@
 #                                  version` prints dev) counts as current. The plugin's SessionStart hook runs it.
 # It installs into ~/.local/bin/team, or $TEAM_BIN_DIR/team, and says when that folder is not on PATH. Run again,
 # it updates.
+# Each time it installs a binary it registers the daemon's user service (team daemon: a systemd user unit,
+# team.service, on Linux; a launch agent, team.daemon, on macOS) with this PATH, and restarts it on the new
+# binary; a daemon stopped by hand (team daemon stop) stays stopped. No firewall rule: the daemon listens on port
+# 47100, TCP and UDP, and finds the LAN's machines with mDNS.
 set -eu
 
 repo=alessandrolattao/team
@@ -84,6 +88,92 @@ chmod 755 "$tmp/$file"
 cp "$tmp/$file" "$dir/.team.$$"
 mv -f "$dir/.team.$$" "$dir/team"
 echo "team $("$dir/team" version) installed in $dir/team"
+
+# The daemon's user service, on the binary just installed. Its failures do not fail the install: team daemon
+# status says how it stands.
+stopped=${XDG_STATE_HOME:-$HOME/.local/state}/team/cluster/stopped
+case "$os" in
+linux)
+	if command -v systemctl >/dev/null 2>&1; then
+		# systemd's specifiers and quotes: % doubled, \ and " escaped, inside the double quotes of each value.
+		unit_value() { printf '%s' "$1" | sed 's/%/%%/g; s/\\/\\\\/g; s/"/\\"/g'; }
+		if [ -n "${TEAM_BIN_DIR:-}" ]; then
+			exec_start="\"$(unit_value "$dir/team")\" daemon"
+		else
+			exec_start="%h/.local/bin/team daemon"
+		fi
+		unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+		mkdir -p "$unit_dir"
+		{
+			echo "[Unit]"
+			echo "Description=team: the team plugin's daemon (the LAN's cluster, the scheduler, each repository's cycle)"
+			echo
+			echo "[Service]"
+			echo "ExecStart=$exec_start"
+			echo "Restart=always"
+			echo "RestartSec=5"
+			echo "Environment=\"PATH=$(unit_value "$PATH")\""
+			# The team's state and data folders, where the sessions have them.
+			for v in XDG_STATE_HOME XDG_DATA_HOME; do
+				eval "val=\${$v:-}"
+				[ -z "$val" ] || echo "Environment=\"$v=$(unit_value "$val")\""
+			done
+			echo
+			echo "[Install]"
+			echo "WantedBy=default.target"
+		} >"$unit_dir/.team.service.$$"
+		mv -f "$unit_dir/.team.service.$$" "$unit_dir/team.service"
+		if ! systemctl --user daemon-reload 2>/dev/null; then
+			echo "the daemon's service is in $unit_dir/team.service, but systemd's user manager does not answer: team daemon start starts it"
+		elif [ -f "$stopped" ]; then
+			echo "the daemon was stopped by hand: it stays stopped (team daemon start starts it)"
+		elif systemctl --user enable team.service >/dev/null 2>&1 && systemctl --user restart team.service 2>/dev/null; then
+			echo "the daemon runs as the user service team.service"
+		else
+			echo "the daemon's service did not start: team daemon status says how it stands"
+		fi
+	else
+		echo "no systemd here: the daemon is not registered as a service, run team daemon yourself"
+	fi
+	;;
+darwin)
+	# XML's own characters, escaped.
+	plist_value() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+	plist=$HOME/Library/LaunchAgents/team.daemon.plist
+	mkdir -p "$(dirname "$plist")"
+	{
+		echo '<?xml version="1.0" encoding="UTF-8"?>'
+		echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+		echo '<plist version="1.0">'
+		echo '<dict>'
+		echo '	<key>Label</key><string>team.daemon</string>'
+		echo "	<key>ProgramArguments</key><array><string>$(plist_value "$dir/team")</string><string>daemon</string></array>"
+		echo '	<key>EnvironmentVariables</key><dict>'
+		echo "		<key>PATH</key><string>$(plist_value "$PATH")</string>"
+		for v in XDG_STATE_HOME XDG_DATA_HOME; do
+			eval "val=\${$v:-}"
+			[ -z "$val" ] || echo "		<key>$v</key><string>$(plist_value "$val")</string>"
+		done
+		echo '	</dict>'
+		echo '	<key>RunAtLoad</key><true/>'
+		echo '	<key>KeepAlive</key><true/>'
+		echo '</dict>'
+		echo '</plist>'
+	} >"$plist.$$"
+	mv -f "$plist.$$" "$plist"
+	domain="gui/$(id -u)"
+	if [ -f "$stopped" ]; then
+		echo "the daemon was stopped by hand: it stays stopped (team daemon start starts it)"
+	else
+		launchctl bootout "$domain/team.daemon" >/dev/null 2>&1 || true
+		if launchctl bootstrap "$domain" "$plist" 2>/dev/null || launchctl kickstart -k "$domain/team.daemon" >/dev/null 2>&1; then
+			echo "the daemon runs as the launch agent team.daemon"
+		else
+			echo "the daemon's launch agent did not start: team daemon status says how it stands"
+		fi
+	fi
+	;;
+esac
 case ":$PATH:" in
 *":$dir:"*) ;;
 *) echo "$dir is not on PATH: add it (export PATH=\"$dir:\$PATH\" in your shell's profile), the plugin runs team from there" ;;

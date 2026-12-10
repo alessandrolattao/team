@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/alessandrolattao/team"
 	"github.com/alessandrolattao/team/internal/clock"
@@ -178,19 +179,66 @@ func holdDir(dir string) func() {
 	}
 }
 
-// startDev starts the developer of an issue: its machine takes the issue (team claim), its branch and worktree
-// are made when missing, and a background session starts there with the developer's brief.
+// startDev starts the developer of an issue. The cluster's scheduler places it, ahead of the queue: on the
+// least-loaded machine, or on the one named; the issue need not be workable, and the start is refused only when
+// the issue is closed, has a developer or is taken. When that machine is off or paused (or none is eligible),
+// the start waits, kept by this machine's daemon, and is placed as soon as it can be.
 //
-//	team start-dev <issue>
+//	team start-dev <issue> [--on <machine>]
+//
+// The machine it is placed on starts it with --here: it takes the issue (team claim), makes its branch and
+// worktree when missing, and starts a background session there with the developer's brief. --workable refuses
+// an issue that is not workable now (the scheduler's own placements).
+//
+//	team start-dev <issue> --here [--workable]
 func startDev(io run.IO, args []string) error {
 	const prog = "team start-dev"
-	issue, err := need(io, prog, args, 0, "issue number")
-	if err != nil {
-		return err
+	var issue, on string
+	here, workable := false, false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--here":
+			here = true
+		case "--workable":
+			workable = true
+		case "--on":
+			i++
+			on = arg(args, i)
+			if on == "" {
+				return io.Fail(2, "usage: team start-dev <issue> [--on <machine>]")
+			}
+		default:
+			if issue != "" || strings.HasPrefix(args[i], "-") {
+				return io.Fail(2, "usage: team start-dev <issue> [--on <machine>]")
+			}
+			issue = args[i]
+		}
+	}
+	if issue == "" {
+		return io.Fail(2, prog+": issue number")
 	}
 	r, err := repo.Resolve(io, prog)
 	if err != nil {
 		return err
+	}
+	if !here {
+		if _, ok := fsx.Digits(issue); !ok {
+			return io.Fail(2, prog+": "+issue+": not an issue number")
+		}
+		ans, err := askDaemon(request{Op: "start", Repo: r.Full, Issue: issue, On: on}, assignWait+2*time.Minute)
+		if err != nil {
+			return io.Fail(1, noDaemon(err))
+		}
+		if !ans.OK && !ans.Waits {
+			return io.Fail(1, ans.Text)
+		}
+		io.Println(ans.Text)
+		return nil
+	}
+	if workable {
+		if ok, why := workableNow(io, r.Full, issue); !ok {
+			return io.Fail(1, "issue "+issue+" is not started: "+why)
+		}
 	}
 	base := r.BaseBranch()
 	remote, ok := r.Remote()
@@ -594,7 +642,7 @@ func waitSpike(io run.IO, id, report, minutes string) error {
 		return nil
 	}
 	io.Println("spike " + id + ": " + how)
-	// Its work is over: the board drops it and the dispatcher removes the session.
+	// Its work is over: the board drops it and the daemon removes the session.
 	if full := agentField(io, id, "sessionId"); full != "" {
 		state.Set(full, "done", "report ready")
 	}

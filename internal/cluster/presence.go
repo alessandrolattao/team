@@ -1,0 +1,208 @@
+package cluster
+
+import (
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/alessandrolattao/team/internal/clock"
+)
+
+// PresenceTopic is the gossipsub topic of the presences, signed and verified (gossipsub's default).
+const PresenceTopic = "team/1/presence"
+
+// Every is how often a machine announces its presence; Gone is how long a machine may go without one before it
+// is gone.
+const (
+	Every = 10 * time.Second
+	Gone  = 30 * time.Second
+)
+
+// The states of a machine.
+const (
+	On     = "on"
+	Paused = "paused"
+	Away   = "gone"
+)
+
+// Presence is what a machine announces every 10 seconds: who it is, its state and load, the plan usage of each
+// Claude account used there, and for each repository it works on its live sessions and its checkout. A reader
+// ignores what it does not know: the message only ever grows.
+type Presence struct {
+	Machine  string     `json:"machine"`
+	Peer     string     `json:"peer"`
+	Version  string     `json:"version"`
+	State    string     `json:"state"` // on or paused
+	CPU      float64    `json:"cpu"`   // %
+	RAM      float64    `json:"ram"`   // %
+	Accounts []Account  `json:"accounts"`
+	Repos    []RepoLoad `json:"repos"`
+}
+
+// Account is one Claude account used on a machine: the sha256 of its account id, never its email, whether it is
+// the machine's default account (~/.claude), and its plan usage as clessidra reads it.
+type Account struct {
+	Hash    string `json:"hash"`
+	Default bool   `json:"default,omitempty"`
+	H5      Window `json:"h5"`
+	D7      Window `json:"d7"`
+}
+
+// Window is one window of the plan usage: clessidra's outcome (lasts, runs_out, limit_reached, too_early,
+// not_started, no_data; "" when unread) and the whole percentage used.
+type Window struct {
+	Outcome  string `json:"outcome"`
+	Used     int    `json:"used"`
+	ResetsAt string `json:"resets_at,omitempty"`
+}
+
+// RunOut tells whether the window has run out: its limit reached until it resets.
+func (w Window) RunOut() bool { return w.Outcome == "limit_reached" }
+
+// RepoLoad is one repository on a machine: whether a tech lead is registered there and on which account (the
+// one its developers start on there), its live sessions and its main checkout.
+type RepoLoad struct {
+	Repo     string    `json:"repo"`
+	TechLead bool      `json:"tech_lead,omitempty"`
+	Account  string    `json:"account,omitempty"`
+	Sessions []Session `json:"sessions"`
+	Checkout Checkout  `json:"checkout"`
+}
+
+// Session is one live session of a repository on a machine.
+type Session struct {
+	Role  string `json:"role"`
+	Issue string `json:"issue,omitempty"`
+	State string `json:"state"`
+	Stage string `json:"stage,omitempty"`
+}
+
+// Checkout is a repository's main checkout on a machine: who holds it and who waits for it, as their addresses
+// ("dev #42").
+type Checkout struct {
+	Holder string   `json:"holder,omitempty"`
+	Queue  []string `json:"queue,omitempty"`
+}
+
+// Live are the machine's live sessions, every repository's.
+func (p Presence) Live() int {
+	n := 0
+	for _, r := range p.Repos {
+		n += len(r.Sessions)
+	}
+	return n
+}
+
+// Developing tells whether a developer of that issue lives on the machine.
+func (p Presence) Developing(repo, issue string) bool {
+	for _, r := range p.Repos {
+		if !strings.EqualFold(r.Repo, repo) {
+			continue
+		}
+		for _, s := range r.Sessions {
+			if s.Role == "dev" && s.Issue == issue {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AccountFor is the account a developer of that repository starts on there: its tech lead's when one is
+// registered there, else the machine's default; nil when it is not known.
+func (p Presence) AccountFor(repo string) *Account {
+	hash := ""
+	for _, r := range p.Repos {
+		if strings.EqualFold(r.Repo, repo) && r.TechLead {
+			hash = r.Account
+		}
+	}
+	for i, a := range p.Accounts {
+		if (hash != "" && a.Hash == hash) || (hash == "" && a.Default) {
+			return &p.Accounts[i]
+		}
+	}
+	return nil
+}
+
+// Seen is a machine of the cluster as this one sees it: its last presence, when it came, and since when it
+// is in its state.
+type Seen struct {
+	Presence
+	Status string    // on, paused or gone
+	Since  time.Time // since when it is in that status
+	At     time.Time // when its last presence came; zero when none ever did
+}
+
+// Table is what this machine knows of the others: their last presence and whether they are gone. A machine is
+// gone after Gone without a presence, or at once when its connection drops; a presence brings it back.
+type Table struct {
+	mu   sync.Mutex
+	seen map[string]*Seen // by peer ID
+}
+
+// NewTable is an empty table.
+func NewTable() *Table { return &Table{seen: map[string]*Seen{}} }
+
+// Heard records a presence, received now.
+func (t *Table) Heard(p Presence) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := clock.Now()
+	s := t.seen[p.Peer]
+	if s == nil {
+		s = &Seen{}
+		t.seen[p.Peer] = s
+	}
+	status := p.State
+	if status != Paused {
+		status = On
+	}
+	if s.Status != status || s.Since.IsZero() {
+		s.Since = now
+	}
+	s.Presence, s.Status, s.At = p, status, now
+}
+
+// Dropped records that the connection to that peer dropped: it is gone now.
+func (t *Table) Dropped(peerID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if s := t.seen[peerID]; s != nil && s.Status != Away {
+		s.Status, s.Since = Away, clock.Now()
+	}
+}
+
+// Forget takes out the machines no longer on the members list.
+func (t *Table) Forget(keep func(peerID string) bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id := range t.seen {
+		if !keep(id) {
+			delete(t.seen, id)
+		}
+	}
+}
+
+// expire marks gone, as of now, the machines whose last presence is older than Gone.
+func (t *Table) expire(now time.Time) {
+	for _, s := range t.seen {
+		if s.Status != Away && now.Sub(s.At) > Gone {
+			s.Status, s.Since = Away, s.At.Add(Gone)
+		}
+	}
+}
+
+// All are the machines known, gone ones included, by peer ID.
+func (t *Table) All() []Seen {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.expire(clock.Now())
+	out := make([]Seen, 0, len(t.seen))
+	for _, s := range t.seen {
+		out = append(out, *s)
+	}
+	slices.SortFunc(out, func(a, b Seen) int { return strings.Compare(a.Peer, b.Peer) })
+	return out
+}

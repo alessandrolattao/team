@@ -240,7 +240,7 @@ func (s *scheduler) gitOut(args ...string) proc.Result {
 //	    who holds it (with as-is after its name when it got it as-is), its minutes, since when; or whom the free
 //	    checkout is kept for; then who waits, in the order they would be chosen now
 //	team checkout-scheduler checkout-schedule
-//	    the dispatcher: lets the time the checkout is kept for the chosen one run out, and chooses
+//	    the daemon's cycle: lets the time the checkout is kept for the chosen one run out, and chooses
 //
 // The queue's order is Highest Response Ratio Next (orderQueue): when the checkout is free, of the waiting ones
 // still usable the next is the one with the highest (minutes waited + its minutes) / its minutes, on a tie the

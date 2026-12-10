@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -56,8 +55,9 @@ type cycle struct {
 	now   int64
 }
 
-// dispatch is one cycle of the team's dispatcher. team dispatcher, a process of its own, runs it every minute;
-// one run at a time per repository and machine (a lock). No model: it only does what follows from the state.
+// dispatch is one cycle of a repository on this machine. The daemon (team daemon) runs it every minute for each
+// repository with a session here; one run at a time per repository and machine (a lock). No model: it only
+// does what follows from the state.
 //
 //  1. hands each new GitHub comment of the repository (not an edit of an older one) to the session it is
 //     written to, but not to a developer, reviewer or QA agent started after it, and what another repository's
@@ -73,11 +73,11 @@ type cycle struct {
 //
 //  4. resumes dead developers, reviewers and QA agents, and starts the reviewers and QA agents asked for;
 //
-//  5. starts a developer for the next workable issue (no cap: the user decides what is ready);
+//  5. writes the board's summary: checkout, queue, main CI, how long the plan usage lasts.
 //
-//  6. writes the board's summary: checkout, queue, main CI, how long the plan usage lasts.
+// The developers are started by the cluster's scheduler (team daemon), on the machine it places each issue on.
 //
-//     team dispatch      (from the main checkout)
+//	team dispatch      (from the main checkout)
 func dispatch(io run.IO, _ []string) error {
 	r, err := repo.Resolve(io, "team dispatch")
 	if err != nil {
@@ -590,12 +590,7 @@ func configDir() string {
 // startAsked resumes dead agents and starts the reviewers and QA agents asked for; it returns how many
 // developers it resumed.
 func (c *cycle) startAsked() int {
-	resumed := 0
-	for l := range strings.SplitSeq(answer(c.io, resumeAgents), "\n") {
-		if strings.HasPrefix(l, "resumed dev ") {
-			resumed++
-		}
-	}
+	resumed := resumedDevelopers(answer(c.io, resumeAgents), c.r.Short)
 	// A review or QA record is keyed by its issue.
 	for _, kind := range []struct {
 		role  string
@@ -613,32 +608,20 @@ func (c *cycle) startAsked() int {
 	return resumed
 }
 
-// usage is the plan usage of this account, only shown on the board: read at most every 5 minutes for all its
-// repositories (the usage API rate-limits frequent readers); when a read fails, the last good one holds for 30
-// minutes.
-func usage() string {
-	dir := filepath.Join(state.TeamState(), "usage")
-	file := filepath.Join(dir, strings.ReplaceAll(configDir(), "/", "_")+".json")
-	_ = os.MkdirAll(dir, 0o755) // the reads below then find nothing
-	if fsx.NewerThan(file, 5) {
-		return fsx.Read(file)
-	}
-	if _, err := exec.LookPath("clessidra"); err == nil {
-		if res := proc.Run("", "clessidra", "--json"); res.OK() {
-			fresh := res.Out()
-			if v, err := ojson.ParseValue([]byte(fresh)); err == nil {
-				if o, ok := v.(*ojson.Object); ok && o.Truthy("windows") {
-					_ = fsx.WriteAtomic(file, file+"."+strconv.Itoa(os.Getpid()), fresh+"\n") // read again next time
-					return fresh
-				}
-			}
+// resumedDevelopers is how many developers team resume-agents said it resumed: its lines "resumed <name>", a
+// developer's name "<repo> · dev #<n> · ...".
+func resumedDevelopers(said, short string) int {
+	n := 0
+	for l := range strings.SplitSeq(said, "\n") {
+		if strings.HasPrefix(l, "resumed "+short+" · dev #") {
+			n++
 		}
 	}
-	if fsx.NewerThan(file, 30) {
-		return fsx.Read(file)
-	}
-	return ""
+	return n
 }
+
+// usage is the plan usage of this account (CLAUDE_CONFIG_DIR), only shown on the board (usageOf).
+func usage() string { return usageOf(os.Getenv("CLAUDE_CONFIG_DIR")) }
 
 // usageAt is a time of clessidra's as the board shows it: the hour within the 5-hour window, the day of the
 // week and the hour within the weekly one; "" when it cannot be read.
@@ -877,14 +860,14 @@ func (c *cycle) elsewhere(queue []queueRow) []any {
 	return all
 }
 
-// board starts the next developer, keeps the checkout's schedule, and writes the board's summary.
+// board keeps the checkout's schedule and writes the board's summary.
 func (c *cycle) board(resumed int) {
 	r := c.r
 	// The usage first, as the script read it before the next developer starts.
 	use := usage()
 	// Busy: the live developers, and the ones resumed in this run, which have no heartbeat yet.
 	busy := len(c.liveOf("dev", "")) + resumed
-	queue, _ := queueRows(quiet(c.io, nil)) // a queue that cannot be read starts nobody
+	queue, _ := queueRows(quiet(c.io, nil)) // a queue that cannot be read shows none
 	var workable []string
 	backlog, questions := 0, 0
 	for _, row := range queue {
@@ -900,20 +883,16 @@ func (c *cycle) board(resumed int) {
 			questions++
 		}
 	}
-	// The next workable issue gets a developer: no cap, the user decides what is ready.
+	// The next workable issue, which the scheduler places on a machine of the cluster (team daemon): any session
+	// of the issue here holds it, a done one too until it is removed with its worktree, and so does a developer
+	// being started (team start-dev).
 	next := ""
 	for _, issue := range workable {
-		// Any session of the issue holds it, a done one too until it is removed with its worktree, and so does
-		// a developer being started (team start-dev).
 		if len(r.SessionsOf("dev", issue)) > 0 || fsx.NewerThan(r.Path("starting."+issue), 5) {
 			continue
 		}
 		next = issue
 		break
-	}
-	if next != "" && startDev(quiet(c.io, nil), []string{next}) == nil {
-		busy++
-		next = ""
 	}
 	// The checkout: the time it is kept for the one chosen runs out, and a free one with someone waiting is kept
 	// for the next chosen (team checkout-scheduler checkout-schedule); then the board's summary.

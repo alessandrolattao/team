@@ -2,7 +2,7 @@
 
 Instructions for the developers of this repository.
 
-This plugin does process and coordination, not security: protection is Claude Code's job (its permission modes, auto mode), so the plugin adds no hook or check meant to protect.
+This plugin does process and coordination, not security: protection is Claude Code's job (its permission modes, auto mode), so the plugin adds no hook or check meant to protect. One exception, the network layer of the cluster (`team daemon`): its members list (the machines' peer IDs on a secret gist of the user's) and its LAN-only rule (a daemon lets in only those peers, from an address of its own LAN) are that layer's own protection.
 
 ## Before pushing
 
@@ -11,7 +11,7 @@ The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout'
 - `go vet ./...`;
 - `go test ./...`: the Go unit tests of the `team` command (`internal/...`), the timing of its waits on a fake clock among them;
 - `golangci-lint run`: the linters of `.golangci.yml` find nothing on the whole module; a finding is fixed, never excluded by path or silenced without a reason on the line;
-- `sh tests/e2e.sh`: the `team` commands, the dispatcher, `/team:update`, `install.sh` and the hooks end to end, with `gh`, `claude` and `clessidra` stubbed, a local git repository and every state folder in a temporary folder it removes when it ends; it builds `team` once, into that folder, first on `PATH`;
+- `sh tests/e2e.sh`: the `team` commands, the daemon and its cluster (three daemons on one host), `/team:update`, `install.sh` and the hooks end to end, with `gh`, `claude`, `clessidra`, `systemctl` and `launchctl` stubbed, a local git repository and every state folder in a temporary folder it removes when it ends; it builds `team` once, into that folder, first on `PATH`;
 - `claude plugin test .`: the hooks module's tests, `hooks/*.test.tsx`;
 - `claude plugin validate .`.
 

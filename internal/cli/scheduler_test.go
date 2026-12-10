@@ -1,0 +1,92 @@
+package cli
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alessandrolattao/team/internal/cluster"
+)
+
+// The developers team resume-agents resumed are counted by its lines, whose names begin with the repository's
+// short name: the dispatcher's count, by lines beginning with "resumed dev ", was always 0.
+func TestResumedDevelopers(t *testing.T) {
+	said := strings.Join([]string{
+		"resumed repo · dev #12 · fix the parser",
+		"resumed repo · review #12",
+		"resumed repo · dev #13 · the board",
+		"resumed repo · qa #9",
+		"resumed other · dev #4 · elsewhere",
+		"resumed dev #5", // never a developer's name
+		"nothing to resume",
+	}, "\n")
+	if got := resumedDevelopers(said, "repo"); got != 2 {
+		t.Errorf("resumedDevelopers = %d, want 2", got)
+	}
+	if got := resumedDevelopers("", "repo"); got != 0 {
+		t.Errorf("resumedDevelopers of nothing = %d, want 0", got)
+	}
+}
+
+// The workable issues of every repository, merged by priority, each repository's queue keeping its order
+// inside a priority; the ones not workable left out.
+func TestWorkableIssuesMergeByPriority(t *testing.T) {
+	rows := map[string][]queueRow{
+		"acme/b": {
+			row(t, `{"number":7,"priority":"Urgent","workable":true}`),
+			row(t, `{"number":8,"priority":"Medium","workable":true}`),
+			row(t, `{"number":9,"priority":"High","workable":false}`),
+		},
+		"acme/a": {
+			row(t, `{"number":1,"priority":"High","workable":true}`),
+			row(t, `{"number":2,"priority":"","workable":true}`),
+			row(t, `{"number":3,"priority":"High","workable":true}`),
+		},
+	}
+	var got []string
+	for _, i := range workableIssues(rows) {
+		got = append(got, i.Key())
+	}
+	want := []string{"acme/b#7", "acme/a#1", "acme/a#3", "acme/b#8", "acme/a#2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("workableIssues = %v, want %v", got, want)
+	}
+}
+
+// The scheduler reads the queues of the repositories with a tech lead on a machine of the cluster: not of a
+// machine gone.
+func TestTechLeadRepos(t *testing.T) {
+	seen := func(machine, status string, repos ...cluster.RepoLoad) cluster.Seen {
+		return cluster.Seen{Presence: cluster.Presence{Machine: machine, Peer: machine, Repos: repos}, Status: status}
+	}
+	got := techLeadRepos([]cluster.Seen{
+		seen("a", cluster.On, cluster.RepoLoad{Repo: "acme/x", TechLead: true}, cluster.RepoLoad{Repo: "acme/y"}),
+		seen("b", cluster.Paused, cluster.RepoLoad{Repo: "acme/z", TechLead: true}, cluster.RepoLoad{Repo: "acme/x", TechLead: true}),
+		seen("c", cluster.Away, cluster.RepoLoad{Repo: "acme/w", TechLead: true}),
+	})
+	if want := []string{"acme/x", "acme/z"}; !slices.Equal(got, want) {
+		t.Errorf("techLeadRepos = %v, want %v", got, want)
+	}
+}
+
+// team cluster list: one line per machine, its columns aligned; the load only for a machine heard, since when
+// as a time today, as a date before.
+func TestClusterLines(t *testing.T) {
+	now := time.Date(2026, 5, 10, 15, 0, 0, 0, time.Local)
+	ms := []listed{
+		{Machine: "box-a", Status: cluster.On, Since: now.Add(-time.Hour).Unix(), Here: true, Scheduler: true,
+			Issues: []string{"repo#12", "repo#13"}, Presence: &cluster.Presence{CPU: 41.4, RAM: 62}},
+		{Machine: "nuc", Status: cluster.Away, Since: now.Add(-48 * time.Hour).Unix(), Presence: &cluster.Presence{CPU: 9}},
+		{Machine: "laptop-long", Status: cluster.Paused, Since: now.Add(-time.Minute).Unix(), Presence: &cluster.Presence{CPU: 3, RAM: 20.6}},
+	}
+	got := clusterLines(ms, now)
+	want := []string{
+		"box-a        on since 14:00      CPU 41% · RAM 62%  repo#12 repo#13  here · scheduler",
+		"nuc          gone since May 8                       -",
+		"laptop-long  paused since 14:59  CPU 3% · RAM 21%   -",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("clusterLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

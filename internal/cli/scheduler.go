@@ -1,0 +1,359 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/alessandrolattao/team/internal/cluster"
+	"github.com/alessandrolattao/team/internal/fsx"
+	"github.com/alessandrolattao/team/internal/gh"
+	"github.com/alessandrolattao/team/internal/proc"
+	"github.com/alessandrolattao/team/internal/repo"
+	"github.com/alessandrolattao/team/internal/state"
+)
+
+// The scheduler: on the machine with the lowest peer ID among those on or paused, once a cycle, it reads the
+// queue of every repository with a tech lead in the cluster and places each workable issue on the least-loaded
+// eligible machine (cluster.Place); the machine checks the issue on GitHub, takes it with the take of team claim
+// and starts its developer. A message on the network is a hint, never an order: GitHub decides.
+
+// placedFor is how long an issue placed is not placed again while its machine starts it: the take's wait and the
+// launch, then the queue says it is started.
+const placedFor = 5 * time.Minute
+
+// assignWait is how long the scheduler waits for the machine's answer: the take's 30 seconds, a clone, the launch.
+const assignWait = 10 * time.Minute
+
+// recently tells whether the issue was placed in the last placedFor, and if not, marks it placed now.
+func (d *daemonState) recently(key string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if at, ok := d.placed[key]; ok && time.Since(at) < placedFor {
+		return true
+	}
+	d.placed[key] = time.Now()
+	return false
+}
+
+// unplace forgets that the issue was placed: refused or lost, the next cycle tries again.
+func (d *daemonState) unplace(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.placed, key)
+}
+
+// priorityRank orders the queue's priorities: Urgent, High, Medium, Low, none.
+func priorityRank(row queueRow) int {
+	switch row.String("priority") {
+	case "Urgent":
+		return 0
+	case "High":
+		return 1
+	case "Medium":
+		return 2
+	case "Low":
+		return 3
+	}
+	return 4
+}
+
+// workableIssues are the workable issues of those repositories, best first across them: each repository's queue in its
+// order, merged by priority.
+func workableIssues(rows map[string][]queueRow) []cluster.Issue {
+	type ranked struct {
+		issue cluster.Issue
+		rank  int
+	}
+	names := make([]string, 0, len(rows))
+	for full := range rows {
+		names = append(names, full)
+	}
+	slices.Sort(names)
+	var all []ranked
+	for _, full := range names {
+		for _, row := range rows[full] {
+			if row.Truthy("workable") {
+				all = append(all, ranked{cluster.Issue{Repo: full, Number: repo.ToString(row.Get("number"))}, priorityRank(row)})
+			}
+		}
+	}
+	slices.SortStableFunc(all, func(a, b ranked) int { return a.rank - b.rank })
+	out := make([]cluster.Issue, 0, len(all))
+	for _, r := range all {
+		out = append(out, r.issue)
+	}
+	return out
+}
+
+// techLeadRepos are the repositories with a tech lead on a machine on or paused.
+func techLeadRepos(machines []cluster.Seen) []string {
+	var out []string
+	for _, m := range machines {
+		if m.Status == cluster.Away {
+			continue
+		}
+		for _, r := range m.Repos {
+			if r.TechLead && !slices.Contains(out, r.Repo) {
+				out = append(out, r.Repo)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// schedule is one round of the scheduler.
+func (d *daemonState) schedule() {
+	machines := d.node.Table.All()
+	rows := map[string][]queueRow{}
+	for _, full := range techLeadRepos(machines) {
+		r, err := queueRowsOf(quiet(d.io, nil), full)
+		if err != nil {
+			d.say("scheduler: the queue of " + full + " cannot be read")
+			continue
+		}
+		rows[full] = r
+	}
+	var fresh []cluster.Issue
+	for _, i := range workableIssues(rows) {
+		d.mu.Lock()
+		at, ok := d.placed[i.Key()]
+		d.mu.Unlock()
+		if !ok || time.Since(at) >= placedFor {
+			fresh = append(fresh, i)
+		}
+	}
+	placed, _ := cluster.Place(fresh, machines)
+	for _, a := range placed {
+		if d.recently(a.Issue.Key()) {
+			continue
+		}
+		d.say("scheduler: placed " + a.Issue.Key() + " on " + a.Machine)
+		go d.assign(a, false)
+	}
+}
+
+// assign sends the assignment to its machine (this one too) and waits for its answer; refused or lost, the
+// issue is tried again at the next cycle.
+func (d *daemonState) assign(a cluster.Assignment, requested bool) reply {
+	req := assignment{Repo: a.Issue.Repo, Issue: a.Issue.Number, Requested: requested}
+	var ans reply
+	if a.Peer == d.me {
+		ans = d.runAssignment(req)
+	} else if id, err := peer.Decode(a.Peer); err != nil {
+		ans = reply{Text: err.Error()}
+	} else {
+		ctx, cancel := context.WithTimeout(d.ctx, assignWait)
+		defer cancel()
+		if err := d.node.Ask(ctx, id, cluster.AssignProtocol, req, &ans); err != nil {
+			ans = reply{Text: a.Machine + " does not answer: " + err.Error()}
+		}
+	}
+	if ans.OK {
+		d.say("scheduler: " + a.Issue.Key() + " on " + a.Machine + ": " + ans.Text)
+	} else {
+		d.say("scheduler: " + a.Issue.Key() + " not started on " + a.Machine + ": " + ans.Text)
+		d.unplace(a.Issue.Key())
+	}
+	return ans
+}
+
+// onAssign answers the scheduler's assignment of an issue to this machine.
+func (d *daemonState) onAssign(_ context.Context, from peer.ID, raw json.RawMessage) any {
+	var req assignment
+	if err := json.Unmarshal(raw, &req); err != nil || !repo.IsRepoName(req.Repo) {
+		return reply{Text: "unreadable assignment"}
+	}
+	if _, ok := fsx.Digits(req.Issue); !ok {
+		return reply{Text: "unreadable assignment"}
+	}
+	d.say("assigned " + req.Repo + "#" + req.Issue + " by the scheduler on " + d.machineOf(from.String()))
+	return d.runAssignment(req)
+}
+
+// runAssignment starts the developer of an assigned issue on this machine: in the repository's main checkout
+// here (cloned when there is none), on the account of its tech lead here, else the default one. The developer's
+// start (team start-dev --here) checks the issue on GitHub and takes it first.
+func (d *daemonState) runAssignment(req assignment) reply {
+	if fsx.IsFile(clusterFile("paused")) {
+		return reply{Text: d.name + " is paused"}
+	}
+	root, config, err := d.checkoutOf(req.Repo)
+	if err != nil {
+		return reply{Text: err.Error()}
+	}
+	args := []string{"start-dev", req.Issue, "--here"}
+	if !req.Requested {
+		args = append(args, "--workable")
+	}
+	var out strings.Builder
+	res := proc.Cmd{Dir: root, Env: envOf(config), Stdout: &out, Stderr: &out}.Run(self(), args...)
+	said := strings.TrimSpace(out.String())
+	first, _, _ := strings.Cut(said, "\n")
+	if !res.OK() {
+		return reply{Text: lastLine(said)}
+	}
+	// Its new developer is in this machine's presence at once: the scheduler counts it at its next round.
+	d.announceNow()
+	return reply{OK: true, Text: first}
+}
+
+// checkoutOf is the main checkout of a repository on this machine, and the account its developers start on:
+// its tech lead's checkout and account when one is registered here, else a checkout of one of its sessions here,
+// else a clone over SSH in the team's data folder, on the default account.
+func (d *daemonState) checkoutOf(full string) (root, config string, err error) {
+	d.mu.Lock()
+	repos := localRepos(d.roots)
+	lock := d.cloning[full]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		d.cloning[full] = lock
+	}
+	d.mu.Unlock()
+	if r := repos[full]; r != nil {
+		return r.root, r.config, nil
+	}
+	owner, name, _ := strings.Cut(full, "/")
+	dir := filepath.Join(state.TeamData(), "repos", owner, name)
+	lock.Lock()
+	defer lock.Unlock()
+	if fsx.IsDir(filepath.Join(dir, ".git")) {
+		return dir, "", nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", "", err
+	}
+	url := "git@github.com:" + full + ".git"
+	d.say("cloning " + url + " into " + dir)
+	if res := proc.Run("", "git", "clone", "-q", url, dir); !res.OK() {
+		return "", "", fmt.Errorf("%s cannot be cloned here: %s", url, firstLineOf(res))
+	}
+	return dir, "", nil
+}
+
+// requestedStart places a start the user asked for (team start-dev), on the scheduler's machine: ahead of the
+// queue, the issue need not be workable; it is refused when the issue is closed, has a developer or is taken.
+// When its machine (or any eligible one) is not available, it waits.
+func (d *daemonState) requestedStart(req request) reply {
+	if !repo.IsRepoName(req.Repo) {
+		return reply{Text: "unreadable request"}
+	}
+	if _, ok := fsx.Digits(req.Issue); !ok {
+		return reply{Text: "unreadable request"}
+	}
+	issue := cluster.Issue{Repo: req.Repo, Number: req.Issue, On: req.On}
+	n := "#" + req.Issue
+	if s := gh.Run("", "issue", "view", req.Issue, "-R", req.Repo, "--json", "state", "--jq", ".state"); !s.OK() {
+		return reply{Waits: true, Text: n + " waits: GitHub cannot be read (" + firstLineOf(s) + ")"}
+	} else if s.Out() == "CLOSED" {
+		return reply{Text: n + " is closed: no developer starts"}
+	}
+	machines := d.node.Table.All()
+	for _, m := range machines {
+		if m.Developing(req.Repo, req.Issue) {
+			return reply{Text: n + " already has a developer, on " + m.Machine}
+		}
+	}
+	if t := takes(quiet(d.io, nil), &repo.Repo{Full: req.Repo}, req.Issue); len(t) > 0 {
+		return reply{Text: n + " is taken by " + t[0].host}
+	}
+	placed, waiting := cluster.Place([]cluster.Issue{issue}, machines)
+	if len(waiting) > 0 || len(placed) == 0 {
+		if req.On != "" {
+			return reply{Waits: true, Text: n + " waits for " + req.On}
+		}
+		return reply{Waits: true, Text: n + " waits for a machine"}
+	}
+	d.recently(issue.Key())
+	d.say("scheduler: placed " + issue.Key() + " on " + placed[0].Machine + ", as asked")
+	ans := d.assign(placed[0], true)
+	if ans.OK {
+		ans.Text = n + " started on " + placed[0].Machine + ": " + ans.Text
+	} else {
+		ans.Text = n + " not started on " + placed[0].Machine + ": " + ans.Text
+	}
+	return ans
+}
+
+// askStart hands a start the user asked for to the scheduler's machine and returns its answer. One that waits
+// for its machine is kept here (starts.json, when keep), and handed again at each cycle until it is placed.
+func (d *daemonState) askStart(req request, keep bool) reply {
+	sched, ok := cluster.SchedulerOf(d.node.Table.All())
+	var ans reply
+	switch {
+	case !ok || sched.Peer == d.me:
+		ans = d.requestedStart(req)
+	default:
+		id, err := peer.Decode(sched.Peer)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(d.ctx, assignWait+time.Minute)
+			err = d.node.Ask(ctx, id, cluster.ControlProtocol, request{Op: "start", Repo: req.Repo, Issue: req.Issue, On: req.On}, &ans)
+			cancel()
+		}
+		if err != nil {
+			ans = reply{Waits: true, Text: "#" + req.Issue + " waits: the scheduler on " + sched.Machine + " does not answer"}
+		}
+	}
+	switch {
+	case ans.Waits && keep:
+		d.keepStart(req)
+	case !ans.Waits:
+		d.dropStart(req)
+	}
+	return ans
+}
+
+// startsFile is the starts asked here that wait for their machine.
+func startsFile() string { return clusterFile("starts.json") }
+
+// readStarts are the starts waiting.
+func readStarts() []request {
+	var out []request
+	if b, err := os.ReadFile(startsFile()); err == nil {
+		_ = json.Unmarshal(b, &out) // an unreadable file is none waiting
+	}
+	return out
+}
+
+// keepStart keeps a start waiting for its machine, in place of one for the same issue.
+func (d *daemonState) keepStart(req request) {
+	d.startsMu.Lock()
+	defer d.startsMu.Unlock()
+	starts := slices.DeleteFunc(readStarts(), func(r request) bool { return r.Repo == req.Repo && r.Issue == req.Issue })
+	starts = append(starts, request{Op: "start", Repo: req.Repo, Issue: req.Issue, On: req.On})
+	if err := cluster.WriteJSON(startsFile(), starts); err != nil {
+		d.say("the start of " + req.Repo + "#" + req.Issue + " cannot be kept: " + err.Error())
+	}
+}
+
+// dropStart takes a start out of those waiting.
+func (d *daemonState) dropStart(req request) {
+	d.startsMu.Lock()
+	defer d.startsMu.Unlock()
+	starts := readStarts()
+	left := slices.DeleteFunc(slices.Clone(starts), func(r request) bool { return r.Repo == req.Repo && r.Issue == req.Issue })
+	if len(left) == len(starts) {
+		return
+	}
+	if err := cluster.WriteJSON(startsFile(), left); err != nil {
+		d.say("starts.json not written: " + err.Error())
+	}
+}
+
+// sendStarts hands the starts waiting to the scheduler again.
+func (d *daemonState) sendStarts() {
+	for _, req := range readStarts() {
+		if ans := d.askStart(req, false); !ans.Waits {
+			d.say("asked start of " + req.Repo + "#" + req.Issue + ": " + ans.Text)
+		}
+	}
+}

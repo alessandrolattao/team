@@ -331,7 +331,7 @@ func (u *updater) passes(pending []string) {
 //  1. updates the plugin on every Claude Code account the team's sessions here use; when none of them got a new
 //     version, it restarts nothing and ends ("nothing to update"); otherwise the newest installed plugin's
 //     install.sh --if-needed installs that version's binary, which does the rest;
-//  2. restarts on the new version every dispatcher that was running here (a stopped one stays stopped);
+//  2. restarts the daemon on the new version, when it runs (a stopped one stays stopped);
 //  3. waits for every live team session to run the new version. One on a version that reloads it by itself
 //     (reloadsFrom or newer) reloads the plugin in place, between turns, and reads its role's rules again
 //     (hooks/sessions.tsx): the update waits for its version to reach the new one. One on an older version, or
@@ -343,8 +343,8 @@ func (u *updater) passes(pending []string) {
 //     that started the update last; resumed with no flags (a flag would start a copy) and a message with the new
 //     version. One holding the checkout that reloads by itself waits for it too (hooks/sessions.tsx).
 //
-// In steps 2 and 3 a dispatcher or a session already on the newest version is left alone ("already on
-// <version>"): the version a dispatcher runs is its binary's, in dispatcher.version, compared with this binary's;
+// In steps 2 and 3 the daemon or a session already on the newest version is left alone ("already on
+// <version>"): the version the daemon runs is its binary's, in daemon.version, compared with this binary's;
 // a session's is its plugin's, in its folder's version file (hooks/sessions.tsx), compared with the newest
 // plugin installed for its account. A session that reached it during the update, waited for or reloaded before
 // step 3 looked at it, is "now on <version>".
@@ -412,7 +412,7 @@ func update(io run.IO, args []string) error {
 		u.startedOn = args[2]
 		u.noted = true
 	}
-	u.dispatchers()
+	u.daemonStep()
 	u.sessions()
 	io.Println(stamp() + " update done")
 	return nil
@@ -452,7 +452,7 @@ func (u *updater) updatePlugin() bool {
 		c.Run("claude", "plugin", "update", "team@team")
 		io.Println("account " + homeOf(cfg) + ": " + lastLine(said.String()))
 	}
-	// No account got a new version: every session and dispatcher already runs what it can.
+	// No account got a new version: every session and the daemon already run what they can.
 	if installed(list) == before {
 		io.Println("nothing to update")
 		io.Println(stamp() + " update done")
@@ -491,49 +491,33 @@ func (u *updater) updatePlugin() bool {
 	return false
 }
 
-// dispatchers is step 2: the dispatchers that were running here restart on this binary, before the sessions:
-// they do not depend on them, and the sessions may take a while.
-func (u *updater) dispatchers() {
-	for _, repo := range fsx.Glob(filepath.Join(state.TeamState(), "repos", "*")) {
-		if !fsx.IsDir(repo) {
-			continue
-		}
-		key := filepath.Base(repo)
-		pid, ok := fsx.Digits(fsx.Read(filepath.Join(repo, "dispatcher.pid")))
-		if !ok || !pidAlive(int(pid)) {
-			continue
-		}
-		root := fsx.Read(filepath.Join(repo, "dispatcher.root"))
-		cfg := fsx.Read(filepath.Join(repo, "dispatcher.config"))
-		// A dispatcher started by an older version did not record where and on which account it runs: the
-		// repository's tech lead knows.
-		if root == "" {
-			for _, f := range fsx.Glob(filepath.Join(state.SessionsDir(), "*", "status")) {
-				st, _ := state.ReadStatus(filepath.Base(filepath.Dir(f)))
-				if st == nil || fieldOf(st, "role")+" "+strings.ReplaceAll(fieldOf(st, "repo"), "/", "_") != "tech-lead "+key {
-					continue
-				}
-				root = fsx.Read(filepath.Join(filepath.Dir(f), "cwd"))
-				cfg = fsx.Read(filepath.Join(filepath.Dir(f), "config"))
-				break
+// daemonStep is step 2: the daemon restarts on this binary, before the sessions: it does not depend on them,
+// and the sessions may take a while. A daemon stopped (by hand or not) stays stopped; one already on this
+// version is left as it is. The dispatchers of an older version still running here stop: the daemon does their
+// work.
+func (u *updater) daemonStep() {
+	for _, f := range fsx.Glob(filepath.Join(state.TeamState(), "repos", "*", "dispatcher.pid")) {
+		if pid, ok := fsx.Number(f); ok && pidAlive(int(pid)) {
+			if p, err := os.FindProcess(int(pid)); err == nil && p.Signal(syscall.SIGTERM) == nil {
+				u.io.Println("dispatcher " + filepath.Base(filepath.Dir(f)) + ": stopped, the daemon does its work")
 			}
 		}
-		if !fsx.IsDir(root) || state.NewestPlugin(homeOf(cfg)) == "" {
-			u.io.Println("dispatcher " + key + ": left as it is (no folder or plugin)")
-			continue
-		}
-		have := fsx.Read(filepath.Join(repo, "dispatcher.version"))
-		if !state.Behind(have, Version) {
-			u.io.Println("dispatcher " + key + ": already on " + have)
-			continue
-		}
-		u.as(cfg, root).Run(self(), "dispatcher", "stop")
-		var said bytes.Buffer
-		c := u.as(cfg, root)
-		c.Stdout, c.Stderr = &said, &said
-		c.Run(self(), "dispatcher", "start")
-		u.io.Println("dispatcher " + key + ": " + lastLine(said.String()))
+		_ = os.Remove(f) // gone already is fine
 	}
+	if !serviceActive() && !daemonRunning() {
+		u.io.Println("daemon: not running, left as it is")
+		return
+	}
+	have := fsx.Read(clusterFile("daemon.version"))
+	if !state.Behind(have, Version) {
+		u.io.Println("daemon: already on " + have)
+		return
+	}
+	if r := daemonRestart(); !r.OK() {
+		u.io.Println("daemon: not restarted: " + firstLineOf(r))
+		return
+	}
+	u.io.Println("daemon: restarted on team " + Version)
 }
 
 // sessions is step 3: the live sessions. In passes, every 10 seconds: each pass notes the sessions that reached

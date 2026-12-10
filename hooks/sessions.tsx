@@ -44,8 +44,8 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 //   - a prompt the user writes to a team session means working with them, whatever it waited on; a done
 //     session is left as it is.
 //   - in a tech lead it draws the board (/team opens it): the agents of the repository by state, and a
-//     summary with the dispatcher, a process of its own (team dispatcher), which a click on its row
-//     starts when it is stopped, and the repository's mode (team mode). In a session not registered as a tech lead the board says it does not know
+//     summary with the dispatcher, the repository's cycle in the machine's daemon (team daemon, a user service),
+//     whose row a click starts when it is stopped, and the repository's mode (team mode). In a session not registered as a tech lead the board says it does not know
 //     the repository, and how to register.
 //   - in a developer it draws the developer's pane (/team opens it), in the board's look: its issue and the
 //     issue's own GitHub status, its branch with its pushed head, its push to the default branch (team push) with
@@ -56,8 +56,8 @@ import type { Board, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 //     spike has none.
 //   - a tech lead looks every 30 minutes for a newer version of the plugin, published on its repository's
 //     default branch; the board's foot offers it, and a click runs /team:update (team update).
-//   - a tech lead keeps that dispatcher running: stopped (a restart of the machine, a crash), it starts it
-//     again; one the user stopped by hand stays stopped until the user starts it. When the folder the tech lead
+//   - a tech lead keeps the daemon running: stopped (a crash the service did not bring back), it starts its
+//     service again; one the user stopped by hand (team daemon stop) stays stopped until the user starts it. When the folder the tech lead
 //     was registered from (team role's `cwd`) is gone, it cannot, nor can team hook revive bring it back after a
 //     restart: the board says so, and each start it cannot make is a toast, both saying to run /team:tech-lead
 //     from the repository's main checkout.
@@ -68,7 +68,7 @@ const BOARD_EVERY_TICKS = 2
 const ALTERNATE_S = 4
 const DISPATCHER_START_MS = 30000
 const DISPATCHER_ALIVE_S = 660
-// A dispatcher the tech lead could not start is tried again after this long.
+// A daemon the tech lead could not start is tried again after this long.
 const DISPATCHER_RETRY_S = 300
 const UPDATE_CHECK_MS = 30 * 60 * 1000
 const UPDATE_START_MS = 30000
@@ -346,9 +346,10 @@ async function goneCwdOf($: EngineInterface, folder: string): Promise<string> {
   }
 }
 
-// Starts this repository's dispatcher on this machine, when the user clicks its stopped row on the board or
-// the tech lead finds it stopped: a process of its own (team dispatcher), which goes on after this
-// session ends. From a folder that is gone it cannot: a toast says so and what to do.
+// Starts the daemon on this machine, which runs this repository's cycle (the board's dispatcher row), when the
+// user clicks its stopped row on the board or the tech lead finds it stopped: its user service (team daemon
+// start), which goes on after this session ends. From a folder that is gone it cannot: a toast says so and what
+// to do.
 async function startDispatcher($: EngineInterface): Promise<void> {
   if (isStartingDispatcher) {
     return
@@ -362,30 +363,30 @@ async function startDispatcher($: EngineInterface): Promise<void> {
       return
     }
     const cwd = (await readText($, `${folder}/cwd`)) || (await $.session.cwd())
-    const ran = await $.process.run(['team', 'dispatcher', 'start'], { cwd, timeoutMs: DISPATCHER_START_MS })
-    $.ui.toast((ran.exitCode === 0 ? ran.stdout : ran.stderr || ran.stdout).trim() || 'dispatcher: no answer')
+    const ran = await $.process.run(['team', 'daemon', 'start'], { cwd, timeoutMs: DISPATCHER_START_MS })
+    $.ui.toast((ran.exitCode === 0 ? ran.stdout : ran.stderr || ran.stdout).trim() || 'daemon: no answer')
     const status = await readStatus($, folder)
     if (status.repo) {
       await refreshBoard($, status.repo)
     }
   } catch (err) {
     $.ui.log(`dispatcher: ${String(err)}`)
-    $.ui.toast('the dispatcher did not start: see the log in its state folder')
+    $.ui.toast('the daemon did not start: see its log, cluster/daemon.log in the state folder')
   } finally {
     isStartingDispatcher = false
   }
 }
 
-// A tech lead keeps its repository's dispatcher running on this machine: stopped by a restart of the
-// machine or a crash, it starts it again, at most once every few minutes. One the user stopped by hand
-// (dispatcher.stopped, which a start by hand removes) stays stopped: the user starts it again.
+// A tech lead keeps the daemon running on this machine, which runs its repository's cycle: with no recent
+// cycle of the repository, it starts the daemon's service again, at most once every few minutes. One the user
+// stopped by hand (cluster/stopped, which a start by hand removes) stays stopped: the user starts it again.
 async function keepDispatcher($: EngineInterface, repo: string, nowMs: number): Promise<void> {
-  const dir = `${await rootOf($)}/repos/${repo.replace('/', '_')}`
-  const lastCycle = Number(await readText($, `${dir}/dispatcher.alive`)) || 0
+  const root = await rootOf($)
+  const lastCycle = Number(await readText($, `${root}/repos/${repo.replace('/', '_')}/dispatcher.alive`)) || 0
   if (Math.floor(nowMs / 1000) - lastCycle <= DISPATCHER_ALIVE_S) {
     return
   }
-  if ((await readText($, `${dir}/dispatcher.stopped`)) !== '' || nowMs - dispatcherTriedAt < DISPATCHER_RETRY_S * 1000) {
+  if ((await readText($, `${root}/cluster/stopped`)) !== '' || nowMs - dispatcherTriedAt < DISPATCHER_RETRY_S * 1000) {
     return
   }
   dispatcherTriedAt = nowMs
@@ -642,7 +643,7 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
     summary = null
   }
   const now = Math.floor((await $.clock.now()) / 1000)
-  // The dispatcher runs when its last cycle is recent (team dispatcher writes it at each one).
+  // The dispatcher runs when the repository's last cycle is recent (the daemon writes it at each one).
   const lastCycle = Number(await readText($, `${root}/repos/${key}/dispatcher.alive`)) || 0
   const dispatcher = {
     running: now - lastCycle <= DISPATCHER_ALIVE_S,
@@ -1006,7 +1007,7 @@ async function checkLatest($: EngineInterface, nowMs: number): Promise<void> {
 }
 
 // A click on update at the board's foot: /team:update, detached (team update start). It updates the
-// plugin on every account of this machine and restarts on the new version every running dispatcher, then
+// plugin on every account of this machine and restarts the daemon on the new version when it runs, then
 // waits for every live team session to reload it (reloadIfBehind).
 async function startUpdate($: EngineInterface): Promise<void> {
   if (isStartingUpdate) {

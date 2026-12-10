@@ -285,7 +285,7 @@ test('a tech lead registered from a folder that is gone: its board says so and h
   expect(toasts).toContain(
     `The dispatcher cannot start from the folder this tech lead was registered from, which is gone: /home/u/old-name/.claude/worktrees/x. ${fix}`,
   )
-  expect(runs.filter(run => run === 'team dispatcher start')).toEqual([])
+  expect(runs.filter(run => run === 'team daemon start')).toEqual([])
   expect(logs.filter(line => line.startsWith('dispatcher:'))).toEqual([])
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 200 }, surface: 'terminal' })
   const said = await ui.find({ type: 'Text', text: /registered from is gone/ })

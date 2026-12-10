@@ -1,0 +1,142 @@
+package cli
+
+import (
+	"encoding/json"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/alessandrolattao/team/internal/clock"
+	"github.com/alessandrolattao/team/internal/cluster"
+	"github.com/alessandrolattao/team/internal/run"
+)
+
+// askDaemon sends a request to this machine's daemon on its socket and reads its answer, within the time given.
+func askDaemon(req request, within time.Duration) (reply, error) {
+	var ans reply
+	c, err := net.DialTimeout("unix", clusterFile("daemon.sock"), 5*time.Second)
+	if err != nil {
+		return ans, err
+	}
+	defer func() { _ = c.Close() }()          // answered, or the error says why not
+	_ = c.SetDeadline(time.Now().Add(within)) // a socket without deadlines still answers
+	if err := json.NewEncoder(c).Encode(req); err != nil {
+		return ans, err
+	}
+	err = json.NewDecoder(c).Decode(&ans)
+	return ans, err
+}
+
+// noDaemon is the line that says the daemon does not answer on this machine.
+func noDaemon(err error) string {
+	return "the daemon does not answer on this machine (" + err.Error() + "): team daemon status says how it stands, team daemon start starts it"
+}
+
+// clusterCmd is the cluster of the team's machines: one daemon per machine (team daemon), for every
+// repository. From any machine of the cluster:
+//
+//	team cluster list                  each machine: on, paused or gone (and since when), its CPU and RAM, its
+//	                                   developers' issues; here marks this machine, scheduler the one that runs it
+//	team cluster pause [<machine>]     the machine gets no new issue; its sessions finish their work (this
+//	                                   machine when none is named); a restart keeps it paused
+//	team cluster resume [<machine>]    it gets new issues again
+//	team cluster remove <machine>      takes it off the members list on GitHub: no machine talks to it any longer
+//	                                   (its daemon adds it back when it starts again)
+func clusterCmd(io run.IO, args []string) error {
+	const prog = "team cluster"
+	action, err := need(io, prog, args, 0, "list, pause, resume or remove")
+	if err != nil {
+		return err
+	}
+	switch action {
+	case "list":
+		ans, err := askDaemon(request{Op: "list"}, 30*time.Second)
+		if err != nil {
+			return io.Fail(1, noDaemon(err))
+		}
+		for _, l := range clusterLines(ans.Machines, clock.Now()) {
+			io.Println(l)
+		}
+	case "pause", "resume":
+		ans, err := askDaemon(request{Op: action, Machine: arg(args, 1)}, time.Minute)
+		if err != nil {
+			return io.Fail(1, noDaemon(err))
+		}
+		if !ans.OK {
+			return io.Fail(1, ans.Text)
+		}
+		io.Println(ans.Text)
+	case "remove":
+		machine, err := need(io, prog, args, 1, "the machine to take off the list")
+		if err != nil {
+			return err
+		}
+		removed, err := cluster.RemoveMember(api, machine)
+		if err != nil {
+			return io.Fail(1, "the members list cannot be changed: "+err.Error())
+		}
+		if !removed {
+			return io.Fail(1, machine+" is not on the members list")
+		}
+		// The daemon here reads the list again now; the others within a minute.
+		_, _ = askDaemon(request{Op: "members"}, 30*time.Second) // a daemon that does not run reads it when it starts
+		io.Println(machine + " is off the members list: the machines stop talking to it within a minute")
+	default:
+		return io.Fail(2, "usage: team cluster list | pause [<machine>] | resume [<machine>] | remove <machine>")
+	}
+	return nil
+}
+
+// clusterLines are the lines of team cluster list, one per machine, its columns aligned:
+//
+//	box-1a2b     on                 CPU 41% · RAM 62%  team#283  here · scheduler
+//	nuc-9f30     gone since 14:05                      team#281
+func clusterLines(ms []listed, now time.Time) []string {
+	rows := make([][]string, 0, len(ms))
+	for _, m := range ms {
+		status := m.Status
+		if m.Since > 0 {
+			at := time.Unix(m.Since, 0)
+			if now.Sub(at) < 24*time.Hour {
+				status += " since " + at.Format("15:04")
+			} else {
+				status += " since " + at.Format("Jan 2")
+			}
+		}
+		load := ""
+		if m.Presence != nil && m.Status != cluster.Away {
+			load = "CPU " + strconv.FormatFloat(m.Presence.CPU, 'f', 0, 64) + "% · RAM " + strconv.FormatFloat(m.Presence.RAM, 'f', 0, 64) + "%"
+		}
+		var marks []string
+		if m.Here {
+			marks = append(marks, "here")
+		}
+		if m.Scheduler {
+			marks = append(marks, "scheduler")
+		}
+		issues := strings.Join(m.Issues, " ")
+		if issues == "" {
+			issues = "-"
+		}
+		rows = append(rows, []string{m.Machine, status, load, issues, strings.Join(marks, " · ")})
+	}
+	width := make([]int, 5)
+	for _, r := range rows {
+		for i, c := range r {
+			width[i] = max(width[i], len([]rune(c)))
+		}
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		var b strings.Builder
+		for i, c := range r {
+			b.WriteString(c)
+			if i < len(r)-1 {
+				b.WriteString(strings.Repeat(" ", width[i]-len([]rune(c))+2))
+			}
+		}
+		out = append(out, strings.TrimRight(b.String(), " "))
+	}
+	return out
+}

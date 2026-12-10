@@ -39,7 +39,7 @@ function folder(on: On, seed: Record<string, string>, inbox: string[] = []): Map
 type Ran = { exitCode: number; stderr: string }
 
 // What the engine answers beneath the plugins at the start of a session. The processes the module runs (a
-// tech lead starting its dispatcher, a lookup of a comment on GitHub) are recorded, their command lines
+// tech lead starting the daemon, a lookup of a comment on GitHub) are recorded, their command lines
 // joined by spaces, and succeed unless `ran` says otherwise for that command line.
 function engine(on: On, logs: string[] = [], published = '9.9.9', toasts: string[] = [], ran: (run: string) => Ran | undefined = () => undefined): string[] {
   const runs: string[] = []
@@ -1131,7 +1131,7 @@ test('a tech lead the user comes back to after a pause hears that its inbox hold
   expect(contexts[1]).toEqual([])
 })
 
-// A tech lead whose dispatcher had its last cycle an hour ago: stopped by a restart of the machine.
+// A tech lead whose repository had its last cycle in the daemon an hour ago: the daemon is stopped.
 function stoppedDispatcher(on: On, extra: Record<string, string> = {}): void {
   on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
   folder(on, {
@@ -1144,7 +1144,7 @@ function stoppedDispatcher(on: On, extra: Record<string, string> = {}): void {
   })
 }
 
-test('a tech lead starts its stopped dispatcher, and does not try again at once', async ($, on) => {
+test('a tech lead starts the stopped daemon, and does not try again at once', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   stoppedDispatcher(on)
@@ -1154,15 +1154,15 @@ test('a tech lead starts its stopped dispatcher, and does not try again at once'
   await $.session.start(START)
   await clock.advance(4000)
   expect(logs).toEqual([])
-  expect(runs.filter(run => run === 'team dispatcher start').length).toBe(1)
+  expect(runs.filter(run => run === 'team daemon start').length).toBe(1)
   await clock.advance(20000)
   expect(runs.length).toBe(1)
 })
 
-test('a dispatcher the user stopped stays stopped', async ($, on) => {
+test('a daemon the user stopped by hand stays stopped', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
-  stoppedDispatcher(on, { 'dispatcher.stopped': String(NOW / 1000 - 60) })
+  stoppedDispatcher(on, { stopped: String(NOW / 1000 - 60) })
   const runs = engine(on)
 
   await $.session.start(START)

@@ -54,9 +54,17 @@ func queue(io run.IO, _ []string) error {
 	return nil
 }
 
-// queueRows are the rows of the queue, in its order.
-func queueRows(io run.IO) ([]queueRow, error) {
-	res := gh.Run(io.Cwd, "repo", "view", "--json", "nameWithOwner,hasIssuesEnabled", "--jq", `if .hasIssuesEnabled then .nameWithOwner else "disabled " + .nameWithOwner end`)
+// queueRows are the rows of the queue of the repository of io.Cwd, in its order.
+func queueRows(io run.IO) ([]queueRow, error) { return queueRowsOf(io, "") }
+
+// queueRowsOf are the rows of the queue of that repository (<owner>/<name>; "" for the one of io.Cwd), in its
+// order.
+func queueRowsOf(io run.IO, of string) ([]queueRow, error) {
+	view := []string{"repo", "view"}
+	if of != "" {
+		view = append(view, of)
+	}
+	res := gh.Run(io.Cwd, append(view, "--json", "nameWithOwner,hasIssuesEnabled", "--jq", `if .hasIssuesEnabled then .nameWithOwner else "disabled " + .nameWithOwner end`)...)
 	io.ErrRaw(res.Stderr)
 	if !res.OK() {
 		return nil, run.Exit(res.Code)
@@ -110,6 +118,54 @@ func queueRows(io run.IO) ([]queueRow, error) {
 	}
 	sortQueue(rows)
 	return rows, nil
+}
+
+// workableNow tells whether an issue of that repository (<owner>/<name>) is workable as the queue says it
+// (workable, open and assigned to the team's account), read on GitHub now; why says why not.
+func workableNow(io run.IO, full, issue string) (ok bool, why string) {
+	owner, name, _ := strings.Cut(full, "/")
+	user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
+	if !user.OK() {
+		return false, "GitHub cannot be read: " + firstLineOf(user)
+	}
+	const query = `query($owner: String!, $name: String!, $n: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $n) {
+      number
+      title
+      state
+      assignees(first: 20) { nodes { login } }
+      labels(first: 30) { nodes { name } }
+      status { name category { key } }
+      blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
+      issueFieldValues(first: 10) {
+        nodes { ... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } } }
+      }
+    }
+  }
+}`
+	res := gh.Run(io.Cwd, "api", "graphql", "-f", "query="+query, "-F", "owner="+owner, "-F", "name="+name, "-F", "n="+issue,
+		"--jq", ".data.repository.issue")
+	if !res.OK() {
+		return false, "the issue cannot be read: " + firstLineOf(res)
+	}
+	node, err := ojson.Parse([]byte(res.Stdout))
+	if err != nil {
+		return false, "the issue cannot be read"
+	}
+	assigned := false
+	for _, a := range children(node.Get("assignees")) {
+		assigned = assigned || a.String("login") == user.Out()
+	}
+	switch {
+	case node.String("state") != "OPEN":
+		return false, "it is closed"
+	case !assigned:
+		return false, "it is not assigned to " + user.Out()
+	case !rowOf(node, full).Truthy("workable"):
+		return false, "it is not workable (not ready for development, started, blocked or with a question)"
+	}
+	return true, ""
 }
 
 // sortQueue puts the rows in the queue's order: Priority Urgent, High, Medium, Low, then none; oldest first.

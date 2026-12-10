@@ -315,7 +315,7 @@ func mode(io run.IO, args []string) error {
 //	the body, written with the repository's conventions
 //	EOF
 //	--repo <owner/name>   on ANOTHER repository, from a tech lead only: what must become true there, its body
-//	                      signed `<!-- team · tech lead of <this repository> -->`, so its dispatcher wakes its
+//	                      signed `<!-- team · tech lead of <this repository> -->`, so its daemon wakes its
 //	                      tech lead with it. Its technical analysis stays with that tech lead.
 //
 // Prints the new issue's URL.
@@ -378,7 +378,7 @@ func openIssue(io run.IO, args []string) error {
 // ready marks an issue ready for development (label "ready for development", created when missing), or takes
 // it back.
 //
-//	team ready <issue-number>           the issue enters the queue: the dispatcher starts a developer on it
+//	team ready <issue-number>           the issue enters the queue: the scheduler starts a developer on it
 //	team ready --remove <issue-number>  back to the backlog
 //
 // --remove may come anywhere among the arguments. Any other argument is refused with the usage, and nothing
@@ -473,7 +473,7 @@ func asciiLower(s string) string {
 // proposed fix.
 // An open report with the same title gets a comment instead of a second issue. Both go out with the user's
 // GitHub account, so both end with the hidden line team note signs with (`<!-- team · <address> -->`): the
-// plugin repository's dispatcher then knows they are not the user's.
+// plugin repository's daemon then knows they are not the user's.
 //
 //	team report "<title: what went wrong, in English>" <<'EOF'
 //	<what was expected, what happened, which command or step, how to see it again>
@@ -648,7 +648,7 @@ func leave(target, kind, from, body string) error {
 //	...
 //	EOF
 //	--repo <owner/name>   on ANOTHER repository, from a tech lead only: signed `<!-- team · tech lead of <this
-//	                      repository> -->`, so its dispatcher wakes its tech lead with it. Never a `## Technical
+//	                      repository> -->`, so its daemon wakes its tech lead with it. Never a `## Technical
 //	                      decisions` there: that repository's technical analysis is its own tech lead's.
 //	--close               then closes the issue as completed: a developer's last note, what was tried, once the
 //	                      run of its push on the default branch is GREEN or NO CI (team main-ci). Not with --repo.

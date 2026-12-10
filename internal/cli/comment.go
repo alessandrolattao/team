@@ -224,13 +224,13 @@ func comment(io run.IO, args []string) error {
 	var who strings.Builder
 	_ = claim(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: &who, Err: stdio.Discard}, []string{"who", n}) // nobody named when it cannot be read
 	if taken := strings.TrimRight(who.String(), "\n"); taken != "" && taken != machineHost() {
-		io.Println("NOT READ HERE: no developer session of #" + n + " on this machine; #" + n + " is taken by " + taken + ", whose dispatcher delivers it to its developer there.")
+		io.Println("NOT READ HERE: no developer session of #" + n + " on this machine; #" + n + " is taken by " + taken + ", whose daemon delivers it to its developer there.")
 		return nil
 	}
 	nobody := "NOT READ YET: no developer session of #" + n + " is running, so nobody reads this comment now"
 	rows, err := queueRows(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: stdio.Discard, Err: stdio.Discard})
 	if err != nil {
-		io.Println(nobody + "; whether the dispatcher starts one could not be read (team queue failed).")
+		io.Println(nobody + "; whether the scheduler starts one could not be read (team queue failed).")
 		return nil
 	}
 	want, _ := strconv.ParseInt(n, 10, 64)
@@ -242,7 +242,7 @@ func comment(io run.IO, args []string) error {
 		}
 	}
 	if row != nil && row.Get("workable") == true {
-		io.Println(nobody + ". The dispatcher starts one, which reads it: #" + n + " is workable.")
+		io.Println(nobody + ". The scheduler starts one, which reads it: #" + n + " is workable.")
 		return nil
 	}
 	// Why not: what the queue says of the issue, or why it does not list it (it lists only the open issues
@@ -256,7 +256,7 @@ func comment(io run.IO, args []string) error {
 	default:
 		why = "not assigned to " + login
 	}
-	io.Println(nobody + ", and the dispatcher does not start one (" + why + ": not workable); team start-dev " + n + " starts one.")
+	io.Println(nobody + ", and the scheduler does not start one (" + why + ": not workable); team start-dev " + n + " starts one.")
 	return nil
 }
 
