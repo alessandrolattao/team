@@ -12,8 +12,8 @@ var (
 	eventName   = regexp.MustCompile(`^[a-z_]+$`)
 )
 
-// pushTrigger tells whether a workflow file runs on a push to a branch. It answers "no" when its top-level on:
-// surely has no push trigger, or a push trigger that runs only on the push of a tag (onlyTags), "push"
+// pushTrigger tells whether a workflow file runs on a push, and which. It answers "no" when its top-level on:
+// surely has no push trigger, "tags" when its push trigger runs only on the push of a tag (onlyTags), "push"
 // otherwise: a push trigger with any other filters (they are not interpreted further), or a file it cannot read,
 // so that NO CI comes only from knowing there is none. It reads on: in its three forms, on its own line or under
 // it: a name (on: push), a list (on: [push, pull_request], or one item per line) and a map (on: with a push: key
@@ -44,12 +44,12 @@ func pushTrigger(yaml string) string {
 			return flow(v, i, lines)
 		}
 		if v != "" {
-			return answerOf(event(v))
+			return answerOf(event(v), false)
 		}
 		// Under on:, a list or a map in brackets, or, at its first indentation, the items of a list or the keys
 		// of a map, as its first line says. In a map, a list written there, at the indentation of its key
 		// (schedule: then - cron: ...), belongs to that key: its items are not events.
-		indent, events, push, listed := -1, 0, false, false
+		indent, events, push, tags, listed := -1, 0, false, false, false
 		for j := i + 1; j < len(lines); j++ {
 			child := at(j)
 			item := bare(child)
@@ -77,19 +77,24 @@ func pushTrigger(yaml string) string {
 			}
 			k, v, _ := strings.Cut(item, ":")
 			if k = bare(k); k == "push" && onlyTags(filterKeys(bare(v), j, depth, lines)) {
+				tags = true
 				continue
 			}
 			push = push || event(k)
 		}
-		return answerOf(events == 0 || push)
+		return answerOf(events == 0 || push, tags)
 	}
 	return "push"
 }
 
-// answerOf is pushTrigger's answer for whether there may be a push trigger.
-func answerOf(push bool) string {
-	if push {
+// answerOf is pushTrigger's answer: push when there may be a push trigger that runs on a push to a branch, tags
+// when the push trigger runs only on the push of a tag, no when there is none.
+func answerOf(push, tags bool) string {
+	switch {
+	case push:
 		return "push"
+	case tags:
+		return "tags"
 	}
 	return "no"
 }
@@ -124,22 +129,23 @@ func opens(t string) bool {
 	return strings.HasPrefix(t, "[") || strings.HasPrefix(t, "{")
 }
 
-// flow tells whether push is in the list or the map in brackets that starts with t, on line at, read over the
-// lines after it up to its closing bracket. In a map it reads its keys, a push whose filters keep it to tags
-// (onlyTags) left out; a map it cannot read, as a list, counts as push when the word is anywhere in it.
+// flow is pushTrigger's answer for the list or the map in brackets that starts with t, on line at, read over the
+// lines after it up to its closing bracket. In a map it reads its keys, and a push's filters (onlyTags); a map it
+// cannot read, as a list, counts as push when the word is anywhere in it.
 func flow(t string, at int, lines []string) string {
 	t = bracketed(t, at, lines)
 	if entries, ok := flowMap(t); ok {
-		push := false
+		push, tags := false, false
 		for _, e := range entries {
 			if e.key == "push" && onlyTags(flowKeys(e.value)) {
+				tags = true
 				continue
 			}
 			push = push || event(e.key)
 		}
-		return answerOf(push)
+		return answerOf(push, tags)
 	}
-	return answerOf(pushWord.MatchString(" " + t + " "))
+	return answerOf(pushWord.MatchString(" "+t+" "), false)
 }
 
 // bracketed is the list or the map in brackets that starts with t, on line at, read over the lines after it up

@@ -52,16 +52,17 @@ func (l runList) superseded() bool { return len(l) > 0 && l.count(notCancelled) 
 
 // ciRun is one team main-ci: what it follows and how it says it.
 type ciRun struct {
-	io    run.IO
-	r     *repo.Repo
-	me    string
-	base  string
-	first string          // the commit the push or the merge brought
-	sha   string          // the commit followed: first, or the newest of the branch once every run of first was cancelled
-	way   string          // push or merge
-	did   string          // what the developer did, as its state says it
-	whole string          // what to give team main-ci again
-	ctx   context.Context // with --wait, ended by a HUP, an INT or a TERM
+	io     run.IO
+	r      *repo.Repo
+	me     string
+	remote string // the repository's remote, where the default branch and its tags are
+	base   string
+	first  string          // the commit the push or the merge brought
+	sha    string          // the commit followed: first, or the newest of the branch once every run of first was cancelled
+	way    string          // push or merge
+	did    string          // what the developer did, as its state says it
+	whole  string          // what to give team main-ci again
+	ctx    context.Context // with --wait, ended by a HUP, an INT or a TERM
 	// since: when the 5 minutes for a first run of the commit followed start: the push or the merge for the
 	// commit it brought, the moment it starts following it for a newer one.
 	since int64
@@ -100,12 +101,12 @@ func (c *ciRun) runs() (runList, bool) {
 	return out, true
 }
 
-// pushWorkflow tells whether an active workflow file of the repository (.github/workflows/*) runs on a push to
-// the branch: its on: on the branch has a push trigger, whatever its filters but tags alone (pushTrigger). A
-// release's workflow, on tags only, does not count: it runs on no push to a branch, and its tag's run is still
-// found by its commit. GitHub's dynamic workflows (Pages build, CodeQL default setup, Dependabot, Copilot) have
-// no file and do not count. A read that fails counts as such a workflow: NO CI comes only from knowing there is
-// none.
+// pushWorkflow tells whether an active workflow file of the repository (.github/workflows/*) runs on the push
+// of the commit followed: its on: on the branch has a push trigger, whatever its filters (pushTrigger), but one
+// on tags alone (a release's workflow) counts only when the remote has a tag on that commit (tagged): a release's
+// push follows its tag's run, found by its commit, and an ordinary push gets NO CI at once. GitHub's dynamic
+// workflows (Pages build, CodeQL default setup, Dependabot, Copilot) have no file and do not count. A read that
+// fails counts as such a workflow: NO CI comes only from knowing there is none.
 func (c *ciRun) pushWorkflow() bool {
 	res := gh.Run(c.io.Cwd, "workflow", "list", "--limit", "1000", "--json", "id,path,state")
 	if !res.OK() {
@@ -139,7 +140,31 @@ func (c *ciRun) pushWorkflow() bool {
 	}
 	for _, id := range ids {
 		yaml := gh.Run(c.io.Cwd, "workflow", "view", id, "--yaml", "--ref", c.base)
-		if !yaml.OK() || pushTrigger(yaml.Out()) != "no" {
+		if !yaml.OK() {
+			return true
+		}
+		switch pushTrigger(yaml.Out()) {
+		case "no":
+		case "tags":
+			if c.tagged() {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// tagged tells whether the remote has a tag on the commit followed, as git ls-remote lists them: a lightweight
+// tag's line names the commit, an annotated tag's ^{} line too. A list it cannot read counts as a tag.
+func (c *ciRun) tagged() bool {
+	res := proc.Run(c.io.Cwd, "git", "ls-remote", "--tags", c.remote)
+	if !res.OK() {
+		return true
+	}
+	for line := range strings.SplitSeq(res.Stdout, "\n") {
+		if sha, _, _ := strings.Cut(line, "\t"); sha == c.sha {
 			return true
 		}
 	}
@@ -168,8 +193,9 @@ func (c *ciRun) pushWorkflow() bool {
 // when all of them were, the newest commit of the branch, which holds the change, is followed instead, with or
 // without --wait: the answer is then that commit's (PENDING while its runs go). A commit whose runs were all
 // cancelled is never GREEN.
-// A repository with no workflow that runs on a push to a branch gets NO CI at once, without waiting: the work
-// ends with the push or the merge, as with GREEN. With --wait, so does a commit with no run 5 minutes after the
+// A repository with no workflow that runs on the push gets NO CI at once, without waiting: the work ends with
+// the push or the merge, as with GREEN. A workflow on the push of tags alone (a release's) runs on it only when
+// the commit carries a tag on the remote (team push --tag, team merge --tag). With --wait, so does a commit with no run 5 minutes after the
 // push or the merge, whatever the workflow files say (a push trigger whose filters leave this push out): none
 // will start.
 // The same holds for the newest commit it follows once every run of the commit was cancelled, 5 minutes after
@@ -198,7 +224,7 @@ func mainCI(io run.IO, args []string) error {
 	if !ok {
 		return run.Exit(1)
 	}
-	c := &ciRun{io: io, r: r, me: session()}
+	c := &ciRun{io: io, r: r, me: session(), remote: remote}
 	// at: when the commit reached the branch, in seconds, so the 5 minutes never start before. its and fix: how
 	// the answers say it.
 	var at, its, fix string

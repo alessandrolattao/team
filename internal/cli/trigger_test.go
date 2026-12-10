@@ -2,7 +2,8 @@ package cli
 
 import "testing"
 
-// The workflow files team main-ci reads a push trigger from, as GitHub writes them.
+// The workflow files team main-ci reads a push trigger from, as GitHub writes them: none, one on tags alone, or
+// any other.
 func TestPushTrigger(t *testing.T) {
 	cases := []struct{ name, yaml, want string }{
 		{"a name", "on: push\n", "push"},
@@ -22,18 +23,18 @@ func TestPushTrigger(t *testing.T) {
 		{"push with branches alone counts", "on:\n  push:\n    branches: [main]\n", "push"},
 		{"push with no filter counts", "on:\n  push:\n  workflow_dispatch:\n", "push"},
 		{"push with an empty value counts", "on:\n  push: ~\n", "push"},
-		{"push with tags alone runs only on tags: no", "on:\n  push:\n    tags: [\"v*\"]\n  workflow_dispatch:\n    inputs:\n      dry_run:\n        type: boolean\njobs:\n  release:\n", "no"},
-		{"tags-ignore alone too", "on:\n  push:\n    tags-ignore:\n      - nightly\n", "no"},
-		{"tags with its list at its own indentation, a comment among the filters", "on:\n  push:\n    # branches: [main]\n    tags:\n    - v*\n", "no"},
+		{"push with tags alone runs only on tags", "on:\n  push:\n    tags: [\"v*\"]\n  workflow_dispatch:\n    inputs:\n      dry_run:\n        type: boolean\njobs:\n  release:\n", "tags"},
+		{"tags-ignore alone too", "on:\n  push:\n    tags-ignore:\n      - nightly\n", "tags"},
+		{"tags with its list at its own indentation, a comment among the filters", "on:\n  push:\n    # branches: [main]\n    tags:\n    - v*\n", "tags"},
 		{"push with a list under it is no filter: it counts", "on:\n  push:\n    - tags\n", "push"},
-		{"push with its filters in brackets on its line", "on:\n  push: {tags: [v*]}\n  workflow_dispatch:\n", "no"},
+		{"push with its filters in brackets on its line", "on:\n  push: {tags: [v*]}\n  workflow_dispatch:\n", "tags"},
 		{"and over several lines, with a branch filter", "on:\n  push: {tags: [v*],\n    branches: [main]}\n", "push"},
-		{"a map on on:'s line, push with tags alone", "on: {push: {tags: ['v*', \"x,y\"]}, workflow_dispatch: {}}\n", "no"},
+		{"a map on on:'s line, push with tags alone", "on: {push: {tags: ['v*', \"x,y\"]}, workflow_dispatch: {}}\n", "tags"},
 		{"a map on on:'s line, push with tags and paths", "on: {push: {tags: [v*], paths: [x]}}\n", "push"},
 		{"a map on on:'s line, push with no filter", "on: {push, pull_request}\n", "push"},
 		{"a map on on:'s line with no push, the word only in a filter", "on: {pull_request: {branches: [push]}}\n", "no"},
 		{"a map on on:'s line it cannot read: push when the word is in it", "on: {push: {tags: [v*]}} x\n", "push"},
-		{"a map under on:, push with tags alone", "on:\n  {push: {tags: [v*]},\n   workflow_dispatch: {}}\njobs:\n", "no"},
+		{"a map under on:, push with tags alone", "on:\n  {push: {tags: [v*]},\n   workflow_dispatch: {}}\njobs:\n", "tags"},
 		{"a map with no push: neither a deeper key nor a later block counts", "on:\n  # push: off\n  pull_request:\n    branches: [push]\n  schedule:\n    - cron: x\njobs:\n  push:\n", "no"},
 		{"no on: it cannot tell, so push", "name: x\njobs:\n", "push"},
 		{"an alias: it cannot tell, so push", "on: *triggers\n", "push"},

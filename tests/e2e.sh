@@ -3136,10 +3136,10 @@ sleep 0.5
 echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
 ended "$mpid"
 ok "a run that appears within the 5 minutes: followed" "$code $(cut -c1-18 "$T/main-ci.out")" "0 GREEN main $p"
-# Pushed 6 minutes ago, and the only push workflow filters on tags: no run starts for this push.
+# Pushed 6 minutes ago, and the only push workflow filters on other branches: no run starts for this push.
 pushed_ago 360
 echo '[]' >"$G/runs"
-printf "name: int\non:\n  push:\n    tags: ['int-*']\n  workflow_dispatch:\n" >"$G/workflow-1.yml"
+printf "name: int\non:\n  push:\n    branches: ['release/**']\n  workflow_dispatch:\n" >"$G/workflow-1.yml"
 ok "no run of the commit pushed 5 minutes after the push: NO CI" "$(within 10 team main-ci "$P" --wait)" "NO CI main $p: no workflow run started for this push"
 ok "with exit 0" "$(cat "$T/within.code")" "0"
 ok "and the state says it" "$(st "$CI" detail)" "pushed $p to main, no CI"
@@ -3160,12 +3160,19 @@ ok "and without --wait too" "$(team main-ci "$P")" "NO CI main $p: no workflow r
 echo '[{"id":2,"name":"pr","path":".github/workflows/pr.yml","state":"active"},{"id":3,"name":"Dependabot Updates","path":"dynamic/dependabot/dependabot-updates","state":"active"},{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"disabled_manually"}]' >"$G/workflows"
 printf 'name: pr\non: [pull_request, workflow_dispatch]\n' >"$G/workflow-2.yml"
 ok "workflows on other events, a dynamic one and a disabled one on push: NO CI" "$(within 10 team main-ci "$P" --wait)" "NO CI main $p: no workflow runs on main"
-# A release's workflow, on the push of tags alone (and by hand), runs on no push to a branch.
+# A release's workflow, on the push of tags alone (and by hand), runs on no push to a branch: only on a commit
+# with a tag on the remote, as the one pushed with its tag (v1.0.1, by team push --tag), not on the one before it.
+untagged=$(git rev-parse "$P~1")
+u=${untagged%"${untagged#???????}"}
 echo '[{"id":5,"name":"release","path":".github/workflows/release.yml","state":"active"}]' >"$G/workflows"
 printf 'name: release\non:\n  push:\n    tags: ["v*"]\n  workflow_dispatch:\n    inputs:\n      dry_run:\n        type: boolean\n' >"$G/workflow-5.yml"
-ok "only a release's workflow, on tags: NO CI at once for a push to a branch" "$(within 10 team main-ci "$P" --wait)" "NO CI main $p: no workflow runs on main"
+ok "only a release's workflow, on tags, and a commit with no tag: NO CI at once" "$(within 10 team main-ci "$untagged" --wait)" "NO CI main $u: no workflow runs on main"
+ok "a commit with its tag on the remote, no run yet: it waits for the tag's run" "$(within 2 team main-ci "$P" --wait)" "TIMEOUT"
+echo '[{"status":"completed","conclusion":"success","workflowName":"release","url":"u5"}]' >"$G/runs"
+ok "and the tag's run, followed: GREEN" "$(within 10 team main-ci "$P" --wait | cut -c1-18)" "GREEN main $p"
+echo '[]' >"$G/runs"
 printf 'name: release\non:\n  push:\n    tags: ["v*"]\n    paths: [cmd/**]\n' >"$G/workflow-5.yml"
-ok "on tags and paths, it may run on the branch: it waits" "$(within 2 team main-ci "$P" --wait)" "TIMEOUT"
+ok "on tags and paths, it may run on the branch: it waits for a commit with no tag" "$(within 2 team main-ci "$untagged" --wait)" "TIMEOUT"
 echo '[{"id":2,"name":"pr","path":".github/workflows/pr.yml","state":"active"},{"id":4,"name":"gone","path":".github/workflows/gone.yml","state":"active"}]' >"$G/workflows"
 ok "a workflow file that cannot be read: it waits" "$(within 2 team main-ci "$P" --wait)" "TIMEOUT"
 touch "$G/workflows-broken"
