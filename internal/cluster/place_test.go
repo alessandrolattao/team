@@ -105,6 +105,13 @@ func TestPlaceSkipsAnIssueWithADeveloperOnAMachineOnOrPaused(t *testing.T) {
 	if got := where(placed); !slices.Equal(got, []string{"6@b"}) || len(waiting) != 0 {
 		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
 	}
+	// On a machine that is on, the lightest one: still not placed again, on it or on another machine.
+	on := machine("on", "P3", 0, 0, 0)
+	on.Repos[0].Sessions = []Session{{Role: "dev", Issue: "7", State: "working"}}
+	placed, waiting = Place(issues("7", "8"), []Seen{machine("c", "P4", 99, 99, 9), on})
+	if got := where(placed); !slices.Equal(got, []string{"8@on"}) || len(waiting) != 0 {
+		t.Fatalf("with its developer on a machine on: placed %v waiting %v", got, numbers(waiting))
+	}
 }
 
 // A gone machine's last presence still lists the developer of an issue the user released from it (a takeover):
