@@ -46,11 +46,20 @@ func (d *daemonState) recently(key string) bool {
 	return false
 }
 
-// unplace forgets that the issue was placed: refused or lost, the next cycle tries again.
-func (d *daemonState) unplace(key string) {
+// unplace forgets that the issue was placed: refused or lost, the next cycle tries again, on another machine
+// than the one that refused it or lost its take (cluster.RefusedFor).
+func (d *daemonState) unplace(key, peerID string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.placed, key)
+	d.refused.Refuse(key, peerID, clock.Now())
+}
+
+// refusals are the machines that refused an issue lately, or lost its take, as of now.
+func (d *daemonState) refusals() cluster.Refusals {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.refused.Clone()
 }
 
 // priorityRank orders the queue's priorities: Urgent, High, Medium, Low, none.
@@ -134,7 +143,7 @@ func (d *daemonState) schedule() {
 			fresh = append(fresh, i)
 		}
 	}
-	placed, _ := cluster.Place(fresh, machines)
+	placed, _ := cluster.Place(fresh, machines, d.refusals(), clock.Now())
 	for _, a := range placed {
 		if d.recently(a.Issue.Key()) {
 			continue
@@ -145,7 +154,7 @@ func (d *daemonState) schedule() {
 }
 
 // assign sends the assignment to its machine (this one too) and waits for its answer; refused or lost, the
-// issue is tried again at the next cycle.
+// issue is tried again at the next cycle, on another machine for a while.
 func (d *daemonState) assign(a cluster.Assignment, requested bool) reply {
 	req := assignment{Repo: a.Issue.Repo, Issue: a.Issue.Number, Requested: requested}
 	var ans reply
@@ -164,7 +173,7 @@ func (d *daemonState) assign(a cluster.Assignment, requested bool) reply {
 		d.say("scheduler: " + a.Issue.Key() + " on " + a.Machine + ": " + ans.Text)
 	} else {
 		d.say("scheduler: " + a.Issue.Key() + " not started on " + a.Machine + ": " + ans.Text)
-		d.unplace(a.Issue.Key())
+		d.unplace(a.Issue.Key(), a.Peer)
 	}
 	return ans
 }
@@ -268,7 +277,7 @@ func (d *daemonState) requestedStart(req request) reply {
 	if t := takes(quiet(d.io, nil), &repo.Repo{Full: req.Repo}, req.Issue); len(t) > 0 {
 		return reply{Text: n + " is taken by " + t[0].host}
 	}
-	placed, waiting := cluster.Place([]cluster.Issue{issue}, machines)
+	placed, waiting := cluster.Place([]cluster.Issue{issue}, machines, d.refusals(), clock.Now())
 	if len(waiting) > 0 || len(placed) == 0 {
 		if req.On != "" {
 			return reply{Waits: true, Text: n + " waits for " + req.On}

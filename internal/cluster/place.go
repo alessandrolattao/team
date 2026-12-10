@@ -2,8 +2,10 @@ package cluster
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Issue is an issue to place: its repository (<owner>/<name>) and number, and for a start the user asked for,
@@ -17,6 +19,46 @@ type Issue struct {
 // Key is the issue as <owner>/<name>#<number>.
 func (i Issue) Key() string { return i.Repo + "#" + i.Number }
 
+// RefusedFor is how long a machine that refused an issue, or lost its take, is not picked again for that issue.
+const RefusedFor = 10 * time.Minute
+
+// Refusals are the machines that refused an issue, or lost its take, and when: by the issue's key, then by peer ID.
+type Refusals map[string]map[string]time.Time
+
+// Refuse records that the machine refused the issue, or lost its take, at that time; the refusals older than
+// RefusedFor go.
+func (r Refusals) Refuse(key, peerID string, at time.Time) {
+	for k, by := range r {
+		for p, t := range by {
+			if at.Sub(t) >= RefusedFor {
+				delete(by, p)
+			}
+		}
+		if len(by) == 0 {
+			delete(r, k)
+		}
+	}
+	if r[key] == nil {
+		r[key] = map[string]time.Time{}
+	}
+	r[key][peerID] = at
+}
+
+// Holds tells whether the machine refused the issue, or lost its take, less than RefusedFor before now.
+func (r Refusals) Holds(key, peerID string, now time.Time) bool {
+	at, ok := r[key][peerID]
+	return ok && now.Sub(at) < RefusedFor
+}
+
+// Clone is a copy of the refusals, for a reader while the writer goes on.
+func (r Refusals) Clone() Refusals {
+	out := Refusals{}
+	for k, by := range r {
+		out[k] = maps.Clone(by)
+	}
+	return out
+}
+
 // Assignment is an issue placed on a machine.
 type Assignment struct {
 	Issue   Issue
@@ -25,7 +67,7 @@ type Assignment struct {
 }
 
 // Place places the issues, in their order (the starts asked for first, then each repository's queue), and says
-// which wait. Pure: what the machines announced in, the assignments out.
+// which wait. Pure: what the machines announced and the refusals as of now in, the assignments out.
 //
 //   - An issue a developer already works on, on a machine on or paused, is not placed. A gone machine's issues
 //     stay In progress on GitHub, out of the queue, until the user releases one (a takeover): placed then.
@@ -33,10 +75,10 @@ type Assignment struct {
 //     unknown.
 //   - Any other goes to the eligible machine with the fewest live sessions, then the lowest CPU, then the lowest
 //     RAM (then the lowest peer ID, so every machine would choose alike); each issue placed counts as one more
-//     live session of its machine for the next ones. Eligible: on (not paused, not gone), and the account a
-//     developer of that repository starts on there has not run out its 5-hour window. With none eligible it
-//     waits.
-func Place(issues []Issue, machines []Seen) (placed []Assignment, waiting []Issue) {
+//     live session of its machine for the next ones. Eligible: on (not paused, not gone), the account a
+//     developer of that repository starts on there has not run out its 5-hour window, and the machine has not
+//     refused the issue, or lost its take, in the last RefusedFor. With none eligible it waits.
+func Place(issues []Issue, machines []Seen, refused Refusals, now time.Time) (placed []Assignment, waiting []Issue) {
 	live := map[string]int{}
 	for _, m := range machines {
 		live[m.Peer] = m.Live()
@@ -71,6 +113,9 @@ func Place(issues []Issue, machines []Seen) (placed []Assignment, waiting []Issu
 				continue
 			}
 			if a := m.AccountFor(i.Repo); a != nil && a.H5.RunOut() {
+				continue
+			}
+			if refused.Holds(i.Key(), m.Peer, now) {
 				continue
 			}
 			if best == nil || lighter(m, best, live) {

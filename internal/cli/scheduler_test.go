@@ -97,7 +97,7 @@ func TestClusterLines(t *testing.T) {
 func TestPlacedWindow(t *testing.T) {
 	fake := clock.NewFake(time.Date(2026, 5, 10, 15, 0, 0, 0, time.UTC))
 	defer clock.Use(fake)()
-	d := &daemonState{placed: map[string]time.Time{}}
+	d := &daemonState{placed: map[string]time.Time{}, refused: cluster.Refusals{}}
 	if d.recently("acme/a#1") {
 		t.Fatal("an issue never placed counts as placed")
 	}
@@ -109,9 +109,17 @@ func TestPlacedWindow(t *testing.T) {
 	if d.recently("acme/a#1") {
 		t.Fatal("an issue placed 5 minutes ago is still held")
 	}
-	d.unplace("acme/a#1")
+	d.unplace("acme/a#1", "P1")
 	if d.recently("acme/a#1") {
 		t.Fatal("an issue refused is still held")
+	}
+	// The machine that refused it is not picked again for it for a while.
+	if r := d.refusals(); !r.Holds("acme/a#1", "P1", fake.Now()) || r.Holds("acme/a#1", "P2", fake.Now()) {
+		t.Fatalf("refusals after one by P1: %v", r)
+	}
+	fake.Advance(cluster.RefusedFor)
+	if d.refusals().Holds("acme/a#1", "P1", fake.Now()) {
+		t.Fatal("a refusal still holds after cluster.RefusedFor")
 	}
 }
 

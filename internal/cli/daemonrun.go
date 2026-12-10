@@ -87,6 +87,7 @@ type daemonState struct {
 	agents   map[string][]*ojson.Object // the agent lists, by account
 	roots    map[string]string          // folder -> main checkout
 	placed   map[string]time.Time       // issues placed lately, by <repo>#<n>
+	refused  cluster.Refusals           // the machines that refused an issue lately, or lost its take
 	cloning  map[string]*sync.Mutex     // one clone at a time per repository
 	knownWas string
 
@@ -142,7 +143,7 @@ func daemonRun(io run.IO) error {
 	ctx, stop := signal.NotifyContext(io.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	d := &daemonState{io: io, ctx: ctx, name: machineHost(), log: logFile, agents: map[string][]*ojson.Object{},
-		roots: map[string]string{}, placed: map[string]time.Time{}, cloning: map[string]*sync.Mutex{}, announce: make(chan struct{}, 1)}
+		roots: map[string]string{}, placed: map[string]time.Time{}, refused: cluster.Refusals{}, cloning: map[string]*sync.Mutex{}, announce: make(chan struct{}, 1)}
 	if err := d.start(); err != nil {
 		d.say("the daemon did not start: " + err.Error())
 		return io.Fail(1, "the daemon did not start: "+err.Error())
