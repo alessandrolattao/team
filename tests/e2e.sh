@@ -2763,6 +2763,18 @@ waits 10 eval '! kill -0 "$p" 2>/dev/null'
 mv "$P" "$P.away"
 waits 45 eval '[ "$(status_of box-g box-f)" = gone ]'
 waits 30 eval '[ "$(untrusted_on box-g box-g)" = test/repo ]'
+# A folder that is not a checkout at that path: box-g cannot host test/repo there, and lists it among those only,
+# not among those without workspace trust too: there is nothing to trust until the path is a checkout.
+# cannot_on <machine> <of>: the repositories that machine sees the other one list as those it cannot host.
+cannot_on() { view "$1" "[.members[] | select(.machine == \"$2\") | .presence.cannot_host[]?] | join(\" \")"; }
+mkdir -p "$P"
+touch "$P/notes"
+waits 30 eval '[ "$(cannot_on box-g box-g)" = test/repo ]'
+out=$(as_machine box-g team cluster list)
+ok "a folder that is not a checkout at the path: box-g lists test/repo among those it cannot host, not without workspace trust, and team cluster list gives no command for it" "$(cannot_on box-g box-g) | $(untrusted_on box-g box-g) | $(view box-g '[.members[] | select(.machine == "box-g") | .no_trust[]?] | length') | $(printf '%s\n' "$out" | awk '/^[^ ]/ { g = ($1 == "box-g") } g && /^  no trust on / { n++ } END { print n + 0 }')" "test/repo |  | 0 | 0"
+rm -r "$P"
+waits 30 eval '[ -z "$(cannot_on box-g box-g)" ] && [ "$(untrusted_on box-g box-g)" = test/repo ]'
+ok "the folder gone, box-g can host test/repo at the path again, and lists it without workspace trust" "$(cannot_on box-g box-g) | $(untrusted_on box-g box-g)" " | test/repo"
 out=$(cd "$ROOT" && as_machine box-g team start-dev 77 --on box-g 2>&1); code=$?
 ok "team start-dev --on a machine without workspace trust on the repository waits, says why, and is kept" "$code | $out | $(jq -r '.[] | .repo + "#" + .issue + " on " + .on' "$M/box-g/state/team/cluster/starts.json" 2>/dev/null)" "0 | #77 waits for box-g: no workspace trust on test/repo for the account ~/.claude-test | test/repo#77 on box-g"
 ok "box-g's daemon log says it has no checkout at that path" "$(dlog box-g | grep -c "^.* test/repo: box-g gets none of its issues: no checkout of it at $P\$")" "1"

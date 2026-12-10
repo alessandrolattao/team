@@ -293,11 +293,17 @@ func untrustedOf(repos map[string]*localRepo, known map[string]string, m account
 // presenceOf is the presence of this machine: its name, version, state and load, its accounts (as accountsOf
 // carries them), for each repository with a session here its live sessions, the addresses of its sessions not
 // done, its checkout and that checkout's path, the repositories whose path it cannot host, and those without
-// workspace trust here (untrustedOf). agents are the agent lists by account.
+// workspace trust here (untrustedOf) among the others: a path it cannot host is no checkout, so nothing to trust
+// until it is one. agents are the agent lists by account.
 func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*ojson.Object, accts []cluster.Account, cannotHost, untrusted []string) cluster.Presence {
 	cpu, ram := cluster.Load()
 	p := cluster.Presence{Machine: name, Version: Version, State: cluster.On, CPU: cpu, RAM: ram, Accounts: accts,
-		Repos: []cluster.RepoLoad{}, CannotHost: cannotHost, Untrusted: untrusted}
+		Repos: []cluster.RepoLoad{}, CannotHost: cannotHost}
+	for _, full := range untrusted {
+		if p.CanHost(full) {
+			p.Untrusted = append(p.Untrusted, full)
+		}
+	}
 	if fsx.IsFile(clusterFile("paused")) {
 		p.State = cluster.Paused
 	}

@@ -102,6 +102,16 @@ func TestUntrustedOf(t *testing.T) {
 	}
 }
 
+// A repository whose path this machine cannot host is listed among those only, not among those without workspace
+// trust too: there is nothing to trust until its path is a checkout.
+func TestPresenceOfCannotHost(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	p := presenceOf("box-a", nil, nil, nil, []string{"acme/widgets", "Solo/Away"}, []string{"acme/gadgets", "acme/widgets", "solo/away"})
+	if !slices.Equal(p.CannotHost, []string{"acme/widgets", "Solo/Away"}) || !slices.Equal(p.Untrusted, []string{"acme/gadgets"}) {
+		t.Errorf("cannot_host %v, untrusted %v", p.CannotHost, p.Untrusted)
+	}
+}
+
 // Under a machine, each repository it lists without workspace trust, with the command that gives it, for the
 // account it starts that repository's developers on, at the main checkout it starts them in.
 func TestNoTrustOf(t *testing.T) {
