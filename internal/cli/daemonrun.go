@@ -22,7 +22,6 @@ import (
 	"github.com/alessandrolattao/team/internal/cluster"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/gh"
-	"github.com/alessandrolattao/team/internal/messages"
 	"github.com/alessandrolattao/team/internal/ojson"
 	"github.com/alessandrolattao/team/internal/proc"
 	"github.com/alessandrolattao/team/internal/run"
@@ -31,27 +30,22 @@ import (
 
 // request is what a team command asks the daemon on its socket, and what a daemon asks another one on
 // /team/control/1: the cluster's machines (list), a pause or a resume of a machine, the members list read again
-// (members), a start the user asked for (start), the delivery of a message written here (deliver), the
-// messages of an issue (messages: the other machines' on the socket, a machine's own on /team/control/1).
+// (members), a start the user asked for (start).
 type request struct {
 	Op      string `json:"op"`
 	Machine string `json:"machine,omitempty"`
 	Repo    string `json:"repo,omitempty"`
 	Issue   string `json:"issue,omitempty"`
 	On      string `json:"on,omitempty"`
-	ID      string `json:"id,omitempty"`
 }
 
-// reply is the daemon's answer: whether it was done, whether a start or a message waits for its machine (for a
-// message, Nobody while no machine has its recipient), what to say, for list the machines, for messages the
-// messages.
+// reply is the daemon's answer: whether it was done, whether a start waits for its machine, what to say, and
+// for list the machines.
 type reply struct {
-	OK       bool               `json:"ok"`
-	Waits    bool               `json:"waits,omitempty"`
-	Nobody   bool               `json:"nobody,omitempty"`
-	Text     string             `json:"text"`
-	Machines []listed           `json:"machines,omitempty"`
-	Messages []messages.Message `json:"messages,omitempty"`
+	OK       bool     `json:"ok"`
+	Waits    bool     `json:"waits,omitempty"`
+	Text     string   `json:"text"`
+	Machines []listed `json:"machines,omitempty"`
 }
 
 // listed is one machine of the cluster as team cluster list shows it and cluster.json keeps it.
@@ -103,10 +97,6 @@ type daemonState struct {
 	handing  sync.Mutex // held while the starts waiting are handed to the scheduler
 	starting sync.Mutex // held while a developer starts on this machine
 	announce chan struct{}
-
-	storeMu    sync.Mutex
-	messages   *messages.Store // this machine's store of messages, once opened
-	delivering sync.Mutex      // held while messages written here are delivered
 }
 
 // say writes a line in the daemon's log, with the time.
@@ -163,11 +153,6 @@ func daemonRun(io run.IO) error {
 		return io.Fail(1, "the daemon did not start: "+err.Error())
 	}
 	defer func() { _ = d.node.Host.Close() }() // the process ends either way
-	defer func() {
-		if st := d.store(); st != nil {
-			_ = st.Close() // the process ends either way
-		}
-	}()
 	d.stopDispatchers()
 	sock, err := d.listen()
 	if err != nil {
@@ -221,7 +206,6 @@ func (d *daemonState) start() error {
 	}})
 	d.node.Handle(d.ctx, cluster.AssignProtocol, d.onAssign)
 	d.node.Handle(d.ctx, cluster.ControlProtocol, d.onControl)
-	d.node.Handle(d.ctx, cluster.MessageProtocol, d.onMessage)
 	if os.Getenv("TEAM_MDNS") != "off" {
 		if _, err := d.node.FindByMDNS(d.ctx); err != nil {
 			d.say("mDNS does not run, only the known addresses are dialled: " + err.Error())
@@ -311,7 +295,7 @@ func (d *daemonState) announceNow() {
 }
 
 // presenceLoop announces this machine's presence every 10 seconds (and at once when asked), dials the members
-// not connected, writes cluster.json and the known addresses, and tries again the messages waiting here.
+// not connected, and writes cluster.json and the known addresses.
 func (d *daemonState) presenceLoop() {
 	for {
 		d.mu.Lock()
@@ -324,8 +308,6 @@ func (d *daemonState) presenceLoop() {
 		}
 		go d.node.Dial(d.ctx, d.memberPeers(), 5*time.Second)
 		d.writeCluster()
-		// The messages waiting here: a machine of their recipients may be back.
-		go d.deliverPending()
 		// The next round: after cluster.Every, or at once when asked.
 		round, next := context.WithCancel(d.ctx)
 		go func() {
@@ -397,9 +379,8 @@ func (d *daemonState) writeCluster() {
 }
 
 // cycles is the daemon's minute (DAEMON_CYCLE, in seconds, for the tests): the members list, every
-// repository's cycle here, the starts waiting (handed to the scheduler beside it), the messages waiting here for
-// an agent of a closed issue (dropped), and the scheduler when this machine runs it, once it has heard the
-// others.
+// repository's cycle here, the starts waiting (handed to the scheduler beside it), and the scheduler when this
+// machine runs it, once it has heard the others.
 func (d *daemonState) cycles() error {
 	path := self()
 	for {
@@ -414,7 +395,6 @@ func (d *daemonState) cycles() error {
 		d.repoCycles()
 		alive()
 		d.handStarts(d.sendStarts)
-		d.dropClosed()
 		if s, ok := cluster.SchedulerOf(d.node.Table.All()); ok && s.Peer == d.me && d.heardOthers() {
 			d.schedule()
 		}
@@ -547,10 +527,6 @@ func (d *daemonState) serve(c net.Conn) {
 		ans = reply{OK: true, Text: "the members list is read again"}
 	case "start":
 		ans = d.askStart(req, true)
-	case "deliver":
-		ans = d.deliverAsked(req.ID)
-	case "messages":
-		ans = d.othersMessages(req)
 	default:
 		ans = reply{Text: "unknown request " + req.Op}
 	}
@@ -602,8 +578,8 @@ func (d *daemonState) setPaused(paused bool) reply {
 	return reply{OK: true, Text: text}
 }
 
-// onControl answers a request of another machine on /team/control/1: a pause, a resume, a start the user asked
-// for on that machine, for the scheduler, or the messages of an issue this machine has.
+// onControl answers a request of another machine on /team/control/1: a pause, a resume, or a start the user
+// asked for on that machine, for the scheduler.
 func (d *daemonState) onControl(_ context.Context, from peer.ID, raw json.RawMessage) any {
 	var req request
 	if err := json.Unmarshal(raw, &req); err != nil {
@@ -615,8 +591,6 @@ func (d *daemonState) onControl(_ context.Context, from peer.ID, raw json.RawMes
 		return d.setPaused(req.Op == "pause")
 	case "start":
 		return d.requestedStart(req)
-	case "messages":
-		return d.localMessages(req)
 	}
 	return reply{Text: "unknown request " + req.Op}
 }

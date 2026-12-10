@@ -45,11 +45,9 @@ func headerOf(from, to string, fyi bool) string {
 	return h
 }
 
-// comment writes to a session of the team about an issue or a pull request of this repository: a message
-// between the cluster's machines (messages.go) for the questions to the tech lead from a developer, a reviewer or
-// a QA agent, the tech lead's to them, and what a reviewer and its developer say each other; a comment on GitHub
-// for any other, which stays on the issue for whoever comes next. Either wakes its recipient
-// (hooks/sessions.tsx).
+// comment writes a comment to a session of the team, on an issue or a pull request of this repository. The team
+// talks there: the comment wakes its recipient (hooks/sessions.tsx), and stays on the issue for whoever comes
+// next.
 //
 //	team comment <issue-or-pr> <to> [--fyi] [--repo <owner/name>] <<'EOF'
 //	the message
@@ -60,8 +58,7 @@ func headerOf(from, to string, fyi bool) string {
 // (another repository's, from a tech lead only: also left in its inbox, team tell).
 // --fyi: an answer is not expected; the comment sets no wait.
 // --repo <owner/name>: on ANOTHER repository's issue, from a tech lead only, to its tech lead only.
-// Prints the comment's link; for a message, how it is read whole (team messages <issue> · <id>) and where it
-// went or what it waits for. A comment or a message to a developer no session reads says whether one starts.
+// Prints the comment's link. A comment to a developer that is not running says whether one starts.
 func comment(io run.IO, args []string) error {
 	const prog = "team comment"
 	usage := func() error {
@@ -162,11 +159,6 @@ func comment(io run.IO, args []string) error {
 	}
 
 	issue := r.ThreadOf(target)
-	// Between the machines, not on GitHub: the questions to the tech lead and its answers, a reviewer and its
-	// developer.
-	if address := recipientAddress(to, issue, ""); to != "you" && overP2P(myRole, repo.ToString(state.Status(me).Get("issue")), address) {
-		return commentOverP2P(io, r, me, from, address, issue, body, fyi)
-	}
 	user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
 	io.ErrRaw(user.Stderr)
 	if !user.OK() {
@@ -184,7 +176,13 @@ func comment(io run.IO, args []string) error {
 	io.Println(link)
 	state.CommentedOn(me, issue, address)
 
-	first := firstFilled(body)
+	first := ""
+	for l := range strings.SplitSeq(body, "\n") {
+		if !blankLine.MatchString(l) {
+			first = l
+			break
+		}
+	}
 	if to == "you" {
 		if err := ensureLabel(io, r, "question", "d876e3", "Waiting for an answer from the assignee"); err != nil {
 			return err
@@ -202,7 +200,8 @@ func comment(io run.IO, args []string) error {
 				})
 			}
 		} else {
-			waitOn(me, address, first)
+			state.Set(me, "others", "waits for "+address+": "+first)
+			state.StatusSet(me, func(o *ojson.Object) { o.Set("waits_on", address) })
 		}
 	}
 	if other != "" {
@@ -221,55 +220,6 @@ func comment(io run.IO, args []string) error {
 			return nil
 		}
 	}
-	return whoReads(io, n, login, "comment")
-}
-
-// firstFilled is the text's first line with something on it, "" with none.
-func firstFilled(text string) string {
-	for l := range strings.SplitSeq(text, "\n") {
-		if !blankLine.MatchString(l) {
-			return l
-		}
-	}
-	return ""
-}
-
-// waitOn sets the session's wait on that address, which its answer ends (hooks/sessions.tsx).
-func waitOn(me, address, first string) {
-	state.Set(me, "others", "waits for "+address+": "+first)
-	state.StatusSet(me, func(o *ojson.Object) { o.Set("waits_on", address) })
-}
-
-// commentOverP2P sends the message to its recipient's machines instead of GitHub (messages.go): it is kept here
-// and the daemon delivers it, or keeps it until a machine of its recipient is on. It prints how the message is
-// read whole (team messages <issue> · <id>) and where it went; for one to a developer no machine has, whether one
-// starts.
-func commentOverP2P(io run.IO, r *repo.Repo, me, from, address, issue, body string, fyi bool) error {
-	m, err := newMessage(r, issue, from, address, body, fyi)
-	if err != nil {
-		return io.Fail(1, err.Error())
-	}
-	ans, err := sendMessage(m)
-	if err != nil {
-		return io.Fail(1, "the message is not sent: "+err.Error())
-	}
-	io.Println(m.Link())
-	io.Println(ans.Text)
-	state.CommentedOn(me, issue, address)
-	if me != "" && !fyi {
-		waitOn(me, address, firstFilled(body))
-	}
-	n, ok := strings.CutPrefix(address, "dev #")
-	if !ok || !ans.Nobody {
-		return nil
-	}
-	user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
-	return whoReads(io, n, user.Out(), "message")
-}
-
-// whoReads says, of a comment or a message (what) to the developer of issue n that no session reads now,
-// whether the scheduler starts one, which reads it: as team queue says of the issue.
-func whoReads(io run.IO, n, login, what string) error {
 	// The sessions folder is this machine's: an issue another machine took (team claim) has its developer there.
 	var who strings.Builder
 	_ = claim(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: &who, Err: stdio.Discard}, []string{"who", n}) // nobody named when it cannot be read
@@ -277,7 +227,7 @@ func whoReads(io run.IO, n, login, what string) error {
 		io.Println("NOT READ HERE: no developer session of #" + n + " on this machine; #" + n + " is taken by " + taken + ", whose daemon delivers it to its developer there.")
 		return nil
 	}
-	nobody := "NOT READ YET: no developer session of #" + n + " is running, so nobody reads this " + what + " now"
+	nobody := "NOT READ YET: no developer session of #" + n + " is running, so nobody reads this comment now"
 	rows, err := queueRows(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: stdio.Discard, Err: stdio.Discard})
 	if err != nil {
 		io.Println(nobody + "; whether the scheduler starts one could not be read (team queue failed).")
