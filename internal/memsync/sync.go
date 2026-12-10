@@ -13,6 +13,8 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/alessandrolattao/team/internal/clock"
+	"github.com/alessandrolattao/team/internal/cluster"
+	"github.com/alessandrolattao/team/internal/fsx"
 )
 
 // Quiet is how long a file goes without a change before its change is sent.
@@ -125,7 +127,7 @@ func memoryOf(folder, project string) string {
 
 // save writes the index. The caller holds s.mu.
 func (s *Syncer) save() {
-	if err := writeJSON(s.cfg.Path, s.store); err != nil {
+	if err := cluster.WriteJSON(s.cfg.Path, s.store); err != nil {
 		s.cfg.Log("memory: " + filepath.Base(s.cfg.Path) + " not written: " + err.Error())
 	}
 }
@@ -180,14 +182,14 @@ func (s *Syncer) scan(ctx context.Context, account string) {
 		return
 	}
 	projects := projectsOf(folder)
-	if isDir(projects) {
+	if fsx.IsDir(projects) {
 		s.watch(projects)
 	}
 	seen := map[string]bool{}
 	dirs, _ := os.ReadDir(projects) // an account with no projects folder has no memory
 	for _, d := range dirs {
 		mem := filepath.Join(projects, d.Name(), "memory")
-		if !d.IsDir() || !isDir(mem) {
+		if !d.IsDir() || !fsx.IsDir(mem) {
 			continue
 		}
 		s.watch(mem)
@@ -543,7 +545,7 @@ func (s *Syncer) received(from, machine string, f File) Answer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	folder := s.accounts[f.Account]
-	if folder == "" || !isDir(folder) {
+	if folder == "" || !fsx.IsDir(folder) {
 		return Answer{OK: true, Outcome: OutSkip}
 	}
 	path := filepath.Join(memoryOf(folder, f.Project), f.Name)
@@ -712,10 +714,4 @@ func (s *Syncer) Tick(ctx context.Context) {
 	for _, p := range due {
 		go s.ExchangeWith(ctx, p)
 	}
-}
-
-// isDir tells whether the path is a folder.
-func isDir(path string) bool {
-	st, err := os.Stat(path)
-	return err == nil && st.IsDir()
 }

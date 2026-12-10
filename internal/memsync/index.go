@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -153,19 +152,3 @@ func validPart(s string) bool {
 
 // errPart is a file whose project or name the sync does not write.
 var errPart = errors.New("not a file directly in a memory folder")
-
-// writeJSON writes a value as indented JSON in one step: written whole under another name, then renamed.
-func writeJSON(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + "." + strconv.Itoa(os.Getpid())
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return errors.Join(err, os.Remove(tmp))
-	}
-	return nil
-}
