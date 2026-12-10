@@ -59,7 +59,8 @@ type cycle struct {
 //  1. hands each new GitHub comment of the repository (not an edit of an older one) to the session it is
 //     written to, but not to a developer, reviewer or QA agent started after it, and what another repository's
 //     tech lead writes here (a comment or a new issue, signed `<!-- team · tech lead of <owner/name> -->`) to
-//     this repository's tech lead;
+//     this repository's tech lead; every comment it reads, whoever wrote it, it keeps in messages.jsonl, for team
+//     messages -f;
 //
 //  2. turns a question an agent left in its own chat, unanswered for 5 minutes, into a comment to the
 //     repository's tech lead;
@@ -239,14 +240,20 @@ func cursorOf(path string) string {
 func (c *cycle) listing(cursor, env, endpoint, filter string) (string, bool) {
 	since := cursorOf(cursor)
 	_ = fsx.Write(cursor+".next", utcNow()+"\n") // the rename below then fails, and the cursor stays
-	res := proc.Cmd{Dir: c.io.Cwd, Env: proc.Set(os.Environ(), env, since)}.
-		Run("gh", "api", "--paginate", "repos/"+c.r.Full+"/"+endpoint+"since="+since+"&per_page=100", "--jq", filter)
+	res := listSince(c.io.Cwd, c.r.Full, env, endpoint, filter, since)
 	if !res.OK() {
 		_ = os.Remove(cursor + ".next") // none is fine
 		return "", false
 	}
 	_ = os.Rename(cursor+".next", cursor) // read again next time
 	return res.Stdout, true
+}
+
+// listSince reads one of a repository's listings since that time (UTC, as GitHub writes it), through the
+// filter, the time given to it in the environment variable named env.
+func listSince(dir, full, env, endpoint, filter, since string) proc.Result {
+	return proc.Cmd{Dir: dir, Env: proc.Set(os.Environ(), env, since)}.
+		Run("gh", "api", "--paginate", "repos/"+full+"/"+endpoint+"since="+since+"&per_page=100", "--jq", filter)
 }
 
 // seenBefore tells whether the id is in the file of those handled, and adds it when it is not.
@@ -271,6 +278,8 @@ func (c *cycle) comments() {
 		if cid == "" || seenBefore(seen, cid) {
 			continue
 		}
+		// Every comment read is a message of the team, whoever wrote it: team messages -f prints it.
+		keepMessage(messageOf(c.r.Full, f))
 		// The team writes and reads with the user's own account: only its comments are listened to, so nobody
 		// else can pass for a session or the user. Anyone else's comment wakes nobody.
 		if author != c.login {
@@ -278,10 +287,7 @@ func (c *cycle) comments() {
 		}
 		issue = c.r.IssueOf(issue, link)
 		// A machine taking or releasing the issue (team claim): no message for anyone.
-		if rest, ok := strings.CutPrefix(first, "**dispatcher · "); ok && strings.Contains(rest, "** takes #") {
-			continue
-		}
-		if strings.HasPrefix(first, "**") && strings.Contains(first[2:], "** releases #") {
+		if isTake(first) {
 			continue
 		}
 		from, to, text := "", "", first

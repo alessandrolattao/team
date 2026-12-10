@@ -143,6 +143,9 @@ func daemonRun(io run.IO) error {
 	if fsx.IsFile(logPath) {
 		keepLast(logPath, 1000)
 	}
+	if fsx.IsFile(messagesFile()) {
+		keepLast(messagesFile(), 10000)
+	}
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return io.Fail(1, err.Error())

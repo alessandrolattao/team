@@ -64,6 +64,7 @@ func Root() *cobra.Command {
 		command("issue-status", "Sets an issue's own status, and its cards' on the project boards", issueStatus),
 		command("main-ci", "Follows the CI and deploy runs of a push or a merge", mainCI),
 		command("mentions", "The comments written to this tech lead not answered yet", mentions),
+		command("messages", "The history of the team's messages, or the live stream with -f", messages),
 		command("memory", "The accounts' memory sync on this machine: status", memoryCmd),
 		command("merge", "Merges the pull request of an issue with the label pr", merge),
 		command("mode", "How the issues of this repository reach its default branch", mode),

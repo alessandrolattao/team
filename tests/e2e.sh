@@ -9,12 +9,14 @@ S="$T/state/team/sessions"
 R="$T/state/team/repos/test_repo"
 spk=""
 busy=""
-# On the way out, even after a failure: the daemons started here stop, a spike or a busy session's toucher
-# left running is killed, and the temporary folder goes.
+fol=""
+# On the way out, even after a failure: the daemons started here stop, a spike, a busy session's toucher or a
+# team messages -f left running is killed, and the temporary folder goes.
 cleanup() {
 	cd / || true
 	[ -z "$spk" ] || kill "$spk" 2>/dev/null
 	[ -z "$busy" ] || kill "$busy" 2>/dev/null
+	[ -z "$fol" ] || kill "$fol" 2>/dev/null
 	for f in "$T"/state/team/cluster/daemon.pid "$T"/m/*/state/team/cluster/daemon.pid; do
 		pid=$(cat "$f" 2>/dev/null || true)
 		case "$pid" in "" | *[!0-9]*) continue ;; esac
@@ -236,6 +238,8 @@ case "$*" in
 	[ ! -f "$G/state-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	if [ -f "$G/closed-$3" ]; then echo CLOSED; else echo OPEN; fi ;;
 "api --paginate repos/test/repo/issues/comments?since="*"per_page=100") cat "$G/mentions.json" 2>/dev/null || echo '[]' ;;
+# broken/repo: GitHub fails to list its comments.
+"api --paginate repos/broken/repo/issues/comments?since="*) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;;
 # The issues updated since the dispatcher's cursor, through the caller's --jq filter.
 "api --paginate repos/test/repo/issues?state=all&since="*) [ ! -f "$G/repo-issues.json" ] || jq -r "$5" "$G/repo-issues.json" ;;
 "api --paginate repos/test/repo/issues/comments?since="*)
@@ -2444,6 +2448,10 @@ waits 20 eval 'dlog box-e | grep -q " listening on "'
 start_daemon box-d "$(addr box-e)" 300
 waits 60 eval 'lists box-d box-e "tech lead" && lists box-e box-d "dev #75" && read_once box-d && read_once box-e'
 ok "each machine's presence names its sessions, where the nudges for them go" "$(lists box-d box-e 'tech lead' && echo yes) $(lists box-e box-d 'dev #75' && echo yes)" "yes yes"
+# team messages -f --nudges on box-e, from now on: what its daemon reads, and the nudges it gets.
+XDG_STATE_HOME="$M/box-e/state" XDG_DATA_HOME="$M/box-e/data" TEAM_MACHINE=box-e team messages -f --nudges >"$M/box-e/follow.out" 2>&1 &
+fol=$!
+sleep 1.5
 
 # team agents, on either machine: both machines, each with its live sessions, their state and stage as the board
 # names them, read from the presences; the three machines of the section before, still on the members list and
@@ -2467,6 +2475,16 @@ waits 10 eval 'wake_of box-e "$TLE" | grep -q "porta ascolta"'
 ok "nudged, the tech lead's machine reads it at once: woken within seconds, long before its 5-minute cycle" "$(wake_of box-e "$TLE")" "dev #75 on #75${tab}Su quale porta ascolta il servizio 75?${tab}$link"
 waits 5 eval 'dlog box-d | grep -q "nudge for tech lead of test/repo#75 to box-e: "'
 ok "the daemon that sent the nudge logs where it went, the one that got it what it does" "$(dlog box-d | grep -c '^.* nudge for tech lead of test/repo#75 to box-e: box-e reads the comments of test/repo$') $(dlog box-e | grep -c '^.* nudge for test/repo#75 from box-d: box-e reads the comments of test/repo$')" "1 1"
+# untimed <lines>: the lines without their time, `<date> <time> · `.
+untimed() { printf '%s\n' "$1" | sed 's/^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] · //'; }
+waits 10 eval 'grep -q "porta ascolta" "$M/box-e/follow.out" && grep -q " · nudge · " "$M/box-e/follow.out"'
+ok "team messages -f --nudges: the message as soon as the nudge has it read, with who writes to whom, and the nudge (in the order they came)" \
+	"$(untimed "$(cat "$M/box-e/follow.out")" | sort)" "nudge · test/repo#75 from box-d: box-e reads the comments of test/repo
+test/repo#75 · dev #75 → tech lead · Su quale porta ascolta il servizio 75? · $link"
+kill "$fol" 2>/dev/null
+waits 10 eval '! kill -0 "$fol" 2>/dev/null'
+ok "-f ends on a signal" "$(kill -0 "$fol" 2>/dev/null && echo running || echo ended)" "ended"
+fol=""
 
 out=$(echo "La 4000" | as_session box-e "$TLE" team comment 75 dev)
 link=$(link_of_last)
@@ -2519,6 +2537,74 @@ for m in box-d box-e; do
 	waits 10 eval '! kill -0 "$p" 2>/dev/null'
 done
 dump_logs "$failed_before" box-d box-e
+printf '%s\n' "$saved_queue" >"$G/queue"
+rm -f "$G/live-comments"
+
+echo "== team messages: the team's messages from GitHub, live as the daemon reads them, and the nudges"
+# box-d and box-e as the section before left them, their daemons stopped: the developer of #75 on box-d, the tech
+# lead on box-e, the comments written on #75 on the fake GitHub, and the nudges in their daemons' logs.
+saved_queue=$(cat "$G/queue")
+: >"$G/queue"
+echo 75 >"$G/live-comments"
+failed_before=$fail
+# links_75: the links of the comments written on #75, in the order they were written.
+links_75() { for f in "$G/comments/75."*; do echo "${f##*.}"; done | sort -n | sed 's|^|https://github.com/test/repo/issues/75#issuecomment-|'; }
+out=$(as_machine box-e team messages); code=$?
+ok "team messages: every comment of the repositories of this machine in the last 24 hours, from GitHub, oldest first" "$code | $(printf '%s\n' "$out" | sed 's/.* · //')" "0 | $(links_75)"
+ok "each with its time, its repository and issue, who writes to whom from the team's header, its first line; a note as its signer's" \
+	"$(printf '%s\n' "$out" | head -3 | grep -c '^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] · ') | $(untimed "$out" | head -3 | sed 's/ · https:.*//' | paste -sd'|' -)" \
+	"3 | test/repo#75 · dev #75 → tech lead · Su quale porta ascolta il servizio 75?|test/repo#75 · tech lead → dev #75 · La 4000|test/repo#75 · tech lead (note) · Nota per il registro"
+out=$(as_machine box-z team messages); code=$?
+ok "on a machine with no session of any repository: it says so" "$code | $out" "0 | no repository has a session on this machine"
+out=$(as_machine box-z team messages --repo test/repo --since 2h); code=$?
+ok "--repo: that repository's, wherever it is worked on" "$code | $(printf '%s\n' "$out" | sed 's/.* · //')" "0 | $(links_75)"
+out=$(as_machine box-z team messages --repo test/repo --since "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+1H +%Y-%m-%dT%H:%M:%SZ)"); code=$?
+ok "--since a date: none written after it" "$code | $out" "0 | "
+out=$(as_machine box-z team messages --repo broken/repo 2>&1 >/dev/null); code=$?
+ok "a repository whose comments cannot be read: it says which, and fails" "$code | $out" "1 | the comments of broken/repo cannot be read: HTTP 502: Bad Gateway"
+
+out=$(as_machine box-d team messages --nudges); code=$?
+# The nudge comes after the message it is for: in the same second as a later message, after that one too.
+ok "--nudges: the nudges this machine's daemon sent, from its log, in their place by time, after the message they are for" \
+	"$code | $(untimed "$out" | sed 's/ · https:.*//' | grep -F -e 'Su quale porta ascolta il servizio 75?' -e 'nudge · tech lead of test/repo#75 to box-e: ' | head -2)" "0 | test/repo#75 · dev #75 → tech lead · Su quale porta ascolta il servizio 75?
+nudge · tech lead of test/repo#75 to box-e: box-e reads the comments of test/repo"
+out=$(as_machine box-e team messages --nudges --repo broken/repo 2>/dev/null)
+ok "--nudges with --repo: only that repository's nudges" "$(printf '%s\n' "$out" | grep -c ' · nudge · ')" "0"
+ok "without --nudges, the messages only" "$(as_machine box-d team messages | grep -c ' · nudge · ')" "0"
+
+# -f with box-e's daemon alone, its minute 2 seconds long: a comment nobody nudges is printed once that minute
+# reads it.
+start_daemon box-e "" 2
+waits 20 eval '[ "$(as_machine box-e team daemon status | cut -d" " -f1)" = running ]'
+# kept_75: how many comments of #75 box-e's daemon keeps in messages.jsonl, and how many there are on GitHub.
+kept_75() { echo "$(grep -c '"issue":"75"' "$M/box-e/state/team/messages.jsonl") $(ls "$G/comments/75."* | wc -l | tr -d ' ')"; }
+waits 20 eval '[ "$(kept_75 | cut -d" " -f1)" = "$(kept_75 | cut -d" " -f2)" ]'
+ok "the daemon keeps each comment it reads in messages.jsonl, once, the one written while it was stopped too" "$(kept_75 | awk '{print ($1 == $2) ? "all" : $1 " of " $2}') $(tail -1 "$M/box-e/state/team/messages.jsonl" | jq -r '.second // .first')" "all Daemon fermo"
+XDG_STATE_HOME="$M/box-e/state" XDG_DATA_HOME="$M/box-e/data" TEAM_MACHINE=box-e team messages -f >"$M/box-e/follow.out" 2>&1 &
+fol=$!
+sleep 1.5
+ok "team messages -f prints nothing read before it started" "$(cat "$M/box-e/follow.out")" ""
+# The user writes on GitHub, nobody nudges: box-e's daemon reads it at its next minute.
+printf 'Scritto sul web\n' >"$T/tmp/web"
+gh api repos/test/repo/issues/75/comments -F body=@"$T/tmp/web" >/dev/null
+link=$(link_of_last)
+waits 10 eval 'grep -q "Scritto sul web" "$M/box-e/follow.out"'
+sleep 3
+ok "a comment written after it started: printed once the daemon reads it, within a minute, once; a comment with no header by its author's login" "$(untimed "$(cat "$M/box-e/follow.out")")" "test/repo#75 · tester · Scritto sul web · $link"
+ok "messages.jsonl keeps it once, whatever minutes read the comments after it" "$(grep -c "\"link\":\"$link\"" "$M/box-e/state/team/messages.jsonl")" "1"
+kill "$fol" 2>/dev/null
+waits 10 eval '! kill -0 "$fol" 2>/dev/null'
+fol=""
+p=$(cat "$M/box-e/state/team/cluster/daemon.pid" 2>/dev/null)
+[ -z "$p" ] || kill "$p" 2>/dev/null
+p=$(cat "$M/box-e/pid")
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+out=$(as_machine box-e team messages -f 2>&1); code=$?
+ok "-f with the daemon not running: it says so and ends" "$code | $out" "1 | the daemon does not run on this machine, so nothing is read: team daemon status says how it stands, team daemon start starts it"
+out=$(as_machine box-e team messages -f --since 2h 2>&1); code=$?
+ok "-f with --since: refused with the usage" "$code | $out" "2 | -f prints what the daemon reads from now on: no --since with it
+usage: team messages [-f] [--repo <owner/name>] [--since <2h|3d|date>] [--nudges]"
+dump_logs "$failed_before" box-e
 printf '%s\n' "$saved_queue" >"$G/queue"
 rm -f "$G/live-comments"
 

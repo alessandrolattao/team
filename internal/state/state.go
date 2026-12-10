@@ -9,6 +9,7 @@
 //	                              leads: hooks/sessions.tsx, team mentions), `base` and `remote` (the default
 //	                              branch and the git remote of the repository), and `mode` (how its issues
 //	                              reach the default branch, team mode)
+//	<team state>/messages.jsonl   each comment the daemon reads, as it reads it (team messages -f)
 //	<team data>/                  what is kept: the tech leads' notes, spike reports, other repositories' messages
 //
 // The status of a session is one JSON object, written by the CLI and the hooks module, never by the model:
