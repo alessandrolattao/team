@@ -96,7 +96,8 @@ func TestPlaceUsesTheTechLeadsAccount(t *testing.T) {
 	}
 }
 
-func TestPlaceSkipsAnIssueWithADeveloperAnywhere(t *testing.T) {
+// An issue whose developer lives on a machine on or paused is not placed again.
+func TestPlaceSkipsAnIssueWithADeveloperOnAMachineOnOrPaused(t *testing.T) {
 	paused := machine("paused", "P1", 0, 0, 0)
 	paused.Status = Paused
 	paused.Repos[0].Sessions = []Session{{Role: "dev", Issue: "5", State: "working"}}

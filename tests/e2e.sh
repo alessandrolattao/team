@@ -2199,6 +2199,15 @@ waits 15 eval 'view "$sched" "[.members[] | select(.machine == \"box-c\") | .iss
 out=$(cd "$ROOT" && as_machine box-b team start-dev 74 2>&1); code=$?
 ok "a start of an issue with a developer is refused, wherever it runs" "$code | $out" "1 | #74 already has a developer, on box-c"
 
+# A tech lead of test/repo on a machine that is not the scheduler's, in its clone: whichever machine has the lowest
+# peer ID (random keys) and dies next, a tech lead of it stays on, for the scheduler to read its queue.
+tl2=box-b
+[ "$sched" != box-b ] || tl2=box-c
+TLB=11111111-0000-0000-0000-00000000000b
+(cd "$M/$tl2/data/team/repos/test/repo" && as_machine "$tl2" team role "$TLB" tech-lead >/dev/null)
+waits 30 eval '[ "$(view "$sched" "[.members[] | select(.machine == \"$tl2\") | .presence.repos[] | select(.repo == \"test/repo\") | .tech_lead] | any")" = true ]'
+ok "a tech lead registered in a machine's clone: its presence says so" "$(view "$sched" "[.members[] | select(.machine == \"$tl2\") | .presence.repos[] | select(.repo == \"test/repo\") | .tech_lead] | any")" "true"
+
 # The scheduler's machine dies: the others see it gone, keep its issues on it, and the next lowest peer ID
 # schedules.
 spid=$(cat "$M/$sched/state/team/cluster/daemon.pid")
