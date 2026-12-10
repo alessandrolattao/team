@@ -36,10 +36,10 @@ const BOARD: Board = {
   cluster: {
     running: true,
     machines: [
-      { name: 'fedora-1a2b', status: 'on', since: ago(300), here: true, scheduler: true, cpu: 41.3, ram: 62, issues: ['#283'], checkout: { holder: '', queue: [] } },
-      { name: 'nuc-9f30', status: 'gone', since: ago(12), here: false, scheduler: false, cpu: 9, ram: 30, issues: ['#281'], checkout: { holder: 'dev #281', queue: [] } },
-      { name: 'ryzen-7c1e', status: 'on', since: ago(60), here: false, scheduler: false, cpu: 78.4, ram: 85.2, issues: ['#280', '#284', '#286'], checkout: { holder: 'dev #286', queue: ['dev #284'] } },
-      { name: 'thinkpad-x1', status: 'paused', since: ago(5), here: false, scheduler: false, cpu: 12, ram: 40, issues: ['#279'], checkout: { holder: 'qa #279', queue: [] } },
+      { name: 'fedora-1a2b', status: 'on', since: ago(300), here: true, scheduler: true, cpu: 41.3, ram: 62, issues: ['#283'], checkout: { holder: '', queue: [] }, trust: '' },
+      { name: 'nuc-9f30', status: 'gone', since: ago(12), here: false, scheduler: false, cpu: 9, ram: 30, issues: ['#281'], checkout: { holder: 'dev #281', queue: [] }, trust: '' },
+      { name: 'ryzen-7c1e', status: 'on', since: ago(60), here: false, scheduler: false, cpu: 78.4, ram: 85.2, issues: ['#280', '#284', '#286'], checkout: { holder: 'dev #286', queue: ['dev #284'] }, trust: '' },
+      { name: 'thinkpad-x1', status: 'paused', since: ago(5), here: false, scheduler: false, cpu: 12, ram: 40, issues: ['#279'], checkout: { holder: 'qa #279', queue: [] }, trust: '' },
     ],
   },
   mode: 'pr',
@@ -53,7 +53,7 @@ function stored(on: On, newer = '', data: Board = BOARD): void {
   on('state.get', (_$, e) => ({
     value:
       e.key === 'board'
-        ? { value: { shape: 'board-7', value: data }, version: 1 }
+        ? { value: { shape: 'board-8', value: data }, version: 1 }
         : { value: e.key === 'model' ? 'claude-fable-5-2' : e.key === 'effort' ? 'xhigh' : newer, version: 1 },
   }))
 }
@@ -270,7 +270,7 @@ test('in a session not registered as a tech lead the board says it does not know
 test('the mode line names Trunk-based, and says how to choose one when none is recorded', async ($, on) => {
   let mode = 'trunk'
   on('state.get', (_$, e) => ({
-    value: e.key === 'board' ? { value: { shape: 'board-7', value: { ...BOARD, mode } }, version: 1 } : { value: '', version: 1 },
+    value: e.key === 'board' ? { value: { shape: 'board-8', value: { ...BOARD, mode } }, version: 1 } : { value: '', version: 1 },
   }))
   on('clock.now', () => ({ value: 120000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
@@ -329,7 +329,8 @@ test("a tech lead's board reads the mode its repository recorded, before the dis
 })
 
 // The cluster as the daemon writes it, cluster.json: the machines of the sketch, written at <updated>, this
-// repository's sessions on each, a tech lead on another machine too, and a session of another repository.
+// repository's sessions on each, a tech lead on another machine too, a session of another repository, and a
+// machine without workspace trust on this repository and another one.
 function clusterFile(updated: number): string {
   const session = (role: string, issue: string, state: string, stage: string, minutes: number) => ({ role, issue, state, stage, since: ago(minutes) })
   return JSON.stringify({
@@ -362,6 +363,15 @@ function clusterFile(updated: number): string {
       {
         machine: 'thinkpad-x1', peer: 'p3', status: 'paused', since: ago(5),
         presence: { cpu: 12, ram: 40, repos: [{ repo: 'acme/widgets', sessions: [session('qa', '279', 'stuck', 'QA', 22)], checkout: { holder: 'qa #279' } }] },
+      },
+      // No workspace trust on this repository, nor on another one: the command for this one only.
+      {
+        machine: 'x1-carbon', peer: 'p6', status: 'on', since: ago(30),
+        presence: { cpu: 3, ram: 20, repos: [] },
+        no_trust: [
+          { repo: 'acme/other', command: 'cd /src/other && claude' },
+          { repo: 'Acme/Widgets', command: '[ -d /src/widgets ] || git clone git@github.com:acme/widgets.git /src/widgets; cd /src/widgets && CLAUDE_CONFIG_DIR=~/.claude-acme claude' },
+        ],
       },
       // On the members list, never heard.
       { machine: 'zed-0001', peer: 'p5', status: 'gone' },
@@ -446,6 +456,17 @@ test("a tech lead's board reads the cluster the daemon wrote: the machines, and 
     '            CPU 12% · RAM 40%',
     '            finishing #279',
     '            checkout qa #279',
+    // Last, the command that gives it the workspace trust on this repository, never cut.
+    'x1-carbon   on',
+    '            CPU 3% · RAM 20%',
+    '            no trust ·',
+    '            [ -d /src/widgets ] || git',
+    '            clone',
+    '            git@github.com:acme/widgets',
+    '            .git /src/widgets; cd',
+    '            /src/widgets &&',
+    '            CLAUDE_CONFIG_DIR=~/.claude',
+    '            -acme claude',
     'zed-0001    gone',
   ])
 })

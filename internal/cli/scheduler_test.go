@@ -81,13 +81,16 @@ func TestClusterLines(t *testing.T) {
 		{Machine: "box-a", Status: cluster.On, Since: now.Add(-time.Hour).Unix(), Here: true, Scheduler: true,
 			Issues: []string{"repo#12", "repo#13"}, Presence: &cluster.Presence{CPU: 41.4, RAM: 62}},
 		{Machine: "nuc", Status: cluster.Away, Since: now.Add(-48 * time.Hour).Unix(), Presence: &cluster.Presence{CPU: 9}},
-		{Machine: "laptop-long", Status: cluster.Paused, Since: now.Add(-time.Minute).Unix(), Presence: &cluster.Presence{CPU: 3, RAM: 20.6}},
+		{Machine: "laptop-long", Status: cluster.Paused, Since: now.Add(-time.Minute).Unix(), Presence: &cluster.Presence{CPU: 3, RAM: 20.6},
+			NoTrust: []noTrust{{Repo: "acme/repo", Command: "cd /src/repo && claude"}, {Repo: "acme/other", Command: "cd /src/other && claude"}}},
 	}
 	got := clusterLines(ms, now)
 	want := []string{
 		"box-a        on since 14:00      CPU 41% · RAM 62%  repo#12 repo#13  here · scheduler",
 		"nuc          gone since May 8                       -",
 		"laptop-long  paused since 14:59  CPU 3% · RAM 21%   -",
+		"  no trust on acme/repo: cd /src/repo && claude",
+		"  no trust on acme/other: cd /src/other && claude",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("clusterLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -204,7 +207,15 @@ func TestPlaceRequestedWithATake(t *testing.T) {
 		return cluster.Seen{Status: cluster.On, Presence: cluster.Presence{Machine: machine, Peer: peerID, State: cluster.On,
 			Accounts: []cluster.Account{{Hash: "default", Default: true}}, Repos: []cluster.RepoLoad{r}}}
 	}
-	machines := []cluster.Seen{on("box-a", "P1", 0), on("box-b", "P2", 3)}
+	untrusted := on("box-c", "P3", 0)
+	untrusted.Accounts[0].Folder, untrusted.Accounts[0].Ready = "~/.claude", true
+	untrusted.Untrusted = []string{"acme/a"}
+	pausedToo := untrusted
+	pausedToo.Machine, pausedToo.Peer, pausedToo.Status = "box-d", "P4", cluster.Paused
+	notReadyToo := untrusted
+	notReadyToo.Machine, notReadyToo.Peer = "box-e", "P5"
+	notReadyToo.Accounts = []cluster.Account{{Hash: "default", Default: true, Folder: "~/.claude"}}
+	machines := []cluster.Seen{on("box-a", "P1", 0), on("box-b", "P2", 3), untrusted, pausedToo, notReadyToo}
 	issue := cluster.Issue{Repo: "acme/a", Number: "7"}
 	for _, c := range []struct {
 		name, held, on string
@@ -218,6 +229,9 @@ func TestPlaceRequestedWithATake(t *testing.T) {
 		{name: "forced elsewhere", held: "box-b", on: "box-a", said: "#7 is taken by box-b"},
 		{name: "forced on a machine not there", on: "nowhere", said: "#7 waits for nowhere", waits: true},
 		{name: "taken, its machine not there", held: "nowhere", said: "#7 is taken by nowhere"},
+		{name: "forced on a machine without workspace trust", on: "box-c", said: "#7 waits for box-c: no workspace trust on acme/a for the account ~/.claude", waits: true},
+		{name: "forced on a paused machine without it", on: "box-d", said: "#7 waits for box-d", waits: true},
+		{name: "forced on a machine without it, its account not ready", on: "box-e", said: "#7 waits for box-e", waits: true},
 	} {
 		i := issue
 		i.On = c.on

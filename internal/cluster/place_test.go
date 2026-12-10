@@ -145,6 +145,27 @@ func TestPlaceForcedOnAMachine(t *testing.T) {
 	}
 }
 
+// A machine without workspace trust on a repository gets none of its issues, forced on it or not; it gets those of
+// another repository.
+func TestPlaceSkipsAMachineWithoutWorkspaceTrust(t *testing.T) {
+	untrusted := machine("untrusted", "P1", 0, 0, 0)
+	untrusted.Untrusted = []string{"Test/Repo"}
+	ms := []Seen{untrusted, machine("busy", "P2", 99, 99, 9)}
+	roots := map[string]string{"other/repo": "/src/other"}
+	placed, waiting := Place([]Issue{{Repo: "test/repo", Number: "5"}, {Repo: "other/repo", Number: "6"}}, ms, roots, nil, time.Time{})
+	if got := where(placed); !slices.Equal(got, []string{"5@busy", "6@untrusted"}) || len(waiting) != 0 {
+		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
+	}
+	placed, waiting = Place([]Issue{{Repo: "test/repo", Number: "5", On: "untrusted"}}, ms, roots, nil, time.Time{})
+	if len(placed) != 0 || !slices.Equal(numbers(waiting), []string{"5"}) {
+		t.Fatalf("forced on it: placed %v waiting %v", where(placed), numbers(waiting))
+	}
+	placed, waiting = Place(issues("5"), ms[:1], roots, nil, time.Time{})
+	if len(placed) != 0 || !slices.Equal(numbers(waiting), []string{"5"}) {
+		t.Fatalf("the only machine has none: placed %v waiting %v", where(placed), numbers(waiting))
+	}
+}
+
 // A machine that refused an issue, or lost its take, is not picked again for that issue for RefusedFor, even
 // when it is the lightest; for another issue it is. An issue forced on it goes there all the same: the user
 // picked it.

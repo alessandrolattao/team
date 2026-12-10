@@ -49,8 +49,9 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //   - in a tech lead it draws the board (/team opens it): the agents of the repository on every machine of the
 //     cluster, grouped by state, one line each with its stage, how long it has been in its state and its machine;
 //     a CLUSTER box with the machines as the machine's daemon (team daemon, a user service) writes them
-//     (cluster/cluster.json): each one's status, load, this repository's issues and its checkout, or, while the
-//     daemon does not run, a red row a click starts it with; and a summary with the repository's mode (team
+//     (cluster/cluster.json): each one's status, load, this repository's issues and its checkout, and the command
+//     that gives the workspace trust on this repository there when it has none, or, while the daemon does not run,
+//     a red row a click starts it with; and a summary with the repository's mode (team
 //     mode), the developers at work, its queue, its default branch's CI, the model and the plan usage. In a
 //     session not registered as a tech lead the board says it does not know the repository, and how to register.
 //   - in a developer it draws the developer's pane (/team opens it), in the board's look: its issue and the
@@ -130,7 +131,7 @@ const CLUSTER_FRESH_S = 60
 const board = atom(
   { plugin: 'team', key: 'board' } as const,
   { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, mode: '', cwdGone: '', updated: 0 },
-  { shape: 'board-7' },
+  { shape: 'board-8' },
 )
 
 // A developer's pane, refreshed with the board's rhythm.
@@ -577,7 +578,8 @@ function summaryRows(items: Item[], columns: number): Row[] | null {
 // red), and its lines, each the list of its parts, always in this order, a line with nothing to show left out:
 // that status, here and scheduler; its CPU and RAM, none for a gone machine; this repository's issues on it,
 // being finished on a paused one, kept by a gone one; its checkout, its holder or free and who is queued, none
-// for a gone machine or one with no session of the repository.
+// for a gone machine or one with no session of the repository; and, when it has no workspace trust on this
+// repository, no trust and the command that gives it.
 type ClusterEntry = { name: string; status: string; look: Look; lines: string[][] }
 
 const STATUS_LOOKS: Record<string, Look> = { on: 'ok', paused: 'warn', gone: 'alert' }
@@ -606,6 +608,9 @@ function clusterEntries(cluster: BoardCluster, now: number): ClusterEntry[] {
         checkout.push(`queued: ${machine.checkout.queue.join(', ')}`)
       }
       lines.push(checkout)
+    }
+    if (machine.trust !== '') {
+      lines.push(['no trust', machine.trust])
     }
     return { name: machine.name, status, look: STATUS_LOOKS[machine.status] ?? 'text', lines }
   })
@@ -711,11 +716,13 @@ type ClusterFile = {
         checkout?: { holder?: string; queue?: string[] }
       }[]
     }
+    no_trust?: { repo?: string; command?: string }[]
   }[]
 }
 
 // The cluster for the board of a repository: whether the daemon runs (cluster.json written in the last minute),
-// its machines with this repository's issues and checkout on each, this machine's name, and the agents of this
+// its machines with this repository's issues and checkout on each and the command that gives the workspace trust
+// on it to one without it, this machine's name, and the agents of this
 // repository on the other machines not gone, their tech leads left out. While the daemon does not run, no
 // machine and no agent of another one: what it last wrote is no longer so.
 async function clusterOf($: EngineInterface, root: string, repo: string, now: number): Promise<{ cluster: BoardCluster; here: string; agents: BoardRow[] }> {
@@ -748,6 +755,7 @@ async function clusterOf($: EngineInterface, root: string, repo: string, now: nu
       ram: member.presence ? (member.presence.ram ?? 0) : null,
       issues: numbers.map(issue => `#${issue}`),
       checkout: load ? { holder: load.checkout?.holder ?? '', queue: load.checkout?.queue ?? [] } : null,
+      trust: (member.no_trust ?? []).find(entry => (entry.repo ?? '').toLowerCase() === repo.toLowerCase())?.command ?? '',
     })
     if (member.here === true || status === 'gone') {
       continue

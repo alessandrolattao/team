@@ -179,6 +179,40 @@ func (d *daemonState) checkPaths() {
 	d.mu.Unlock()
 }
 
+// checkTrust checks, for each repository this machine knows the path of, whether it has the workspace trust here
+// (untrustedOf). The presence lists those it has not, which get no issue here; the log says why once, when it
+// changes. While this machine starts nothing (no good accounts file known) no account is chosen: the trust is not
+// read, and the last list stays.
+func (d *daemonState) checkTrust() {
+	d.mu.Lock()
+	if d.blocked != "" {
+		d.mu.Unlock()
+		return
+	}
+	repos := localRepos(d.roots, d.accts)
+	known := cluster.Roots(d.paths)
+	m := d.accts
+	was := maps.Clone(d.untrusted)
+	d.mu.Unlock()
+	untrusted := untrustedOf(repos, known, m, func(file string) []byte {
+		b, _ := os.ReadFile(file) // one that cannot be read gives no trust
+		return b
+	})
+	for _, repo := range slices.Sorted(maps.Keys(untrusted)) {
+		if was[repo] != untrusted[repo] {
+			d.say(repo + ": " + d.name + " gets none of its issues: " + untrusted[repo])
+		}
+	}
+	for _, repo := range slices.Sorted(maps.Keys(was)) {
+		if _, ok := untrusted[repo]; !ok {
+			d.say(repo + ": " + d.name + " has the workspace trust on it")
+		}
+	}
+	d.mu.Lock()
+	d.untrusted = untrusted
+	d.mu.Unlock()
+}
+
 // memoryPeers are the machines on or paused, this one left out, with the accounts whose folder they have.
 func (d *daemonState) memoryPeers() []memsync.Peer {
 	var out []memsync.Peer

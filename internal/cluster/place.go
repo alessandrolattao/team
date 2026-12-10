@@ -77,8 +77,9 @@ type Assignment struct {
 //   - Any other goes to the eligible machine with the fewest live sessions, then the lowest CPU, then the lowest
 //     RAM (then the lowest peer ID, so every machine would choose alike); each issue placed counts as one more
 //     live session of its machine for the next ones. Eligible (Eligible): on, its account for that repository
-//     ready there, its checkout there or its known path one it can host; and the machine has not refused the
-//     issue, or lost its take, in the last RefusedFor. With none eligible it waits.
+//     ready there and trusting the repository's checkout there, its checkout there or its known path one it can
+//     host; and the machine has not refused the issue, or lost its take, in the last RefusedFor. With none
+//     eligible it waits.
 func Place(issues []Issue, machines []Seen, roots map[string]string, refused Refusals, now time.Time) (placed []Assignment, waiting []Issue) {
 	live := map[string]int{}
 	for _, m := range machines {
@@ -133,13 +134,16 @@ func Place(issues []Issue, machines []Seen, roots map[string]string, refused Ref
 
 // Eligible tells whether the machine can take an issue of that repository (<owner>/<name>), whose known path is
 // root ("" when none is known): it is on, the account a developer of that repository starts on there is ready
-// there, and it has the repository's checkout (none known) or can host the known path (it does not list the
-// repository among those it cannot).
+// there and trusts the repository's main checkout there (Trusts), and it has the repository's checkout (none
+// known) or can host the known path (it does not list the repository among those it cannot).
 func Eligible(m Seen, repo, root string) bool {
 	if m.Status != On {
 		return false
 	}
 	if a := m.AccountFor(repo); a == nil || !a.IsReady() {
+		return false
+	}
+	if !m.Trusts(repo) {
 		return false
 	}
 	if root == "" {

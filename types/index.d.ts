@@ -48,6 +48,9 @@ export type BoardMachine = {
   // This repository's main checkout there, its holder ('' when free) and who waits for it, as their addresses
   // ("dev #42"); null when the machine has no session of the repository.
   checkout: { holder: string; queue: string[] } | null
+  // The command that gives the workspace trust on this repository there, to run on it, when the machine has none
+  // ('' when it has it): it gets none of the repository's issues until then.
+  trust: string
 }
 
 // The cluster: running when this machine's daemon wrote it in the last minute, and its machines.

@@ -230,14 +230,74 @@ func liveIn(id string, list []*ojson.Object) bool {
 	return state.Alive(id) || repo.RunningIn(list, id)
 }
 
+// claudeJSON is the .claude.json of an account (config: its CLAUDE_CONFIG_DIR, "" the default one), where Claude
+// Code keeps the workspace trust: in its folder, or in the home for the default one.
+func claudeJSON(config string) string {
+	if config == "" {
+		return filepath.Join(os.Getenv("HOME"), ".claude.json")
+	}
+	return filepath.Join(accounts.Folder(config), ".claude.json")
+}
+
+// trustsIn tells whether a .claude.json's text gives the workspace trust on that main checkout (root, its absolute
+// path): projects["<root>"].hasTrustDialogAccepted is true.
+func trustsIn(text []byte, root string) bool {
+	var doc struct {
+		Projects map[string]json.RawMessage `json:"projects"`
+	}
+	if json.Unmarshal(text, &doc) != nil {
+		return false
+	}
+	var project struct {
+		Trusted bool `json:"hasTrustDialogAccepted"`
+	}
+	raw, ok := doc.Projects[root]
+	return ok && json.Unmarshal(raw, &project) == nil && project.Trusted
+}
+
+// untrustedOf are the repositories this machine knows the path of (repos: those with a session here; known: the
+// known paths, by <owner>/<name>) without workspace trust here, each with why: their main checkout here
+// (cluster.CheckoutRoot) is not there, or the account their developers start on here (the one runAssignment
+// picks: their sessions' here, else the one the accounts file m gives) does not trust it. read is a file's text,
+// nil when it cannot be read.
+func untrustedOf(repos map[string]*localRepo, known map[string]string, m accounts.Map, read func(file string) []byte) map[string]string {
+	names := map[string]bool{}
+	for full := range repos {
+		names[full] = true
+	}
+	for full := range known {
+		names[full] = true
+	}
+	texts := map[string][]byte{}
+	out := map[string]string{}
+	for full := range names {
+		own, techLead, config := "", false, accounts.Choose(m, full, "", false)
+		if r := repos[full]; r != nil {
+			own, techLead, config = r.root, r.techLead, r.config
+		}
+		root := cluster.CheckoutRoot(own, techLead, cluster.RootOf(known, full))
+		file := claudeJSON(config)
+		if _, ok := texts[file]; !ok {
+			texts[file] = read(file)
+		}
+		switch {
+		case !hasCheckout(root):
+			out[full] = "no checkout of it at " + root
+		case !trustsIn(texts[file], root):
+			out[full] = "no workspace trust on " + root + " for the account " + accounts.Name(config)
+		}
+	}
+	return out
+}
+
 // presenceOf is the presence of this machine: its name, version, state and load, its accounts (as accountsOf
 // carries them), for each repository with a session here its live sessions, the addresses of its sessions not
-// done, its checkout and that checkout's path, and the repositories whose path it cannot host. agents are the
-// agent lists by account.
-func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*ojson.Object, accts []cluster.Account, cannotHost []string) cluster.Presence {
+// done, its checkout and that checkout's path, the repositories whose path it cannot host, and those without
+// workspace trust here (untrustedOf). agents are the agent lists by account.
+func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*ojson.Object, accts []cluster.Account, cannotHost, untrusted []string) cluster.Presence {
 	cpu, ram := cluster.Load()
 	p := cluster.Presence{Machine: name, Version: Version, State: cluster.On, CPU: cpu, RAM: ram, Accounts: accts,
-		Repos: []cluster.RepoLoad{}, CannotHost: cannotHost}
+		Repos: []cluster.RepoLoad{}, CannotHost: cannotHost, Untrusted: untrusted}
 	if fsx.IsFile(clusterFile("paused")) {
 		p.State = cluster.Paused
 	}

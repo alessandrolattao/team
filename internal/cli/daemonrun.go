@@ -63,6 +63,26 @@ type listed struct {
 	Scheduler bool              `json:"scheduler,omitempty"`
 	Issues    []string          `json:"issues,omitempty"` // its developers' issues, <repo>#<n>
 	Presence  *cluster.Presence `json:"presence,omitempty"`
+	NoTrust   []noTrust         `json:"no_trust,omitempty"` // the repositories without workspace trust there
+}
+
+// noTrust is a repository without workspace trust on a machine, and the command that gives it, run there.
+type noTrust struct {
+	Repo    string `json:"repo"`
+	Command string `json:"command"`
+}
+
+// noTrustOf are the repositories a machine lists without workspace trust, each with the command that gives it,
+// run there (cluster.TrustCommand): for the account a developer of it starts on there, on the main checkout it
+// starts it in, as its presence and the known paths (roots) say.
+func noTrustOf(p cluster.Presence, roots map[string]string) []noTrust {
+	var out []noTrust
+	for _, repo := range p.Untrusted {
+		if root := p.RootThere(repo, roots); root != "" {
+			out = append(out, noTrust{Repo: repo, Command: cluster.TrustCommand(repo, root, p.AccountFor(repo))})
+		}
+	}
+	return out
 }
 
 // assignment is what the scheduler asks the machine it places an issue on, on /team/assign/1: start its
@@ -87,25 +107,25 @@ type daemonState struct {
 	logMu sync.Mutex
 	log   *os.File
 
-	mu       sync.Mutex
-	members  []cluster.Member
-	joined   bool
-	agents   map[string][]*ojson.Object // the agent lists, by account
-	roots    map[string]string          // folder -> main checkout
-	accts    accounts.Map               // the accounts file, the last good one read
-	good     goodAccounts               // the last good accounts file, kept on disk
-	acctErr  string                     // why the accounts file is not used now, "" when it is
-	blocked  string                     // why this machine starts nothing (no good accounts file known), "" when it may
-	states   []accountState             // how the accounts stand here, at the last cycle
-	paths    map[string]cluster.Kept    // each repository's path, the last one announced, a tech lead's first
-	cannot   map[string]string          // the repositories whose path this machine cannot host, and why
-	mem      *memsync.Syncer            // the accounts' memory sync
-	placed   map[string]time.Time       // issues placed lately, by <repo>#<n>
-	refused  cluster.Refusals           // the machines that refused an issue lately, or lost its take
-	cloning  map[string]*sync.Mutex     // one clone at a time per repository
-	runs     map[string]*oneAtATime     // one run at a time per repository: its cycle or a nudge's reading
-	knownWas string
-	leftOut  string // the repositories the scheduler last left out, the account unable to push to them
+	mu        sync.Mutex
+	members   []cluster.Member
+	joined    bool
+	agents    map[string][]*ojson.Object // the agent lists, by account
+	roots     map[string]string          // folder -> main checkout
+	accts     accounts.Map               // the accounts file, the last good one read
+	good      goodAccounts               // the last good accounts file, kept on disk
+	acctErr   string                     // why the accounts file is not used now, "" when it is
+	blocked   string                     // why this machine starts nothing (no good accounts file known), "" when it may
+	states    []accountState             // how the accounts stand here, at the last cycle
+	paths     map[string]cluster.Kept    // each repository's path, the last one announced, a tech lead's first
+	cannot    map[string]string          // the repositories whose path this machine cannot host, and why
+	untrusted map[string]string          // the repositories without workspace trust here, and why
+	mem       *memsync.Syncer            // the accounts' memory sync
+	placed    map[string]time.Time       // issues placed lately, by <repo>#<n>
+	refused   cluster.Refusals           // the machines that refused an issue lately, or lost its take
+	runs      map[string]*oneAtATime     // one run at a time per repository: its cycle or a nudge's reading
+	knownWas  string
+	leftOut   string // the repositories the scheduler last left out, the account unable to push to them
 
 	startsMu sync.Mutex
 	handing  sync.Mutex // held while the starts waiting are handed to the scheduler
@@ -165,8 +185,8 @@ func daemonRun(io run.IO) error {
 	defer stop()
 	good := loadGoodAccounts(clusterFile("accounts.good.json"))
 	d := &daemonState{io: io, ctx: ctx, name: machineHost(), born: clock.Now(), log: logFile, agents: map[string][]*ojson.Object{},
-		roots: map[string]string{}, accts: good.m, good: good, paths: readPaths(), cannot: map[string]string{}, placed: map[string]time.Time{},
-		refused: cluster.Refusals{}, cloning: map[string]*sync.Mutex{}, runs: map[string]*oneAtATime{}, announce: make(chan struct{}, 1)}
+		roots: map[string]string{}, accts: good.m, good: good, paths: readPaths(), cannot: map[string]string{}, untrusted: map[string]string{},
+		placed: map[string]time.Time{}, refused: cluster.Refusals{}, runs: map[string]*oneAtATime{}, announce: make(chan struct{}, 1)}
 	if !good.known {
 		d.blocked = notReadYet
 	}
@@ -185,6 +205,7 @@ func daemonRun(io run.IO) error {
 	}
 	d.refreshAccounts()
 	d.checkPaths()
+	d.checkTrust()
 	go d.mem.Run(d.ctx)
 	go d.presenceLoop()
 	return d.cycles()
@@ -346,8 +367,9 @@ func (d *daemonState) presenceLoop() {
 		agents := d.agents
 		accts := accountsOf(d.states, d.accts)
 		cannot := slices.Sorted(maps.Keys(d.cannot))
+		untrusted := slices.Sorted(maps.Keys(d.untrusted))
 		d.mu.Unlock()
-		p := presenceOf(d.name, repos, agents, accts, cannot)
+		p := presenceOf(d.name, repos, agents, accts, cannot, untrusted)
 		if err := d.node.Announce(d.ctx, p); err != nil && d.ctx.Err() == nil {
 			d.say("presence not announced: " + err.Error())
 		}
@@ -374,16 +396,19 @@ func (d *daemonState) presenceLoop() {
 	}
 }
 
-// machines are the members as this machine sees them: each known one with its last presence, and the ones on
-// the list never heard, gone; the scheduler's machine marked.
+// machines are the members as this machine sees them: each known one with its last presence and the repositories
+// without workspace trust there, and the ones on the list never heard, gone; the scheduler's machine marked.
 func (d *daemonState) machines() []listed {
 	seen := d.node.Table.All()
 	sched, _ := cluster.SchedulerOf(seen)
+	d.mu.Lock()
+	roots := cluster.Roots(d.paths)
+	d.mu.Unlock()
 	var out []listed
 	for _, s := range seen {
 		p := s.Presence
 		l := listed{Machine: s.Machine, Peer: s.Peer, Status: s.Status, Since: s.Since.Unix(), Here: s.Peer == d.me,
-			Scheduler: s.Peer == sched.Peer, Presence: &p}
+			Scheduler: s.Peer == sched.Peer, Presence: &p, NoTrust: noTrustOf(p, roots)}
 		for _, r := range p.Repos {
 			_, short, _ := strings.Cut(r.Repo, "/")
 			for _, x := range r.Sessions {
@@ -446,6 +471,7 @@ func (d *daemonState) cycles() error {
 		d.refreshMembers()
 		d.refreshAccounts()
 		d.checkPaths()
+		d.checkTrust()
 		d.repoCycles()
 		alive()
 		d.handStarts(d.sendStarts)

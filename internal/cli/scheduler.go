@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -31,7 +29,7 @@ import (
 // launch, then the queue says it is started.
 const placedFor = 5 * time.Minute
 
-// assignWait is how long the scheduler waits for the machine's answer: the take's 30 seconds, a clone, the launch.
+// assignWait is how long the scheduler waits for the machine's answer: the take's 30 seconds, the launch.
 const assignWait = 10 * time.Minute
 
 // recently tells whether the issue was placed in the last placedFor, and if not, marks it placed now.
@@ -213,7 +211,7 @@ func (d *daemonState) onAssign(_ context.Context, from peer.ID, raw json.RawMess
 }
 
 // runAssignment starts the developer of an assigned issue on this machine: in the repository's main checkout
-// here (cloned at its known path when there is none), on the account accounts.Choose gives, one start at a time;
+// here (checkoutOf), on the account accounts.Choose gives, one start at a time;
 // refused when that account is not ready here, read again now, and while this machine starts nothing (no good
 // accounts file known). The developer's start (team start-dev --here) checks the issue on GitHub and takes it
 // first.
@@ -265,41 +263,26 @@ func (d *daemonState) oneStart(start func() reply) reply {
 	return start()
 }
 
-// checkoutOf is the main checkout of a repository on this machine (r is its sessions here, nil when it has none):
-// its tech lead's checkout when one is registered here; else the checkout at the repository's known path, cloned
-// there over SSH when it is not there yet; else, with no path known, a checkout of one of its sessions here.
+// checkoutOf is the main checkout of a repository on this machine (r is its sessions here, nil when it has none),
+// as cluster.CheckoutRoot gives it: its tech lead's checkout when one is registered here; else the checkout at the
+// repository's known path; else, with no path known, a checkout of one of its sessions here. Refused when it is
+// not there: nothing is cloned (the command that gives the workspace trust clones it).
 func (d *daemonState) checkoutOf(full string, r *localRepo) (string, error) {
 	d.mu.Lock()
 	known := cluster.RootOf(cluster.Roots(d.paths), full)
-	lock := d.cloning[full]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		d.cloning[full] = lock
-	}
 	d.mu.Unlock()
-	switch {
-	case r != nil && (r.techLead || known == ""):
-		return r.root, nil
-	case known == "":
+	own, techLead := "", false
+	if r != nil {
+		own, techLead = r.root, r.techLead
+	}
+	switch root := cluster.CheckoutRoot(own, techLead, known); {
+	case root == "":
 		return "", fmt.Errorf("no path of %s is known, and %s has no checkout of it", full, d.name)
+	case !hasCheckout(root):
+		return "", fmt.Errorf("%s has no checkout of %s at %s", d.name, full, root)
+	default:
+		return root, nil
 	}
-	lock.Lock()
-	defer lock.Unlock()
-	if hasCheckout(known) {
-		return known, nil
-	}
-	if ok, why := cluster.Hostable(known); !ok {
-		return "", fmt.Errorf("%s cannot be cloned on %s: %s", full, d.name, why)
-	}
-	if err := os.MkdirAll(filepath.Dir(known), 0o755); err != nil {
-		return "", err
-	}
-	url := "git@github.com:" + full + ".git"
-	d.say("cloning " + url + " into " + known)
-	if res := proc.Run("", "git", "clone", "-q", url, known); !res.OK() {
-		return "", fmt.Errorf("%s cannot be cloned here: %s", url, firstLineOf(res))
-	}
-	return known, nil
 }
 
 // knownRoots are the repositories' known paths, as Place takes them.
@@ -355,7 +338,8 @@ func (d *daemonState) requestedStart(req request) reply {
 // placeRequested places a start the user asked for on the machine cluster.Place picks. A take standing (held,
 // the machine that holds it) counts as that machine's own when it is the one picked: it starts the issue, as
 // team claim take lets the machine that holds the take go on. Any other take refuses the start. Not placed, it
-// says why (refused, or waiting for its machine) and false.
+// says why (refused, or waiting for its machine, and for the workspace trust when that is what it waits for:
+// noTrustOn) and false.
 func placeRequested(issue cluster.Issue, held string, machines []cluster.Seen, roots map[string]string, refused cluster.Refusals, now time.Time) (cluster.Assignment, reply, bool) {
 	n := "#" + issue.Number
 	placed, _ := cluster.Place([]cluster.Issue{issue}, machines, roots, refused, now)
@@ -363,11 +347,27 @@ func placeRequested(issue cluster.Issue, held string, machines []cluster.Seen, r
 	case held != "" && (len(placed) == 0 || placed[0].Machine != held):
 		return cluster.Assignment{}, reply{Text: n + " is taken by " + held}, false
 	case len(placed) == 0 && issue.On != "":
-		return cluster.Assignment{}, reply{Waits: true, Text: n + " waits for " + issue.On}, false
+		return cluster.Assignment{}, reply{Waits: true, Text: n + " waits for " + issue.On + noTrustOn(issue, machines)}, false
 	case len(placed) == 0:
 		return cluster.Assignment{}, reply{Waits: true, Text: n + " waits for a machine"}, false
 	}
 	return placed[0], reply{}, true
+}
+
+// noTrustOn is what the start of an issue forced on a machine waits for when that is the workspace trust: the
+// machine is on, the account a developer of the issue's repository starts on there is ready, and it has no
+// workspace trust on the repository: ": no workspace trust on <owner>/<name> for the account <folder>". "" when it
+// waits for something else (the machine paused, gone or not known, its account not ready), or not for the trust.
+func noTrustOn(issue cluster.Issue, machines []cluster.Seen) string {
+	for _, m := range machines {
+		if m.Machine != issue.On || m.Status != cluster.On || m.Trusts(issue.Repo) {
+			continue
+		}
+		if a := m.AccountFor(issue.Repo); a != nil && a.Folder != "" && a.IsReady() {
+			return ": no workspace trust on " + issue.Repo + " for the account " + a.Folder
+		}
+	}
+	return ""
 }
 
 // askStart hands a start the user asked for to the scheduler's machine and returns its answer. One that waits

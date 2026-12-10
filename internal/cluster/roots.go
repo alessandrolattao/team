@@ -9,7 +9,8 @@ import (
 
 // A repository is checked out at the same path on every machine, so that a Claude account's memory of it is the
 // same folder everywhere: the path of its main checkout that the machines announce (RepoLoad.Root), a tech lead's
-// first. A machine without the repository clones it there.
+// first. A machine without the repository there gets none of its issues until the user clones it there, with the
+// command that gives its workspace trust (TrustCommand).
 
 // Kept is the path of a repository's main checkout a daemon keeps: the last one announced, a tech lead's first.
 type Kept struct {

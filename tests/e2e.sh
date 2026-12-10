@@ -371,10 +371,17 @@ EOF
 # checkout. A plugin update installs, on the account it runs on, each version `publish` lists for that account
 # ("<account folder> <version>" per line, the version's files in releases/<version>) and not installed there yet;
 # each session `reloads` lists for a version it installs ("<session folder> <version>" per line) reloads it at
-# once, as a session between turns does (hooks/sessions.tsx): its `version` reaches it.
+# once, as a session between turns does (hooks/sessions.tsx): its `version` reaches it. With no arguments, an
+# interactive session in its folder, where the user accepts the trust dialog and exits: the workspace trust on that
+# folder in its account's .claude.json, the home's for the default account.
 cat >"$T/bin/claude" <<'EOF'
 #!/bin/sh
 case "$1" in
+"")
+	f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+	[ -s "$f" ] || echo '{}' >"$f"
+	jq --arg r "$PWD" '.projects[$r].hasTrustDialogAccepted = true' "$f" >"$f.t" && mv "$f.t" "$f"
+	echo "trusted $PWD" >>"$TT/claude.log" ;;
 agents)
 	under=$(prev=""; for a in "$@"; do [ "$prev" != --cwd ] || printf '%s' "$a"; prev=$a; done)
 	{ cat "$TT/agents.json" 2>/dev/null || echo '[]'; } | jq --arg u "$under" --arg root "$TT/repo" \
@@ -2288,9 +2295,18 @@ for n in 71 72 73 74; do
 	git -C "$ROOT" push -q origin "main:refs/heads/$n-cluster"
 	printf '%s-cluster\thttps://x\n' "$n" >"$G/develop-$n"
 done
-# box-a has a clone of test/repo with its tech lead; the others have nothing of it.
+# trust <file> <root>: the workspace trust on that main checkout in that .claude.json, as the trust dialog writes it.
+trust() {
+	[ -s "$1" ] || echo '{}' >"$1"
+	jq --arg r "$2" '.projects[$r].hasTrustDialogAccepted = true' "$1" >"$1.t" && mv "$1.t" "$1"
+}
+# box-a has a clone of test/repo with its tech lead; the others have nothing of it. That checkout is trusted on the
+# three, which share the one home of this host: by the default account, which a machine without a tech lead of
+# test/repo starts its developers on, and by the tech leads' (CLAUDE_CONFIG_DIR here), which one with a tech lead does.
 mkdir -p "$M/box-a"
 git clone -q "$T/test/repo.git" "$M/box-a/repo"
+trust "$HOME/.claude.json" "$M/box-a/repo"
+trust "$CLAUDE_CONFIG_DIR/.claude.json" "$M/box-a/repo"
 TLA=11111111-0000-0000-0000-00000000000a
 (cd "$M/box-a/repo" && as_machine box-a team role "$TLA" tech-lead >/dev/null)
 start_daemon box-a
@@ -2360,6 +2376,7 @@ for n in 71 72 73; do
 done
 ok "each issue ends with one take standing on GitHub, the take of team claim by the machine it was placed on last" "$took" "71:11 72:11 73:11 "
 ok "and with one developer, started on that machine" "$started" "$want"
+ok "with the trust on that checkout, no machine lists test/repo without workspace trust" "$(view "$sched" '[.members[].presence.untrusted[]?] | length') $(view "$sched" '[.members[].no_trust[]?] | length')" "0 0"
 # What the boards read of the other machines: each developer's session in its machine's presence, with its stage
 # and since when it is in its state.
 presenced() { view "$sched" '[.members[].presence.repos[]? | select(.repo == "test/repo") | .sessions[] | select(.role == "dev") | "\(.issue) \(.stage) \(.since | tostring | test("^[0-9]{10}$"))"] | sort | join(",")'; }
@@ -2368,7 +2385,7 @@ ok "each developer in its machine's presence, with its stage and since when, for
 # Taken, each issue is In progress on GitHub: out of the queue.
 jq -c 'if .number == 71 or .number == 72 or .number == 73 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
 ok "every machine keeps the path of the repository its tech lead's machine announces" "$(for m in box-a box-b box-c; do view "$m" '.repos["test/repo"] | "\(.root) \(.tech_lead)"'; done | sort -u)" "$M/box-a/repo true"
-ok "a machine without the repository starts its developers in the checkout at that path: nothing cloned" "$(jq -r '[.[] | select(.id | test("^bb")) | .cwd | sub("\\.worktrees/.*$"; "")] | unique | join(" ")' "$T/agents.json") $(cat "$M"/box-?/state/team/cluster/daemon.log | grep -c ' cloning ')" "$M/box-a/repo 0"
+ok "a machine without the repository starts its developers in the checkout at that path" "$(jq -r '[.[] | select(.id | test("^bb")) | .cwd | sub("\\.worktrees/.*$"; "")] | unique | join(" ")' "$T/agents.json")" "$M/box-a/repo"
 sleep 3
 ok "an issue is placed once, again only after its start failed, on another machine" "$(placed_again)" "71:yes 72:yes 73:yes "
 
@@ -2653,12 +2670,14 @@ dump_logs "$failed_before" box-e
 printf '%s\n' "$saved_queue" >"$G/queue"
 rm -f "$G/live-comments"
 
-echo "== team daemon: a repository at the same path on every machine, its sessions on the account listed for its owner"
+echo "== team daemon: a repository at the same path on every machine, its sessions on the account listed for its owner, with its workspace trust"
 # box-f has a checkout of test/repo with its tech lead, box-g nothing of it; each has a home of its own, with its
 # default account and an accounts file listing the owner test for ~/.claude-test, whose folder only box-g has, not
-# logged in at first. An issue of test/repo waits while that account is ready nowhere; then it is placed on box-g,
+# logged in at first. An issue of test/repo waits while that account is ready nowhere, then while it has no
+# workspace trust on box-g; once the command team cluster list gives for it ran on box-g, the issue is placed there,
 # in the checkout at the path box-f announces, which is box-f's own on this host. With box-f's daemon stopped and
-# its checkout moved away, a start on box-g clones test/repo at that path.
+# its checkout moved away, box-g has no checkout at that path: a start asked for it waits, saying why, and is placed
+# once that command ran again, which clones test/repo at that path.
 failed_before=$fail
 saved_queue=$(cat "$G/queue")
 saved_agents=$(cat "$T/agents.json")
@@ -2699,23 +2718,45 @@ wait_s=$((born + 36 - $(date +%s)))
 [ "$wait_s" -le 0 ] || sleep "$wait_s"
 ok "an issue of a listed owner waits while its account is ready on no machine" "$(dlog "$sched" | grep -c 'placed test/repo#76') $(for m in box-f box-g; do devs "$m"; done | wc -w | tr -d ' ')" "0 0"
 rm "$M/box-g/home/.claude-test/logged-out"
+# untrusted_on <machine> <of>: the repositories that machine sees the other one list without workspace trust.
+untrusted_on() { view "$1" "[.members[] | select(.machine == \"$2\") | .presence.untrusted[]?] | join(\" \")"; }
+waits 30 eval '[ "$(account_of box-f box-g "~/.claude-test")" = ready ] && [ "$(untrusted_on box-f box-g)" = test/repo ]'
+sleep 3
+ok "ready on box-g, the account has no workspace trust there: box-g lists test/repo without it, and gets none of its issues" "$(account_of box-f box-g '~/.claude-test') $(untrusted_on box-f box-g) $(dlog "$sched" | grep -c 'placed test/repo#76') $(devs box-g | wc -w | tr -d ' ')" "ready test/repo 0 0"
+ok "box-g's daemon log says why, once" "$(dlog box-g | grep -c "^.* test/repo: box-g gets none of its issues: no workspace trust on $P for the account ~/.claude-test\$")" "1"
+cmd="[ -d $P ] || git clone git@github.com:test/repo.git $P; cd $P && CLAUDE_CONFIG_DIR=~/.claude-test claude"
+out=$(as_machine box-f team cluster list); code=$?
+ok "team cluster list: under box-g, the repository without workspace trust, and the command that gives it, run there" "$code | $(printf '%s\n' "$out" | grep -A1 '^box-g ' | tail -1)" "0 |   no trust on test/repo: $cmd"
+# The user runs it on box-g: the checkout is there, nothing is cloned; Claude Code starts in it on that account, the
+# user accepts the trust dialog and exits.
+as_machine box-g env -u CLAUDE_CONFIG_DIR sh -c "$cmd" >/dev/null 2>&1
 waits 60 eval 'devs box-g | grep -qw 76'
-ok "once it is ready on a machine, the issue is placed there and its developer started" "$(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#76 on \([a-z-]*\)$/\1/p' | sort -u | tr '\n' ' ')$(devs box-g)" "box-g 76 "
-ok "on that account, in the checkout at the path the cluster knows: nothing cloned" "$(grep -c "^$M/box-g/home/.claude-test $P.worktrees/76-cluster\$" "$T/bg-accounts.log") $(dlog box-g | grep -c ' cloning ')" "1 0"
+ok "the trust given, the issue is placed on box-g and its developer started" "$(jq -r --arg r "$P" '.projects[$r].hasTrustDialogAccepted' "$M/box-g/home/.claude-test/.claude.json" 2>/dev/null) $(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#76 on \([a-z-]*\)$/\1/p' | sort -u | tr '\n' ' ')$(devs box-g)" "true box-g 76 "
+ok "on that account, in the checkout at the path the cluster knows" "$(grep -c "^$M/box-g/home/.claude-test $P.worktrees/76-cluster\$" "$T/bg-accounts.log")" "1"
+ok "box-g's daemon log says it has the trust" "$(dlog box-g | grep -c "^.* test/repo: box-g has the workspace trust on it\$")" "1"
 out=$(as_machine box-g team accounts)
 ok "team accounts: ready now" "$out" "test  ~/.claude-test  ready"
 jq -c '.status = {"name": "In progress", "category": {"key": "started"}}' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
 
-# box-f's daemon stops and its checkout goes away: box-g still keeps the path, and clones test/repo there for a
-# start asked for it.
+# box-f's daemon stops and its checkout goes away: box-g still keeps the path, but has no checkout there, so no
+# workspace trust on test/repo: a start asked for it waits, and says why.
 p=$(cat "$M/box-f/state/team/cluster/daemon.pid")
 kill "$p"
 waits 10 eval '! kill -0 "$p" 2>/dev/null'
 mv "$P" "$P.away"
 waits 45 eval '[ "$(status_of box-g box-f)" = gone ]'
+waits 30 eval '[ "$(untrusted_on box-g box-g)" = test/repo ]'
 out=$(cd "$ROOT" && as_machine box-g team start-dev 77 --on box-g 2>&1); code=$?
+ok "team start-dev --on a machine without workspace trust on the repository waits, says why, and is kept" "$code | $out | $(jq -r '.[] | .repo + "#" + .issue + " on " + .on' "$M/box-g/state/team/cluster/starts.json" 2>/dev/null)" "0 | #77 waits for box-g: no workspace trust on test/repo for the account ~/.claude-test | test/repo#77 on box-g"
+ok "box-g's daemon log says it has no checkout at that path" "$(dlog box-g | grep -c "^.* test/repo: box-g gets none of its issues: no checkout of it at $P\$")" "1"
+out=$(as_machine box-g team cluster list)
+ok "team cluster list gives box-g the same command" "$(printf '%s\n' "$out" | grep -A1 '^box-g ' | tail -1)" "  no trust on test/repo: $cmd"
+# The user runs it on box-g: it clones test/repo over SSH at that path (from the local origin here), and Claude Code
+# starts in it on that account.
+as_machine box-g env -u CLAUDE_CONFIG_DIR GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/test/repo.git.insteadOf" \
+	GIT_CONFIG_VALUE_0="git@github.com:test/repo.git" sh -c "$cmd" >/dev/null 2>&1
 waits 60 eval 'devs box-g | grep -qw 77'
-ok "a machine without the repository clones it over SSH at the path the cluster knows, and starts its developer there" "$(git -C "$P" remote get-url origin 2>/dev/null) $(dlog box-g | grep -c " cloning git@github.com:test/repo.git into $P\$") $(grep -c "^$M/box-g/home/.claude-test $P.worktrees/77-cluster\$" "$T/bg-accounts.log")" "git@github.com:test/repo.git 1 1"
+ok "the command clones test/repo over SSH at the path the cluster knows, and the start waiting is placed there" "$(git -C "$P" remote get-url origin 2>/dev/null) $(grep -c "^$M/box-g/home/.claude-test $P.worktrees/77-cluster\$" "$T/bg-accounts.log") $(jq -r 'length' "$M/box-g/state/team/cluster/starts.json" 2>/dev/null)" "git@github.com:test/repo.git 1 0"
 
 # box-g's accounts file goes wrong: the daemon goes by the last good one, which it keeps on disk, across a restart
 # too. With no file, no owner is listed and no good one is kept; a file that is not valid then finds none, and

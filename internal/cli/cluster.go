@@ -37,7 +37,9 @@ func noDaemon(err error) string {
 // repository. From any machine of the cluster:
 //
 //	team cluster list                  each machine: on, paused or gone (and since when), its CPU and RAM, its
-//	                                   developers' issues; here marks this machine, scheduler the one that runs it
+//	                                   developers' issues; here marks this machine, scheduler the one that runs it;
+//	                                   under it, each repository without workspace trust there, with the command
+//	                                   that gives it, run there
 //	team cluster pause [<machine>]     the machine gets no new issue; its sessions finish their work (this
 //	                                   machine when none is named); a restart keeps it paused
 //	team cluster resume [<machine>]    it gets new issues again
@@ -101,10 +103,12 @@ func machineStatus(m listed, now time.Time) string {
 	return m.Status + " since " + at.Format("Jan 2")
 }
 
-// clusterLines are the lines of team cluster list, one per machine, its columns aligned:
+// clusterLines are the lines of team cluster list, one per machine, its columns aligned, and under it one per
+// repository without workspace trust there, with the command that gives it, run there:
 //
 //	box-1a2b     on                 CPU 41% · RAM 62%  team#283  here · scheduler
 //	nuc-9f30     gone since 14:05                      team#281
+//	  no trust on acme/team: [ -d /src/team ] || git clone git@github.com:acme/team.git /src/team; cd /src/team && claude
 func clusterLines(ms []listed, now time.Time) []string {
 	rows := make([][]string, 0, len(ms))
 	for _, m := range ms {
@@ -133,7 +137,7 @@ func clusterLines(ms []listed, now time.Time) []string {
 		}
 	}
 	out := make([]string, 0, len(rows))
-	for _, r := range rows {
+	for k, r := range rows {
 		var b strings.Builder
 		for i, c := range r {
 			b.WriteString(c)
@@ -142,6 +146,9 @@ func clusterLines(ms []listed, now time.Time) []string {
 			}
 		}
 		out = append(out, strings.TrimRight(b.String(), " "))
+		for _, n := range ms[k].NoTrust {
+			out = append(out, "  no trust on "+n.Repo+": "+n.Command)
+		}
 	}
 	return out
 }

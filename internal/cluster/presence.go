@@ -27,8 +27,9 @@ const (
 )
 
 // Presence is what a machine announces every 10 seconds: who it is, its state and load, its Claude accounts,
-// for each repository it works on its live sessions and its checkout, and the repositories whose path it cannot
-// host. A reader ignores what it does not know: the message only ever grows.
+// for each repository it works on its live sessions and its checkout, the repositories whose path it cannot
+// host, and those without workspace trust there. A reader ignores what it does not know: the message only ever
+// grows.
 type Presence struct {
 	Machine    string     `json:"machine"`
 	Peer       string     `json:"peer"`
@@ -39,6 +40,7 @@ type Presence struct {
 	Accounts   []Account  `json:"accounts"`
 	Repos      []RepoLoad `json:"repos"`
 	CannotHost []string   `json:"cannot_host,omitempty"` // <owner>/<name>: the repositories whose path it cannot host
+	Untrusted  []string   `json:"untrusted,omitempty"`   // <owner>/<name>: the repositories without workspace trust there (Trusts)
 }
 
 // Account is one Claude account of a machine: the sha256 of its account id, never its email, whether it is the
@@ -165,6 +167,25 @@ func (p Presence) Has(repo string) bool {
 // it cannot.
 func (p Presence) CanHost(repo string) bool {
 	return !slices.ContainsFunc(p.CannotHost, func(r string) bool { return strings.EqualFold(r, repo) })
+}
+
+// Trusts tells whether the account a developer of that repository starts on there trusts the repository's main
+// checkout there: the machine does not list it among those without workspace trust (one with no checkout there
+// among them).
+func (p Presence) Trusts(repo string) bool {
+	return !slices.ContainsFunc(p.Untrusted, func(r string) bool { return strings.EqualFold(r, repo) })
+}
+
+// RootThere is the main checkout that machine starts a developer of that repository in, as CheckoutRoot gives it
+// from its presence and the known paths (roots: <owner>/<name> -> its main checkout's path); "" when none.
+func (p Presence) RootThere(repo string, roots map[string]string) string {
+	own, techLead := "", false
+	for _, r := range p.Repos {
+		if strings.EqualFold(r.Repo, repo) {
+			own, techLead = r.Root, r.TechLead
+		}
+	}
+	return CheckoutRoot(own, techLead, RootOf(roots, repo))
 }
 
 // Seen is a machine of the cluster as this one sees it: its last presence, when it came, and since when it

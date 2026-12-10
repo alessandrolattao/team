@@ -1,0 +1,122 @@
+package cli
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/alessandrolattao/team/internal/accounts"
+	"github.com/alessandrolattao/team/internal/cluster"
+)
+
+// The workspace trust is read where Claude Code keeps it: projects["<root>"].hasTrustDialogAccepted, true and on
+// that exact root; a trusted parent folder is not it.
+func TestTrustsIn(t *testing.T) {
+	const text = `{"numStartups": 3, "projects": {
+		"/src": {"hasTrustDialogAccepted": true},
+		"/src/widgets": {"hasTrustDialogAccepted": true, "allowedTools": []},
+		"/src/gadgets": {"hasTrustDialogAccepted": false},
+		"/src/gizmos": {"allowedTools": []},
+		"/src/odd": "not an object"}}`
+	for root, want := range map[string]bool{
+		"/src/widgets":  true,
+		"/src/gadgets":  false,
+		"/src/gizmos":   false,
+		"/src/odd":      false,
+		"/src/sprocket": false,
+	} {
+		if got := trustsIn([]byte(text), root); got != want {
+			t.Errorf("trustsIn(%s) = %v, want %v", root, got, want)
+		}
+	}
+	if trustsIn(nil, "/src/widgets") || trustsIn([]byte("{"), "/src/widgets") {
+		t.Error("a file missing or not valid gives no trust")
+	}
+}
+
+// The default account's .claude.json is in the home; another account's in its folder.
+func TestClaudeJSON(t *testing.T) {
+	t.Setenv("HOME", "/home/x")
+	if got := claudeJSON(""); got != "/home/x/.claude.json" {
+		t.Errorf("the default account: %s", got)
+	}
+	if got := claudeJSON("/home/x/.claude-acme"); got != "/home/x/.claude-acme/.claude.json" {
+		t.Errorf("another account: %s", got)
+	}
+}
+
+// For each repository with a session here or a known path: no checkout at its main checkout here, or no trust on
+// it for the account its developers start on here, lists it, with why.
+func TestUntrustedOf(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	checkout := func(name string) string {
+		root := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	widgets, gadgets, gizmos, lead := checkout("widgets"), checkout("gadgets"), checkout("gizmos"), checkout("lead")
+	acme := filepath.Join(dir, "home", ".claude-acme")
+	files := map[string]string{
+		filepath.Join(dir, "home", ".claude.json"): `{"projects": {"` + gizmos + `": {"hasTrustDialogAccepted": true}, "` +
+			lead + `": {"hasTrustDialogAccepted": true}, "` + widgets + `": {"hasTrustDialogAccepted": true}}}`,
+		filepath.Join(acme, ".claude.json"): `{"projects": {"` + gadgets + `": {"hasTrustDialogAccepted": true}}}`,
+	}
+	var reads []string
+	read := func(file string) []byte {
+		reads = append(reads, file)
+		if text, ok := files[file]; ok {
+			return []byte(text)
+		}
+		return nil
+	}
+	m := accounts.Map{"acme": "~/.claude-acme"}
+	repos := map[string]*localRepo{
+		// Its tech lead here, in a checkout of its own: that one, on the default account, trusted.
+		"solo/lead": {full: "solo/lead", root: lead, techLead: true},
+		// A developer here: the known path, on the account the file lists, which trusts another checkout only.
+		"acme/widgets": {full: "acme/widgets", root: widgets, config: acme},
+	}
+	known := map[string]string{
+		"acme/widgets": widgets,
+		"acme/gadgets": gadgets,                       // the account the file lists trusts it
+		"solo/gizmos":  gizmos,                        // the default account trusts it
+		"solo/away":    filepath.Join(dir, "nowhere"), // no checkout here
+		"solo/lead":    filepath.Join(dir, "elsewhere"),
+	}
+	got := untrustedOf(repos, known, m, read)
+	want := map[string]string{
+		"acme/widgets": "no workspace trust on " + widgets + " for the account ~/.claude-acme",
+		"solo/away":    "no checkout of it at " + filepath.Join(dir, "nowhere"),
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("untrustedOf =\n%v\nwant\n%v", got, want)
+	}
+	slices.Sort(reads)
+	if !slices.Equal(slices.Compact(reads), reads) {
+		t.Errorf("each file read once: %v", reads)
+	}
+}
+
+// Under a machine, each repository it lists without workspace trust, with the command that gives it, for the
+// account it starts that repository's developers on, at the main checkout it starts them in.
+func TestNoTrustOf(t *testing.T) {
+	p := cluster.Presence{
+		Accounts:  []cluster.Account{{Hash: "d", Default: true, Folder: "~/.claude"}, {Hash: "w", Folder: "~/.claude-acme", Owners: []string{"acme"}}},
+		Repos:     []cluster.RepoLoad{{Repo: "solo/lead", TechLead: true, Account: "d", Root: "/home/x/lead"}},
+		Untrusted: []string{"acme/widgets", "solo/lead", "solo/unknown"},
+	}
+	roots := map[string]string{"acme/widgets": "/src/widgets", "solo/lead": "/src/lead"}
+	got := noTrustOf(p, roots)
+	want := []noTrust{
+		{Repo: "acme/widgets", Command: "[ -d /src/widgets ] || git clone git@github.com:acme/widgets.git /src/widgets; cd /src/widgets && CLAUDE_CONFIG_DIR=~/.claude-acme claude"},
+		{Repo: "solo/lead", Command: "[ -d /home/x/lead ] || git clone git@github.com:solo/lead.git /home/x/lead; cd /home/x/lead && claude"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("noTrustOf =\n%v\nwant\n%v", got, want)
+	}
+}
