@@ -57,7 +57,8 @@ func headerOf(from, to string, fyi bool) string {
 // <to>: you (the user, from a tech lead only), "tech lead", dev, review or qa (the developer, reviewer or QA
 // agent of that issue), "dev #<n>", "review #<n>" or "qa #<n>" (of another issue), "tech lead of <owner/name>"
 // (another repository's, from a tech lead only: also left in its inbox, team tell).
-// --fyi: an answer is not expected; the comment sets no wait.
+// --fyi: an answer is not expected; the comment sets no wait. Without it the writer waits on its recipient
+// (others, or you for the user): at once between turns; written during a turn, from when the turn ends.
 // --repo <owner/name>: on ANOTHER repository's issue, from a tech lead only, to its tech lead only.
 // Prints the comment's link. A comment to a developer that is not running says whether one starts.
 func comment(io run.IO, args []string) error {
@@ -198,8 +199,22 @@ func comment(io run.IO, args []string) error {
 		_ = gh.Rest(io.Cwd, "repos/"+r.Full+"/issues/"+issue+"/labels", "-f", "labels[]=question") // the question is asked all the same
 	}
 	if me != "" && !fyi {
+		// During a turn the session goes on working: the state stays as it is, and the wait is kept for the
+		// turn's end (resume_to), which puts it back (hooks/sessions.tsx, markTurn). Between turns, at once.
+		inTurn := state.InTurn(me)
+		wait := func(s, d string) {
+			if !inTurn {
+				state.Set(me, s, d)
+				return
+			}
+			back := ojson.New()
+			back.Set("state", s)
+			back.Set("detail", d)
+			back.Set("since", state.Num(state.Now()))
+			state.StatusSet(me, func(o *ojson.Object) { o.Set("resume_to", back) })
+		}
 		if to == "you" {
-			state.Set(me, "you", first)
+			wait("you", first)
 			// Asked on GitHub, so the answer comes on GitHub: the plugin wakes the session with it.
 			if n, err := ojson.ParseValue([]byte(issue)); err == nil {
 				state.StatusSet(me, func(o *ojson.Object) {
@@ -208,7 +223,7 @@ func comment(io run.IO, args []string) error {
 				})
 			}
 		} else {
-			state.Set(me, "others", "waits for "+address+": "+first)
+			wait("others", "waits for "+address+": "+first)
 			state.StatusSet(me, func(o *ojson.Object) { o.Set("waits_on", address) })
 		}
 	}

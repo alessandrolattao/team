@@ -14,7 +14,7 @@
 // The status of a session is one JSON object, written by the CLI and the hooks module, never by the model:
 //
 //	{"role", "repo", "name", "issue", "title", "topic", "place", "state", "detail", "since", "stage", "branch",
-//	 "busy_until", "tested_head", "head", "asked_on", "waits_on", "started"}
+//	 "busy_until", "tested_head", "head", "asked_on", "waits_on", "resume_to", "started"}
 //
 // stage: the step a developer, a reviewer or a QA agent is at, one of Stages, which the board shows beside its
 // state: the commands that mark a step write it (SetStage), and the developer writes testing (team stage).
@@ -25,6 +25,9 @@
 // a question it left in its chat): the address ("tech lead", "dev #42", "review #42", "qa #42"), or "the user"
 // for a tech lead's question to the user. A comment from them ends the wait (hooks/sessions.tsx); a Set
 // removes it, except on a done session, which it leaves as it is; a new wait records its own.
+// resume_to: the wait a turn's end puts back (hooks/sessions.tsx, markTurn), {"state", "detail", "since"}: the
+// one the session waited in when a turn woke it, or one team comment recorded during a turn, which goes on
+// working until it ends. A Set removes it, as it removes waits_on: a state set after the wait wins.
 // started: when a developer, a reviewer or a QA agent was launched (team role): the dispatcher wakes it for no
 // comment written before.
 // state: working (cyan), others (purple: waits on another agent or the checkout), you (yellow: waits on the
@@ -143,9 +146,9 @@ func StatusSet(id string, change func(*ojson.Object)) {
 func Num(n int64) json.Number { return json.Number(strconv.FormatInt(n, 10)) }
 
 // Set sets the session's state and what it means in a few words; `since` moves only when one of the two
-// changes. Whom it waited on goes: a new wait records its own (team comment). Done is final: a done session
-// stays done whatever is set after it (a comment it still writes, a hook), so the dispatcher removes it as
-// team done announces.
+// changes. Whom it waited on goes, and so does the wait a turn's end would put back (resume_to): a new wait
+// records its own (team comment). Done is final: a done session stays done whatever is set after it (a comment
+// it still writes, a hook), so the dispatcher removes it as team done announces.
 func Set(id, s, d string) {
 	now := Now()
 	StatusSet(id, func(o *ojson.Object) {
@@ -160,6 +163,7 @@ func Set(id, s, d string) {
 		o.Set("state", s)
 		o.Set("detail", d)
 		o.Del("waits_on")
+		o.Del("resume_to")
 	})
 }
 
@@ -186,6 +190,14 @@ func CommentedOn(id, issue, to string) {
 func Alive(id string) bool {
 	at, ok := fsx.Number(File(id, "alive"))
 	return ok && Now()-at <= 180
+}
+
+// InTurn tells whether a turn of the session runs: its `idle` file is there and empty (hooks/sessions.tsx empties
+// it when a turn starts and writes the time when one ends). With no `idle` file, as in a session whose role was
+// written after its turn started, it is between turns.
+func InTurn(id string) bool {
+	p := File(id, "idle")
+	return fsx.IsFile(p) && !fsx.NonEmpty(p)
 }
 
 // WaitingInChat tells whether an agent's last turn ended asking something in its own chat (team hook asks) and

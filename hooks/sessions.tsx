@@ -11,7 +11,9 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //     reaches the prompt box: cyan working, purple waiting on another agent, yellow waiting on the user,
 //     red stuck, none when done; and the name team role asked for, with /rename. Their rows are hidden.
 //   - a turn that starts means working; one that ends on an error, or a session silent for 20 minutes
-//     while it should be working, means stuck. A done session is left as it is: done is final.
+//     while it should be working, means stuck. A done session is left as it is: done is final. A wait
+//     recorded during a turn (`resume_to`: the one a woken session waited in, or one team comment wrote)
+//     shows from when the turn ends, unless a `team` command set a state after it.
 //   - it writes `alive` every minute (the heartbeat the `team` commands and team hook revive read) and `idle`, when
 //     the last turn ended, empty during a turn.
 //   - it writes `version`, the plugin version it loaded at session start, once the session's folder has a
@@ -250,7 +252,8 @@ async function readStatus($: EngineInterface, folder: string): Promise<Status> {
   }
 }
 
-// Changes the session's own state the way the `team` commands' state.Set does: a done session stays done.
+// Changes the session's own state the way the `team` commands' state.Set does: a done session stays done, and the
+// wait a turn's end would put back (resume_to) goes with whom it waited on.
 async function setState($: EngineInterface, folder: string, state: string, detail: string): Promise<void> {
   const status = await readStatus($, folder)
   if (status.state === 'done' && state !== 'done') {
@@ -263,6 +266,7 @@ async function setState($: EngineInterface, folder: string, state: string, detai
   status.state = state
   status.detail = detail
   delete status.waits_on
+  delete status.resume_to
   await writeText($, `${folder}/status`, `${JSON.stringify(status)}\n`)
 }
 
@@ -303,7 +307,7 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
       }
       if (status.state === 'you' || status.state === 'others') {
         // Woken while it waits: working for this turn, and back to the wait when the turn ends with no
-        // `team` command having changed the state (an answer that is not there yet, a look at the issue).
+        // `team` command having set a state (an answer that is not there yet, a look at the issue).
         status.resume_to = { state: status.state, detail: status.detail ?? '', since: status.since ?? now }
         status.state = 'working'
         status.detail = TURN_DETAIL
@@ -314,10 +318,13 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
       }
     } else {
       const before = JSON.stringify(status)
+      // The wait kept for the turn's end: the one it was woken in, or one team comment recorded during the
+      // turn. A `team` command that set a state after it took it away (state.Set, setState); a done session
+      // stays done.
       if (status.resume_to !== undefined) {
         const back = status.resume_to
         delete status.resume_to
-        if (status.state === 'working' && status.detail === TURN_DETAIL) {
+        if (status.state !== 'done') {
           status.state = back.state
           status.detail = back.detail
           status.since = back.since
@@ -1893,13 +1900,13 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
 // ends. A tech lead that asked the user in its own chat waits on the user, who may answer on GitHub too: as a
 // prompt the user types, the user's comment ends that wait. A comment from anyone else leaves the wait: worked
 // for the turn, back to waiting after it. So does one of the tech lead's written before the question (the wait's
-// `since`), which is always delivered, late too. In a turn (a note a request carried, carriedNow), the wait is
-// the one markTurn would put back when the turn ends. Each `from` is a wake line's as team dispatch writes it,
-// "<author> on #<issue>". A done session waits on nobody, whatever team comment recorded after team done: it stays
-// done.
+// `since`), which is always delivered, late too. While markTurn keeps a wait for the turn's end (`resume_to`: the
+// one it was woken in, or one team comment recorded in the turn), that is the wait. Each `from` is a wake line's
+// as team dispatch writes it, "<author> on #<issue>". A done session waits on nobody, whatever team comment
+// recorded after team done: it stays done.
 async function answered($: EngineInterface, folder: string, role: string, lines: { from: string; time?: number }[], now: number): Promise<void> {
   const status = await readStatus($, folder)
-  const wait = status.state === 'working' && status.resume_to !== undefined ? status.resume_to : status
+  const wait = status.state !== 'done' && status.resume_to !== undefined ? status.resume_to : status
   const isTechLeadAsking = wait.state === 'you' && role === 'tech-lead'
   const isInChat = isTechLeadAsking && (status.asked_on ?? null) === null
   const isWaiting = wait.state === 'others' || (isTechLeadAsking && !isInChat)

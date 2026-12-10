@@ -612,6 +612,31 @@ ok "--fyi records nobody to wait on" "$(st "$TL1" waits_on)" ""
 ok "the writer records the thread and whom it wrote to" "$(cut -f2,3 "$S/$DEV/commented")" "42${tab}tech lead"
 ok "a comment on a pull request is recorded on the issue it closes" "$(tail -1 "$S/$TL1/commented" | cut -f2,3)" "42${tab}dev #42"
 ok "with when it was written" "$(tail -1 "$S/$TL1/commented" | cut -f1 | grep -c -E '^[0-9]{10}$')" "1"
+# During a turn (its `idle` there and empty: hooks/sessions.tsx empties it when a turn starts) the writer goes on
+# working: the wait is kept for the turn's end (resume_to), which puts it back. Between turns (an `idle` with the
+# time the last one ended, or none, as above) it shows at once.
+cp "$S/$DEV/status" "$T/dev-status" && cp "$S/$TL1/status" "$T/tl1-status"
+jq -c '.state = "working" | .detail = "gave the checkout back" | del(.waits_on, .resume_to)' "$S/$DEV/status" >"$S/$DEV/status.t" && mv "$S/$DEV/status.t" "$S/$DEV/status"
+: >"$S/$DEV/idle"
+before=$(jq -c '{state, detail, since}' "$S/$DEV/status")
+echo "Push fermo, passo alla prossima decisione" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" >/dev/null
+ok "in a turn the writer stays as it was: working, its detail, its since" "$(jq -c '{state, detail, since}' "$S/$DEV/status")" "$before"
+ok "the wait is kept for the turn's end, with the detail it shows then" "$(jq -c '.resume_to | {state, detail}' "$S/$DEV/status")" '{"state":"others","detail":"waits for tech lead: Push fermo, passo alla prossima decisione"}'
+ok "since the comment" "$(jq -r '.resume_to.since' "$S/$DEV/status" | grep -c -E '^[0-9]{10}$')" "1"
+ok "and whom it waits on" "$(st "$DEV" waits_on)" "tech lead"
+CLAUDE_CODE_SESSION_ID=$DEV team status working "on the next decision" >/dev/null
+ok "a state set after it wins: no wait left for the turn's end" "$(jq -c '{state, detail, waits_on, resume_to}' "$S/$DEV/status")" '{"state":"working","detail":"on the next decision","waits_on":null,"resume_to":null}'
+echo "Push fermo, passo alla prossima decisione" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" >/dev/null
+date +%s >"$S/$DEV/idle"
+echo "Quale tabella legge il nuovo endpoint?" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" >/dev/null
+ok "between turns the wait shows at once, and none is left for a turn's end" "$(jq -c '{state, detail, waits_on, resume_to}' "$S/$DEV/status")" '{"state":"others","detail":"waits for tech lead: Quale tabella legge il nuovo endpoint?","waits_on":"tech lead","resume_to":null}'
+jq -c '.state = "working" | del(.asked_on, .waits_on, .resume_to)' "$S/$TL1/status" >"$S/$TL1/status.t" && mv "$S/$TL1/status.t" "$S/$TL1/status"
+: >"$S/$TL1/idle"
+echo "Rilascio la 0.9.1?" | CLAUDE_CODE_SESSION_ID=$TL1 team comment 42 you >/dev/null
+ok "a tech lead's question to the user in a turn: working, yellow from the turn's end" "$(st "$TL1" state) | $(jq -c '.resume_to | {state, detail}' "$S/$TL1/status")" 'working | {"state":"you","detail":"Rilascio la 0.9.1?"}'
+ok "asked on the issue, waiting on the user" "$(st "$TL1" asked_on) | $(st "$TL1" waits_on)" "42 | the user"
+mv "$T/dev-status" "$S/$DEV/status" && mv "$T/tl1-status" "$S/$TL1/status"
+rm -f "$S/$DEV/idle" "$S/$TL1/idle"
 # The options anywhere among the arguments; an unknown recipient posts nothing.
 echo "Fatto" | team comment 42 --fyi "tech lead" >/dev/null
 last=$(ls -t "$G/comments" | head -1)

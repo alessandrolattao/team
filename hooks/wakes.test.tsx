@@ -216,7 +216,7 @@ async function wokenTurn($: Engine): Promise<void> {
   await $.turn.complete({ answer: 'fatto', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
 }
 
-type Waiting = { state?: string; detail?: string; waits_on?: string; resume_to?: unknown }
+type Waiting = { state?: string; detail?: string; since?: number; waits_on?: string; asked_on?: number; resume_to?: unknown }
 
 function statusOf(files: Map<string, string>): Waiting {
   return JSON.parse(files.get('status') ?? '{}') as Waiting
@@ -1047,7 +1047,7 @@ for (const role of ['dev', 'review', 'qa', 'spike'] as const) {
 }
 
 for (const [from, isAnswer] of [['tech lead', true], ['qa #42', false]] as const) {
-  test(`a developer that asked the tech lead in a turn ${isAnswer ? "stops waiting once the tech lead's answer is carried" : 'still waits after a note from someone else'}`, async ($, on) => {
+  test(`a developer that asked the tech lead in a turn works until the turn ends, then ${isAnswer ? "no longer waits, the tech lead's answer carried in the turn" : 'waits, after a note from someone else'}`, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     mock.env(on, { HOME: '/home/u' })
     on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
@@ -1062,16 +1062,20 @@ for (const [from, isAnswer] of [['tech lead', true], ['qa #42', false]] as const
     await $.session.start(START)
     await $.turn.start({ text: 'go on', turnId: 't1' })
     await request($)
-    // team comment asks the tech lead a minute in; the comment comes after the question.
+    // Another command sets a state half a minute in (team checkout-scheduler checkout-release); then team comment
+    // asks the tech lead, a minute in, and keeps the wait for the turn's end. The comment comes after the question.
+    const released = NOW / 1000 + 30
     const asked = NOW / 1000 + 60
-    files.set('status', JSON.stringify({ role: 'dev', issue: 42, state: 'others', detail: 'waits for tech lead: which table?', since: asked, waits_on: 'tech lead' }))
+    const question = { state: 'others', detail: 'waits for tech lead: which table?', since: asked }
+    const working = { role: 'dev', issue: 42, state: 'working', detail: 'gave the checkout back', since: released }
+    files.set('status', JSON.stringify({ ...working, resume_to: question, waits_on: 'tech lead' }))
     files.set('wake', `${asked + 30}\t${from} on #42\tla tabella users\t${link(301)}\n`)
     await clock.advance(2000)
     expect(notes(session).length).toBe(1)
     await request($, 't1', 1)
     await clock.settle()
     let status = statusOf(files)
-    expect(`${status.state} · ${status.detail} · ${status.waits_on}`).toBe(isAnswer ? 'working · answered by tech lead · undefined' : 'others · waits for tech lead: which table? · tech lead')
+    expect(`${status.state} · ${status.detail} · ${status.waits_on}`).toBe(isAnswer ? 'working · answered by tech lead · undefined' : 'working · gave the checkout back · tech lead')
     await $.turn.complete({ answer: 'fatto', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
 
     await clock.advance(10000)
@@ -1079,9 +1083,44 @@ for (const [from, isAnswer] of [['tech lead', true], ['qa #42', false]] as const
     expect(seen).toEqual([])
     status = statusOf(files)
     expect(status.resume_to).toBe(undefined)
-    expect(`${status.state} · ${status.waits_on}`).toBe(isAnswer ? 'working · undefined' : 'others · tech lead')
+    // Answered: since the answer was carried. Still waiting: since the question.
+    expect(`${status.state} · ${status.detail} · ${status.since} · ${status.waits_on}`).toBe(
+      isAnswer ? `working · answered by tech lead · ${NOW / 1000 + 2} · undefined` : `others · waits for tech lead: which table? · ${asked} · tech lead`,
+    )
   })
 }
+
+test('a tech lead that asked the user on GitHub in a turn works until the turn ends, then waits on the user', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  const files = folder(on, {
+    role: 'tech-lead',
+    status: JSON.stringify({ role: 'tech-lead', repo: 'acme/shop', state: 'working', detail: 'at work' }),
+    'plugin.json': MANIFEST,
+  })
+  const seen = prompts(on)
+  const logs: string[] = []
+  engine(on, logs)
+  turns(on)
+
+  await $.session.start(START)
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  // team comment asks the user on #42 a minute in, and keeps the wait for the turn's end.
+  const asked = NOW / 1000 + 60
+  const question = { state: 'you', detail: 'Rilascio la 0.9.1?', since: asked }
+  files.set('status', JSON.stringify({ role: 'tech-lead', repo: 'acme/shop', state: 'working', detail: 'at work', since: NOW / 1000, resume_to: question, asked_on: 42, waits_on: 'the user' }))
+  await clock.advance(4000)
+  expect(statusOf(files).state).toBe('working')
+  await $.turn.complete({ answer: 'fatto', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+
+  await clock.advance(10000)
+  expect(logs).toEqual([])
+  expect(seen).toEqual([])
+  const status = statusOf(files)
+  expect(`${status.state} · ${status.detail} · ${status.since} · ${status.waits_on} · ${status.asked_on}`).toBe(`you · Rilascio la 0.9.1? · ${asked} · the user · 42`)
+  expect(status.resume_to).toBe(undefined)
+})
 
 test('the user writing to a team session ends its wait; the plugin\'s own prompts do not', async ($, on) => {
   mock.clock(on, { now: NOW })
@@ -1558,4 +1597,26 @@ test('a done session busy in a turn gets no note: what is written to it is dropp
   expect(seen).toEqual([])
   expect(files.get('wake-read')).toBe('1\n')
   expect(statusOf(files).state).toBe('done')
+})
+
+test('a done session stays done at the end of a turn whose comment kept a wait for it', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  const files = folder(on, { role: 'dev', status: JSON.stringify(DONE) })
+  const logs: string[] = []
+  engine(on, logs)
+  turns(on)
+
+  await $.session.start(START)
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  // The turn that ran team done asks the tech lead something after it: team comment keeps the wait for the turn's end.
+  files.set('status', JSON.stringify({ ...DONE, resume_to: { state: 'others', detail: 'waits for tech lead: ok?', since: NOW / 1000 }, waits_on: 'tech lead' }))
+  await $.turn.complete({ answer: 'fatto', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+
+  await clock.advance(4000)
+  expect(logs).toEqual([])
+  const status = statusOf(files)
+  expect(`${status.state} · ${status.detail} · ${status.since}`).toBe(`done · ${DONE.detail} · ${DONE.since}`)
+  expect(status.resume_to).toBe(undefined)
 })
