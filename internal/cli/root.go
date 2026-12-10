@@ -50,6 +50,7 @@ func Root() *cobra.Command {
 			return nil
 		}),
 		command("accounts", "The accounts file, and whether each account is ready on this machine", accountsCmd),
+		command("agents", "The agents of every machine of the cluster, with their state and stage", agentsList),
 		command("automode", "The auto mode rules that let the developers push and merge", automode),
 		command("block", "Adds or removes a blocked-by relationship between two issues", block),
 		command("checkout-scheduler", "The main checkout's lock and queue", checkoutScheduler),

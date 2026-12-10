@@ -88,6 +88,19 @@ func clusterCmd(io run.IO, args []string) error {
 	return nil
 }
 
+// machineStatus is a machine's status as team cluster list writes it: on, paused or gone, and since when (its
+// time within the last 24 hours, its day before).
+func machineStatus(m listed, now time.Time) string {
+	if m.Since <= 0 {
+		return m.Status
+	}
+	at := time.Unix(m.Since, 0)
+	if now.Sub(at) < 24*time.Hour {
+		return m.Status + " since " + at.Format("15:04")
+	}
+	return m.Status + " since " + at.Format("Jan 2")
+}
+
 // clusterLines are the lines of team cluster list, one per machine, its columns aligned:
 //
 //	box-1a2b     on                 CPU 41% · RAM 62%  team#283  here · scheduler
@@ -95,15 +108,7 @@ func clusterCmd(io run.IO, args []string) error {
 func clusterLines(ms []listed, now time.Time) []string {
 	rows := make([][]string, 0, len(ms))
 	for _, m := range ms {
-		status := m.Status
-		if m.Since > 0 {
-			at := time.Unix(m.Since, 0)
-			if now.Sub(at) < 24*time.Hour {
-				status += " since " + at.Format("15:04")
-			} else {
-				status += " since " + at.Format("Jan 2")
-			}
-		}
+		status := machineStatus(m, now)
 		load := ""
 		if m.Presence != nil && m.Status != cluster.Away {
 			load = "CPU " + strconv.FormatFloat(m.Presence.CPU, 'f', 0, 64) + "% · RAM " + strconv.FormatFloat(m.Presence.RAM, 'f', 0, 64) + "%"

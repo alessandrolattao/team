@@ -2181,6 +2181,8 @@ team daemon stop >/dev/null 2>&1
 rm -f "$CL/stopped" "$CL/daemon.version" "$XDG_CONFIG_HOME/systemd/user/team.service" "$HOME/Library/LaunchAgents/team.daemon.plist"
 out=$(team cluster list 2>&1); code=$?
 ok "with no daemon running, team cluster says so and how to start it" "$code | $(printf '%s' "$out" | grep -c 'team daemon start starts it')" "1 | 1"
+out=$(team agents 2>&1); code=$?
+ok "with no daemon running, team agents says so as team cluster does" "$code | $(printf '%s' "$out" | grep -c '^the daemon does not answer on this machine (.*): team daemon status says how it stands, team daemon start starts it$')" "1 | 1"
 
 echo "== team daemon: three machines on one host, the scheduler places the issues on them"
 # Three daemons, each with its own state and data folders and machine name, its cycle a second long, any free
@@ -2433,6 +2435,21 @@ waits 20 eval 'dlog box-e | grep -q " listening on "'
 start_daemon box-d "$(addr box-e)" 300
 waits 60 eval 'lists box-d box-e "tech lead" && lists box-e box-d "dev #75" && read_once box-d && read_once box-e'
 ok "each machine's presence names its sessions, where the nudges for them go" "$(lists box-d box-e 'tech lead' && echo yes) $(lists box-e box-d 'dev #75' && echo yes)" "yes yes"
+
+# team agents, on either machine: both machines, each with its live sessions, their state and stage as the board
+# names them, read from the presences; the three machines of the section before, still on the members list and
+# never heard by these two, gone, with no session. The developer waits on the tech lead, testing.
+as_session box-d "$DVD" team stage testing >/dev/null
+as_session box-d "$DVD" team status others "the tech lead" >/dev/null
+# agents_of <machine>: what team agents prints there, one line each, its spaces squeezed, without the machines'
+# since and the sessions' ages.
+agents_of() { as_machine "$1" team agents | sed 's/ since [0-9:]*$//' | tr -s ' ' | sed 's/ [0-9][0-9hm]*$//' | tr '\n' '|'; }
+want_agents="box-a gone|box-b gone|box-c gone|box-d on| test/repo dev #75 waiting on others testing|box-e on| test/repo tech lead working|"
+waits 30 eval '[ "$(agents_of box-d)" = "$want_agents" ] && [ "$(agents_of box-e)" = "$want_agents" ]'
+ok "team agents, on either machine: every machine and its live sessions, with their state and stage as the board names them" "$(agents_of box-d) $(agents_of box-e)" "$want_agents $want_agents"
+ok "each machine with its status as team cluster list writes it, each session with how long it has been in its state" "$(as_machine box-e team agents | grep -c '^box-d  on since [0-9][0-9]:[0-9][0-9]$') $(as_machine box-e team agents | grep -c '^  test/repo  dev #75    waiting on others  testing   *[0-9][0-9]*m$')" "1 1"
+as_session box-d "$DVD" team stage in progress >/dev/null
+as_session box-d "$DVD" team status working starting >/dev/null
 
 out=$(echo "Su quale porta ascolta il servizio 75?" | as_session box-d "$DVD" team comment 75 "tech lead"); code=$?
 link=$(link_of_last)
