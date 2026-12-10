@@ -5,7 +5,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -41,8 +40,6 @@ const issueRows = `.[]
 	] | map(gsub("[\t\n]"; " ")) | @tsv`
 
 var (
-	takesHost   = regexp.MustCompile(`^\*\*dispatcher · ([a-z0-9-]*)\*\* takes #[0-9]*$`)
-	asksOthers  = regexp.MustCompile(`^(dev|review|qa) #`)
 	tsvEscaping = strings.NewReplacer(`\`, `\\`, "\t", `\t`, "\n", `\n`, "\r", `\r`)
 	flattened   = strings.NewReplacer("\t", " ", "\n", " ")
 )
@@ -73,7 +70,7 @@ type cycle struct {
 //
 //  4. resumes dead developers, reviewers and QA agents, and starts the reviewers and QA agents asked for;
 //
-//  5. writes the board's summary: checkout, queue, main CI, how long the plan usage lasts.
+//  5. writes the board's summary: queue, main CI, how long the plan usage lasts.
 //
 // The developers are started by the cluster's scheduler (team daemon), on the machine it places each issue on.
 //
@@ -185,26 +182,6 @@ func (c *cycle) fromElsewhere(signer string) bool {
 // comment's time (epoch seconds): a session that answered on its thread after it is not woken.
 func (c *cycle) wake(id, at, from, text, link string) { wakeLine(id, at, from, text, link) }
 
-// note keeps what last happened on an issue, from the comments read here (which machine took it, the last team
-// message and when), for the board's agents of other machines.
-func (c *cycle) note(issue string, change func(*ojson.Object)) {
-	dir := c.r.Path("activity")
-	_ = os.MkdirAll(dir, 0o755) // the write below tells
-	f := filepath.Join(dir, issue+".json")
-	o := ojson.New()
-	if b, err := os.ReadFile(f); err == nil {
-		v, err := ojson.ParseValue(b)
-		obj, ok := v.(*ojson.Object)
-		if err != nil || !ok {
-			return // as jq failing on it: left as it is
-		}
-		o = obj
-	}
-	change(o)
-	o.Set("at", state.Num(c.now))
-	_ = fsx.WriteAtomic(f, f+"."+strconv.Itoa(os.Getpid()), string(ojson.Marshal(o))+"\n") // the next comment tries again
-}
-
 // rows are the lines of a listing as read reads them, n fields each split at tabs, the last one taking the rest.
 func rows(text string, n int) [][]string {
 	var out [][]string
@@ -286,15 +263,11 @@ func (c *cycle) comments() {
 			continue
 		}
 		issue = c.r.IssueOf(issue, link)
-		// A machine taking or releasing the issue (team claim): no message for anyone, a note for the board.
+		// A machine taking or releasing the issue (team claim): no message for anyone.
 		if rest, ok := strings.CutPrefix(first, "**dispatcher · "); ok && strings.Contains(rest, "** takes #") {
-			if m := takesHost.FindStringSubmatch(first); m != nil && m[1] != "" {
-				c.note(issue, func(o *ojson.Object) { o.Set("host", m[1]) })
-			}
 			continue
 		}
 		if strings.HasPrefix(first, "**") && strings.Contains(first[2:], "** releases #") {
-			c.note(issue, func(o *ojson.Object) { o.Set("host", nil) })
 			continue
 		}
 		from, to, text := "", "", first
@@ -309,12 +282,6 @@ func (c *cycle) comments() {
 			}
 		case header != nil:
 			from, to, text = header[1], header[2], second
-			fyi := strings.HasSuffix(first, "** · fyi")
-			c.note(issue, func(o *ojson.Object) {
-				o.Set("from", from)
-				o.Set("to", to)
-				o.Set("fyi", fyi)
-			})
 		case signed != "-":
 			// A session's comment for the record (team note): not the user's, and to nobody in particular.
 			from, to = signed, "(record)"
@@ -793,69 +760,6 @@ func ciOf(out string) string {
 	return "green"
 }
 
-// elsewhere are the agents of other machines: the started issues another machine took, their state guessed from
-// the notes of the comments read here: stuck when nothing happened on the issue for an hour, waiting when the
-// agent's last message is still unanswered, working otherwise.
-func (c *cycle) elsewhere(queue []queueRow) []any {
-	me := answer(c.io, claim, "host")
-	all := []any{}
-	for _, row := range queue {
-		if s, ok := row.Get("status").(string); !ok || s != "started" {
-			continue
-		}
-		b, err := os.ReadFile(c.r.Path("activity", ojson.Text(row.Get("number"))+".json"))
-		if err != nil {
-			continue
-		}
-		v, err := ojson.ParseValue(b)
-		act, ok := v.(*ojson.Object)
-		if err != nil || !ok {
-			continue
-		}
-		host := fieldOf(act, "host")
-		if host == "" || host == me {
-			continue
-		}
-		at, ok := orElse(act.Get("at"), state.Num(c.now)).(json.Number)
-		if !ok {
-			continue
-		}
-		atF, err := at.Float64()
-		if err != nil {
-			continue
-		}
-		quietFor := float64(c.now) - atF
-		from, ok := orElse(act.Get("from"), "").(string)
-		if !ok {
-			continue
-		}
-		asks := asksOthers.MatchString(from) && act.Get("fyi") != true
-		stage, ok := orElse(row.Get("statusName"), "in progress").(string)
-		if !ok {
-			continue
-		}
-		o := ojson.New()
-		o.Set("issue", row.Get("number"))
-		o.Set("title", row.Get("title"))
-		o.Set("host", act.Get("host"))
-		o.Set("since", at)
-		o.Set("stage", asciiLower(stage))
-		switch {
-		case quietFor > 3600:
-			o.Set("state", "stuck")
-			o.Set("detail", "quiet "+jqNumber(math.Floor(quietFor/3600))+"h, on "+host)
-		case asks:
-			o.Set("state", "others")
-			o.Set("detail", "waits for "+repo.ToString(act.Get("to"))+", on "+host)
-		default:
-			o.Set("state", "working")
-			o.Set("detail", "on "+host)
-		}
-		all = append(all, o)
-	}
-	return all
-}
-
 // board keeps the checkout's schedule and writes the board's summary.
 func (c *cycle) board(resumed int) {
 	r := c.r
@@ -894,20 +798,6 @@ func (c *cycle) board(resumed int) {
 	// for the next chosen (team checkout-scheduler checkout-schedule); then the board's summary.
 	_ = checkoutScheduler(quiet(c.io, nil), []string{"checkout-schedule"}) // tried again at the next cycle
 	ci := c.mainCI(r.BaseBranch())
-	elsewhere := c.elsewhere(queue)
-	// The checkout's holder, "dev #42 as-is (30m) since 14:05"; whom the free checkout is kept for, "qa #3 until
-	// 14:10"; the waiting ones in the order they would be chosen, "qa #3 (5m), dev #9 (150m)".
-	var waiting []string
-	for _, w := range fsx.Lines(r.Path("checkout.queue")) {
-		if w = strings.Trim(w, " \t"); w != "" {
-			waiting = append(waiting, r.WaitingShown(w))
-		}
-	}
-	checkout := ojson.New()
-	checkout.Set("holder", r.HolderShown())
-	checkout.Set("since", fsx.Line(r.Path("checkout"), 2))
-	checkout.Set("kept", r.KeptShown())
-	checkout.Set("waiting", strings.Join(waiting, ", "))
 	q := ojson.New()
 	q.Set("ready", state.Num(int64(len(workable))))
 	if next != "" {
@@ -924,11 +814,9 @@ func (c *cycle) board(resumed int) {
 	plan.Set("d7", usageWindow(use, "7d"))
 	b := ojson.New()
 	b.Set("updated", state.Num(c.now))
-	b.Set("checkout", checkout)
 	b.Set("queue", q)
 	b.Set("ci", ci)
 	b.Set("developers", developers)
 	b.Set("usage", plan)
-	b.Set("elsewhere", elsewhere)
 	_ = fsx.WriteAtomic(r.Path("board.json"), r.Path("board.json.tmp"), string(ojson.Indent(b))+"\n") // written again at the next cycle
 }

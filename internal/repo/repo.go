@@ -332,7 +332,7 @@ const KeptS = 300
 // Clock is the time of day the checkout's lines show, 14:05.
 func Clock(epoch int64) string { return time.Unix(epoch, 0).Format("15:04") }
 
-// HolderShown is the main checkout's holder as `team checkout-scheduler checkout-status` and the board show it,
+// HolderShown is the main checkout's holder as `team checkout-scheduler checkout-status` shows it,
 // "dev #42 as-is (30m) since 14:05": as-is after its name when it got the checkout as it is, then its minutes
 // (none in a lock of an older version). "" when the checkout is free.
 func (r *Repo) HolderShown() string {
@@ -373,20 +373,6 @@ func (r *Repo) WaitingShown(id string) string {
 		}
 	}
 	return AddressOf(id)
-}
-
-// KeptShown is "qa #3 until 14:10", while the free main checkout is kept for the one the scheduler chose; ""
-// otherwise. As the scheduler left it at its last run.
-func (r *Repo) KeptShown() string {
-	if fsx.Line(r.Path("checkout"), 1) != "" {
-		return ""
-	}
-	id := fsx.Line(r.Path("checkout.woken"), 1)
-	at, ok := fsx.Digits(fsx.Line(r.Path("checkout.woken"), 2))
-	if !ok || id == "" {
-		return ""
-	}
-	return AddressOf(id) + " until " + Clock(at+KeptS)
 }
 
 // SessionsOf are the ids of this repository's sessions with that role (and issue, unless empty), from their

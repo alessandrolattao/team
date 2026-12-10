@@ -1066,7 +1066,6 @@ ok "and is told for whom it is kept, and until when" "$(printf '%s\n' "$out" | s
 ok "its row says it, purple" "$(st "$DEV" state) | $(st "$DEV" detail)" "others | queued for the checkout (kept for dev #43)"
 ok "checkout-status says it is kept, then who waits with their minutes" "$(cd "$ROOT" && team checkout-scheduler checkout-status | sed 's/until [0-9][0-9]:[0-9][0-9],/until HH:MM,/' | tr '\n' '|')" "free, kept for dev #43 until HH:MM, on main|waiting: dev #43 (30m)|waiting: dev #42 (20m)|"
 (cd "$ROOT" && team dispatch >/dev/null 2>&1)
-ok "and so does the board's summary" "$(jq -r '.checkout | "[\(.holder)] [\(.kept)] [\(.waiting)]"' "$R/board.json" | sed 's/until [0-9][0-9]:[0-9][0-9]/until HH:MM/')" "[] [dev #43 until HH:MM] [dev #43 (30m), dev #42 (20m)]"
 ok "and nobody else is woken" "$(cat "$S/$DEV/wake" 2>/dev/null | grep -c 'checkout is free')" "0"
 # Woken 5 minutes ago, and it has not taken it.
 printf '%s\n%s\n' "$DEV2" "$(($(date +%s) - 300))" >"$R/checkout.woken"
@@ -1104,7 +1103,6 @@ ok "its place is the checkout" "$(st "$DEV" place)" "checkout"
 ok "the head tested is the one checked out" "$(st "$DEV" tested_head)" "$head_before"
 ok "checkout-status shows as-is after the holder's name, then its minutes" "$(cd "$ROOT" && team checkout-scheduler checkout-status | head -1 | sed 's/ since [^,]*,/,/')" "held by dev #42 as-is (30m), on main"
 (cd "$ROOT" && team dispatch >/dev/null 2>&1)
-ok "and so does the board's summary, with since when" "$(jq -r '.checkout.holder' "$R/board.json" | sed 's/since [0-9][0-9]:[0-9][0-9]$/since HH:MM/')" "dev #42 as-is (30m) since HH:MM"
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
 CLAUDE_CODE_SESSION_ID=$DEV2 team checkout-scheduler checkout-request --minutes 30 >/dev/null; code=$?
 ok "a second agent queues as it does without --as-is" "$code $(st "$DEV2" state)" "3 others"
@@ -1118,7 +1116,7 @@ git -C "$ROOT" reset -q --hard origin/main
 cd "$ROOT/.claude/worktrees/43-other" || exit 1
 CLAUDE_CODE_SESSION_ID=$DEV2 team checkout-scheduler checkout-request --minutes 30 >/dev/null
 (cd "$ROOT" && team dispatch >/dev/null 2>&1)
-ok "a checkout-request after it holds without as-is" "$(jq -r '.checkout.holder' "$R/board.json" | sed 's/ since .*//') $(cd "$ROOT" && team checkout-scheduler checkout-status | head -1 | sed 's/ since [^,]*,/,/')" "dev #43 (30m) held by dev #43 (30m), on 43-other"
+ok "a checkout-request after it holds without as-is" "$(cd "$ROOT" && team checkout-scheduler checkout-status | head -1 | sed 's/ since [^,]*,/,/')" "held by dev #43 (30m), on 43-other"
 CLAUDE_CODE_SESSION_ID=$DEV2 team checkout-scheduler checkout-release >/dev/null
 
 echo "== team checkout-scheduler checkout-request: git's index.lock in the main checkout"
@@ -1169,8 +1167,6 @@ while [ -z "$tie" ]; do
 	[ "$(date +%s)" = "$now" ] || tie=""
 done
 ok "on a tie, the one that joined first" "$tie" "waiting: dev #150 (150m)|waiting: qa #5 (5m)|"
-waiting "$L150\n$Q5\n" "$L150\t$((now - 600))\t150\n$Q5\t$((now - 60))\t5\n" >/dev/null
-ok "the board shows them in that order, each with its minutes" "$(team dispatch >/dev/null 2>&1; jq -r '.checkout.waiting' "$R/board.json")" "qa #5 (5m), dev #150 (150m)"
 # One the previous version queued: an id with no times, behind one that waited a day.
 ok "one with no times, queued by the previous version, waited forever: it goes first" \
 	"$(waiting "$Q5\n$L150\n" "$Q5\t$((now - 86400))\t5\n")" "waiting: dev #150|waiting: qa #5 (5m)|"
@@ -2739,20 +2735,17 @@ echo "== team set-fields: a repository of a personal account"
 out=$(team set-fields 42 High Low 2>&1); code=$?
 ok "it says so in one line, changes nothing and exits 0" "$code | $out | $(cat "$G/field-sets" 2>/dev/null | wc -l | tr -d ' ')" "0 | test has no issue fields: Priority and Effort not set | 0"
 
-echo "== team dispatch: takes are no messages; other machines' agents on the board"
+echo "== team dispatch: takes are no messages"
 date +%s >"$S/$TL1/alive"
 before=$(cat "$S/$TL1/wake" 2>/dev/null | wc -l)
 printf '301\t1795000000\ttester\t50\thttps://x/50#c301\t-\t**dispatcher · other-9999** takes #50\t\n' >"$G/repo-comments.tsv"
 team dispatch >/dev/null 2>&1
 ok "a take comment wakes nobody" "$(cat "$S/$TL1/wake" 2>/dev/null | wc -l)" "$before"
-ok "and notes the machine" "$(jq -r .host "$R/activity/50.json")" "other-9999"
-jq -c '.at = (now - 4000 | floor)' "$R/activity/50.json" >"$R/activity/50.t" && mv "$R/activity/50.t" "$R/activity/50.json"
 echo '{"number":50,"title":"Remote thing","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]},"status":{"name":"In progress","category":{"key":"started"}}}' >"$G/queue"
 team dispatch >/dev/null 2>&1
-ok "an agent of another machine quiet for an hour: stuck" "$(jq -r '.elsewhere[0] | "\(.issue) \(.state) \(.detail)"' "$R/board.json")" "50 stuck quiet 1h, on other-9999"
-printf '302\t1795000000\ttester\t50\thttps://x/50#c302\t-\t**dev #50 → tech lead**\tQuale porta?\n' >"$G/repo-comments.tsv"
-team dispatch >/dev/null 2>&1
-ok "its unanswered question: waiting on others" "$(jq -r '.elsewhere[0] | "\(.state) \(.detail)"' "$R/board.json")" "others waits for tech lead, on other-9999"
+# The board reads the other machines' agents and the checkouts from cluster.json (team daemon): the summary keeps
+# neither, and nothing keeps what last happened on an issue for it.
+ok "the board's summary has no checkout and no agents of other machines, and no activity is kept" "$(jq -r '[has("checkout"), has("elsewhere")] | join(" ")' "$R/board.json") $([ -e "$R/activity" ] && echo kept || echo none)" "false false none"
 ok "a started issue is not workable" "$(jq -r '.queue.ready' "$R/board.json")" "0"
 
 echo "== team main-ci: the CI and deploy of the commit pushed"
