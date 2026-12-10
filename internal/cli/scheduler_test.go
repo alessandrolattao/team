@@ -247,3 +247,20 @@ func TestHeardOthersAfterOnePresenceExpiry(t *testing.T) {
 		t.Fatalf("a daemon started %v ago still waits", cluster.Gone)
 	}
 }
+
+// The scheduler leaves out the repositories the account cannot push to; one GitHub does not answer for is kept.
+func TestPushableRepos(t *testing.T) {
+	can := func(full string) (bool, bool) {
+		switch full {
+		case "acme/mine":
+			return true, true
+		case "acme/read":
+			return false, true
+		}
+		return false, false
+	}
+	kept, left := pushableRepos([]string{"acme/mine", "acme/read", "acme/unknown"}, can)
+	if !slices.Equal(kept, []string{"acme/mine", "acme/unknown"}) || !slices.Equal(left, []string{"acme/read"}) {
+		t.Errorf("kept %v, left %v", kept, left)
+	}
+}

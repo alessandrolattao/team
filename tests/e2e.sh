@@ -87,7 +87,7 @@ case "$*" in
 	if [ -f "$G/issues-disabled" ]; then i=false; else i=true; fi
 	J='{"nameWithOwner":"test/repo","hasIssuesEnabled":'$i'}' answer "$@" ;;
 # The user's permission on the repository: ADMIN, or the one in permission.
-"repo view --json viewerPermission --jq .viewerPermission") cat "$G/permission" 2>/dev/null || echo ADMIN ;;
+"repo view --json viewerPermission --jq .viewerPermission" | "repo view "*" --json viewerPermission --jq .viewerPermission") cat "$G/permission" 2>/dev/null || echo ADMIN ;;
 "repo view --json url --jq .url") echo https://github.com/test/repo ;;
 "repo view --json nameWithOwner,owner --jq "*) J='{"nameWithOwner":"test/repo","owner":{"login":"test"}}' answer "$@" ;;
 "api user --jq .login") echo tester ;;

@@ -23,7 +23,7 @@ import (
 )
 
 // The scheduler: on the machine with the lowest peer ID among those on or paused, once a cycle, it reads the
-// queue of every repository with a tech lead in the cluster and places each workable issue on the least-loaded
+// queue of every repository with a tech lead in the cluster that the account can push to, and places each workable issue on the least-loaded
 // eligible machine (cluster.Place); the machine checks the issue on GitHub, takes it with the take of team claim
 // and starts its developer. A message on the network is a hint, never an order: GitHub decides.
 
@@ -122,11 +122,32 @@ func techLeadRepos(machines []cluster.Seen) []string {
 	return out
 }
 
+// pushableRepos are those repositories the account can push to, as can says: one it cannot is left out, since
+// the machine would take its issue on GitHub and its developer could never push. One GitHub does not answer for
+// is kept: its queue is read as usual.
+func pushableRepos(repos []string, can func(full string) (pushable, known bool)) (kept, left []string) {
+	for _, full := range repos {
+		if pushable, known := can(full); known && !pushable {
+			left = append(left, full)
+			continue
+		}
+		kept = append(kept, full)
+	}
+	return kept, left
+}
+
 // schedule is one round of the scheduler.
 func (d *daemonState) schedule() {
 	machines := d.node.Table.All()
+	repos, left := pushableRepos(techLeadRepos(machines), repo.Pushable)
+	if was := strings.Join(left, " "); was != d.leftOut {
+		d.leftOut = was
+		if was != "" {
+			d.say("scheduler: the account cannot push to " + strings.Join(left, ", ") + ": their issues are left out")
+		}
+	}
 	rows := map[string][]queueRow{}
-	for _, full := range techLeadRepos(machines) {
+	for _, full := range repos {
 		r, err := queueRowsOf(quiet(d.io, nil), full)
 		if err != nil {
 			d.say("scheduler: the queue of " + full + " cannot be read")

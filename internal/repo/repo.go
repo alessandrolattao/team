@@ -210,14 +210,29 @@ func (r *Repo) InBase(commit, branch string) (in, ok bool) {
 // can.
 func (r *Repo) ReadOnly() string {
 	res := gh.Run(r.IO.Cwd, "repo", "view", "--json", "viewerPermission", "--jq", ".viewerPermission")
-	if !res.OK() {
-		return ""
-	}
-	switch res.Out() {
-	case "ADMIN", "MAINTAIN", "WRITE":
+	if !res.OK() || writes(res.Out()) {
 		return ""
 	}
 	return "the user can only read " + r.Full + " here, so the plugin's flow cannot run"
+}
+
+// writes tells whether a viewerPermission of gh lets the user write on the repository, and push to it.
+func writes(permission string) bool {
+	switch permission {
+	case "ADMIN", "MAINTAIN", "WRITE":
+		return true
+	}
+	return false
+}
+
+// Pushable tells whether the account can push to the repository <owner>/<name>: gh's viewerPermission is ADMIN,
+// MAINTAIN or WRITE. known is false when GitHub does not answer.
+func Pushable(full string) (pushable, known bool) {
+	res := gh.Run("", "repo", "view", full, "--json", "viewerPermission", "--jq", ".viewerPermission")
+	if !res.OK() {
+		return false, false
+	}
+	return writes(res.Out()), true
 }
 
 // The names of the sessions, without counters, so an address never goes stale. Every name is "<repo> · <role>

@@ -91,6 +91,7 @@ type daemonState struct {
 	refused  cluster.Refusals           // the machines that refused an issue lately, or lost its take
 	cloning  map[string]*sync.Mutex     // one clone at a time per repository
 	knownWas string
+	leftOut  string // the repositories the scheduler last left out, the account unable to push to them
 
 	startsMu sync.Mutex
 	handing  sync.Mutex // held while the starts waiting are handed to the scheduler
