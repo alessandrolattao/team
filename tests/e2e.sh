@@ -3369,10 +3369,34 @@ inst_team "$T/dl/v0.9.0/team_$platform"
 out=$(inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
 ok "--if-needed with a build from source on PATH: it counts as current, nothing downloaded" "$code [$out] $(wc -l <"$T/curl.log" | tr -d ' ')" "0 [] 0"
 out=$(PATH="$T/inst:$PATH" inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
-ok "--if-needed with another version on PATH: the plugin's own installed" "$code | $(printf '%s' "$out" | tr '\n' '|') | $("$T/inst/team" version)" "0 | team 9.9.9 installed in $T/inst/team|$svc_runs | 9.9.9"
+ok "--if-needed with an older version on PATH: the plugin's own installed" "$code | $(printf '%s' "$out" | tr '\n' '|') | $("$T/inst/team" version)" "0 | team 9.9.9 installed in $T/inst/team|$svc_runs | 9.9.9"
 : >"$T/curl.log"
 out=$(PATH="$T/inst:$PATH" inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
 ok "--if-needed with the plugin's version on PATH: nothing downloaded" "$code [$out] $(wc -l <"$T/curl.log" | tr -d ' ')" "0 [] 0"
+# A session on an older plugin (0.9.0) beside a newer team (9.9.9): neither the older team put back, nor the daemon
+# restarted.
+: >"$T/service.log"
+out=$(PATH="$T/inst:$PATH" inst "$T/releases/0.9.0/install.sh" --if-needed); code=$?
+ok "--if-needed beside an older plugin, a newer version on PATH: nothing downloaded or installed, no service touched" "$code [$out] $(wc -l <"$T/curl.log" | tr -d ' ') $(wc -l <"$T/service.log" | tr -d ' ') $("$T/inst/team" version)" "0 [] 0 0 9.9.9"
+# 9.10.0 is newer than 9.9.9 by its numbers, older as text.
+printf '#!/bin/sh\necho 9.10.0\n' >"$T/team-9.10.0"
+chmod +x "$T/team-9.10.0"
+inst_team "$T/team-9.10.0"
+out=$(PATH="$T/inst:$PATH" inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
+ok "--if-needed compares versions as numbers: 9.10.0 on PATH beside 9.9.9 is newer, nothing installed" "$code [$out] $(wc -l <"$T/curl.log" | tr -d ' ') $(wc -l <"$T/service.log" | tr -d ' ') $("$T/inst/team" version)" "0 [] 0 0 9.10.0"
+printf '#!/bin/sh\nexit 1\n' >"$T/team-mute"
+chmod +x "$T/team-mute"
+inst_team "$T/team-mute"
+out=$(PATH="$T/inst:$PATH" inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
+ok "--if-needed with a team on PATH that does not say its version: it counts as older, the plugin's own installed" "$code | $(printf '%s' "$out" | tr '\n' '|') | $("$T/inst/team" version)" "0 | team 9.9.9 installed in $T/inst/team|$svc_runs | 9.9.9"
+# A plugin whose version is not major.minor.patch: refused, as one with no version.
+mkdir -p "$T/releases/rc/.claude-plugin"
+cp "$W/install.sh" "$T/releases/rc/"
+printf '{"name": "team", "version": "0.10.0-rc1"}\n' >"$T/releases/rc/.claude-plugin/plugin.json"
+: >"$T/curl.log"
+: >"$T/service.log"
+out=$(PATH="$T/inst:$PATH" inst "$T/releases/rc/install.sh" --if-needed); code=$?
+ok "--if-needed beside a plugin version that is not major.minor.patch: refused, nothing downloaded or installed, no service touched" "$code | $out | $(wc -l <"$T/curl.log" | tr -d ' ') $(wc -l <"$T/service.log" | tr -d ' ') $("$T/inst/team" version)" "1 | team install: --if-needed: version 0.10.0-rc1 in $T/releases/rc/.claude-plugin/plugin.json is not major.minor.patch | 0 0 9.9.9"
 inst_team "$T/dl/v0.9.0/team_$platform"
 mkdir -p "$T/dl/v9.9.8"
 cp "$T/dl/v9.9.9/team_$platform" "$T/dl/v9.9.8/"

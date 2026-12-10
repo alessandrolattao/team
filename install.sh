@@ -7,8 +7,11 @@
 #   sh install.sh <version>        installs that release (0.9.0 or v0.9.0)
 #   sh install.sh --if-needed      installs the release of the plugin this file belongs to (version in its
 #                                  .claude-plugin/plugin.json), only when `team` is missing or `team version`
-#                                  says another one; no network call otherwise. A build from source (`team
-#                                  version` prints dev) counts as current. The plugin's SessionStart hook runs it.
+#                                  says an older one (major, minor and patch compared as numbers; a version that
+#                                  cannot be read counts as older): a session on an older plugin leaves a newer
+#                                  team and its daemon as they are. No network call otherwise. A build from
+#                                  source (`team version` prints dev) counts as current. The plugin's
+#                                  SessionStart hook runs it.
 # It installs into ~/.local/bin/team, or $TEAM_BIN_DIR/team, and says when that folder is not on PATH. Run again,
 # it updates.
 # Each time it installs a binary it registers the daemon's user service (team daemon: a systemd user unit,
@@ -25,6 +28,31 @@ fail() {
 	exit 1
 }
 
+# triple <version>: whether it is major.minor.patch, three numbers joined by dots.
+triple() {
+	case "$1" in
+	*[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+	*.*.*) return 0 ;;
+	esac
+	return 1
+}
+
+# older <a> <b>: whether version <a> is older than <b> (major.minor.patch), its parts compared as numbers one by
+# one; an <a> that is not major.minor.patch counts as older.
+older() {
+	triple "$1" || return 0
+	# The parts still to compare, each followed by its dot.
+	set -- "$1." "$2."
+	while [ -n "$1" ]; do
+		[ "${1%%.*}" -eq "${2%%.*}" ] || {
+			[ "${1%%.*}" -lt "${2%%.*}" ]
+			return
+		}
+		set -- "${1#*.}" "${2#*.}"
+	done
+	return 1
+}
+
 version=""
 case "${1:-}" in
 --if-needed)
@@ -32,12 +60,14 @@ case "${1:-}" in
 	[ -f "$manifest" ] || fail "--if-needed: no $manifest beside this file"
 	version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -1)
 	[ -n "$version" ] || fail "--if-needed: no version in $manifest"
+	triple "$version" || fail "--if-needed: version $version in $manifest is not major.minor.patch"
 	# The team that runs: the one on PATH, else the one this file installs.
 	current=$(command -v team 2>/dev/null || true)
 	[ -n "$current" ] || [ ! -x "$dir/team" ] || current="$dir/team"
+	# A build from source, or the plugin's version or a newer one: left as it is, its daemon too.
 	if [ -n "$current" ]; then
 		have=$("$current" version 2>/dev/null || true)
-		[ "$have" != dev ] && [ "$have" != "$version" ] || exit 0
+		[ "$have" != dev ] && older "$have" "$version" || exit 0
 	fi
 	;;
 "") ;;
