@@ -2265,9 +2265,10 @@ dump_logs() {
 	echo "----"
 }
 failed_before=$fail
-# addr <machine>: its daemon's address on the loopback with its peer ID, from its log.
+# addr <machine>: its daemon's address on the loopback with its peer ID, from the last start in its log (the log
+# keeps every run's: the last is the one up now).
 addr() {
-	l=$(dlog "$1" | grep -m1 ' listening on ')
+	l=$(dlog "$1" | grep ' listening on ' | tail -1)
 	echo "$(printf '%s' "$l" | grep -o '/ip4/127\.0\.0\.1/tcp/[0-9]*' | head -1)/p2p/$(printf '%s' "$l" | sed -n 's/.*, peer \([^ ,]*\),.*/\1/p')"
 }
 # view <machine> <jq>: that machine's cluster.json through jq.
