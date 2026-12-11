@@ -112,6 +112,15 @@ case "$*" in
 "repo view --json url --jq .url") echo https://github.com/test/repo ;;
 "repo view --json nameWithOwner,owner --jq "*) J='{"nameWithOwner":"test/repo","owner":{"login":"test"}}' answer "$@" ;;
 "api user --jq .login") echo tester ;;
+# gh's accounts: tester active on github.com, its token where token-source says (keyring, an environment variable's
+# name, or none for no account at all), else in gh's config file, whose path gh gives.
+"auth status --json hosts")
+	src=$(cat "$G/token-source" 2>/dev/null || echo "${XDG_CONFIG_HOME:-$HOME/.config}/gh/hosts.yml")
+	if [ "$src" = none ]; then
+		echo '{"hosts":{}}'
+	else
+		jq -n -c --arg s "$src" '{hosts: {"github.com": [{state: "success", active: true, host: "github.com", login: "tester", tokenSource: $s, scopes: "gist, read:org, repo", gitProtocol: "ssh"}]}}'
+	fi ;;
 # The cluster's members list: the user's secret gists, in gists/ (gists/list: "<created_at>\t<id>\t<description>"
 # per gist; gists/<id>: its members.json). One write at a time, as GitHub does them.
 "api --paginate gists?per_page=100 --jq "*)
@@ -4178,7 +4187,7 @@ out=$(cd / && PATH="$H/bin:$PATH" git -C "$HK/tests" push -q origin main 2>&1); 
 ok "and with git -C <folder> from anywhere" "$code $(hran)" "1 go-vet clone GIT_DIR=,go-test clone GIT_DIR=,golangci-lint-run clone GIT_DIR=,e2e clone GIT_DIR=,plugin-test. clone GIT_DIR=,plugin-validate. clone GIT_DIR="
 rm -f "$H/fails-e2e"
 
-echo "== team setup: the firewall and the accounts of a new machine, in one step"
+echo "== team setup: the firewall, lingering, gh's token and the accounts of a new machine, in one step"
 # A fake firewalld: it runs while fw/running is there; its default zone's rules, one per line ("service mdns",
 # "port 47100/tcp"), in fw/runtime, its permanent ones in fw/permanent, which a reload makes the runtime's. A change
 # needs root, which sudo gives (SUDO_USER). Each call in fw.log, sudo's too; with sudo-refuses, no password is given.
@@ -4214,10 +4223,27 @@ echo "sudo $*" >>"$TT/fw.log"
 [ ! -f "$TT/sudo-refuses" ] || { echo "sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper" >&2; exit 1; }
 SUDO_USER=$(id -un) exec "$@"
 EOF
-chmod +x "$T/bin/firewall-cmd" "$T/bin/sudo"
+# A fake loginctl: lingering is on for a user while linger-<user> is there; turning it on needs root, which sudo
+# gives (SUDO_USER). Each call in fw.log.
+cat >"$T/bin/loginctl" <<'EOF'
+#!/bin/sh
+echo "loginctl $*" >>"$TT/fw.log"
+case "$1" in
+show-user) if [ -f "$TT/linger-$2" ]; then echo yes; else echo no; fi ;;
+enable-linger)
+	[ -n "${SUDO_USER:-}" ] || { echo "Could not enable linger: Access denied" >&2; exit 1; }
+	touch "$TT/linger-$2" ;;
+esac
+EOF
+chmod +x "$T/bin/firewall-cmd" "$T/bin/sudo" "$T/bin/loginctl"
+# Lingering and gh's token are checked on Linux only: on_linux <text> [<else>] is the text there, <else> elsewhere.
+on_linux() { if [ "$(uname -s)" = Linux ]; then printf '%s' "$1"; else printf '%s' "${2:-}"; fi; }
+# The lines of team setup's output for lingering and gh's token.
+new_of() { printf '%s\n' "$1" | grep -e '^lingering: ' -e '^gh: '; }
+me=$(id -un)
 # A machine of its own: its home, with the default account (~/.claude) and an accounts file listing ~/.claude-work,
 # neither with the plugin, ~/.claude-work not logged in; firewalld running with none of the cluster's rules, the
-# daemon's service running.
+# daemon's service running; lingering off; gh's token in its config file.
 SU="$T/setup"
 mkdir -p "$SU/home/.claude" "$SU/home/.claude-work" "$SU/home/.config/team" "$SU/state" "$T/fw"
 echo '{"work": "~/.claude-work"}' >"$SU/home/.config/team/accounts.json"
@@ -4236,13 +4262,15 @@ on_new() { HOME="$SU/home" XDG_CONFIG_HOME="$SU/home/.config" XDG_STATE_HOME="$S
 svc_since() { tail -n +$(($1 + 1)) "$T/service.log"; }
 svc0=$(wc -l <"$T/service.log")
 out=$(on_new "$T/bin/team" setup); code=$?
-ok "team setup, rules missing: sudo adds mDNS and the port, TCP and UDP, permanently, and reloads firewalld" "$(grep '^sudo ' "$T/fw.log") | $(tr '\n' ',' <"$T/fw/runtime")" "sudo firewall-cmd --permanent --add-service=mdns --add-port=47100/tcp --add-port=47100/udp
+ok "team setup, rules missing: sudo adds mDNS and the port, TCP and UDP, permanently, and reloads firewalld" "$(grep '^sudo firewall-cmd ' "$T/fw.log") | $(tr '\n' ',' <"$T/fw/runtime")" "sudo firewall-cmd --permanent --add-service=mdns --add-port=47100/tcp --add-port=47100/udp
 sudo firewall-cmd --reload | port 47100/tcp,port 47100/udp,service mdns,"
 ok "then the daemon, running, restarts" "$(svc_since "$svc0" | grep -c '^systemctl --user restart team.service$')" "1"
+ok "lingering off: sudo turns it on for the user, and loginctl says it is on; gh's token in its config file: nothing said of it" "$(grep -e '^sudo loginctl ' -e '^loginctl ' "$T/fw.log" | tr '\n' ',') | $(new_of "$out")" "$(on_linux "loginctl show-user $me -p Linger --value,sudo loginctl enable-linger $me,loginctl enable-linger $me,loginctl show-user $me -p Linger --value, | lingering: turned on for $me: the daemon starts at boot, with nobody logged in" " | ")"
 ok "the plugin installed on each account without it, with its CLAUDE_CONFIG_DIR, none for the default account" "$(cat "$T/plugin-install.log")" "default plugin install team --marketplace alessandrolattao/team
 $SU/home/.claude-work plugin install team --marketplace alessandrolattao/team"
 ok "one line per step, how to log in to the account that is not, and what is left: exit 1" "$code | $out" "1 | firewall: mDNS and port 47100 (TCP and UDP) opened in firewalld's default zone
-daemon: restarted on the new rules
+daemon: restarted on the new rules$(on_linux "
+lingering: turned on for $me: the daemon starts at boot, with nobody logged in")
 account ~/.claude: plugin installed (1.0.0)
 account ~/.claude-work: plugin installed (1.0.0)
 account ~/.claude: auto mode rule for team push added
@@ -4259,12 +4287,38 @@ rm "$SU/home/.claude-work/logged-out"
 : >"$T/plugin-install.log"
 svc0=$(wc -l <"$T/service.log")
 out=$(on_new "$T/bin/team" setup); code=$?
-ok "run again once logged in: rules there, nothing runs; plugin there, nothing installed; auto mode rules there, none added; exit 0" "$code | $(grep -c '^sudo ' "$T/fw.log") $(svc_since "$svc0" | grep -c restart) $(grep -c . "$T/plugin-install.log") $(cmp -s "$SU/home/.claude-work/settings.json" "$T/work-settings" && echo same || echo changed) | $out" "0 | 0 0 0 same | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
+ok "run again once logged in: rules there, nothing runs; plugin there, nothing installed; auto mode rules there, none added; exit 0" "$code | $(grep -c '^sudo ' "$T/fw.log") $(svc_since "$svc0" | grep -c restart) $(grep -c . "$T/plugin-install.log") $(cmp -s "$SU/home/.claude-work/settings.json" "$T/work-settings" && echo same || echo changed) | $out" "0 | 0 0 0 same | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone$(on_linux "
+lingering: already on for $me")
 account ~/.claude: plugin already installed (1.0.0)
 account ~/.claude-work: plugin already installed (1.0.0)
 account ~/.claude: logged in
 account ~/.claude-work: logged in
 ready: this machine is set up for the cluster"
+# gh's token in the keyring: left as it is, how to log in again with it in gh's config file said, and counted.
+echo keyring >"$G/token-source"
+out=$(on_new "$T/bin/team" setup); code=$?
+ok "gh's token in the keyring: said so after lingering, with the login to run, and left: exit 1" "$code | $out" "$(on_linux "1 | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
+lingering: already on for $me
+gh: the token of tester on github.com is in the keyring, which the daemon cannot read after a restart with no desktop login: run gh auth login -h github.com -p ssh -w --insecure-storage
+account ~/.claude: plugin already installed (1.0.0)
+account ~/.claude-work: plugin already installed (1.0.0)
+account ~/.claude: logged in
+account ~/.claude-work: logged in
+left: gh's token" "0 | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
+account ~/.claude: plugin already installed (1.0.0)
+account ~/.claude-work: plugin already installed (1.0.0)
+account ~/.claude: logged in
+account ~/.claude-work: logged in
+ready: this machine is set up for the cluster")"
+echo GH_TOKEN >"$G/token-source"
+out=$(on_new "$T/bin/team" setup); code=$?
+ok "gh's token from an environment variable: said so, named, and left" "$code | $(new_of "$out") | $(printf '%s\n' "$out" | tail -1)" "$(on_linux "1 | lingering: already on for $me
+gh: the token of tester on github.com is in \$GH_TOKEN, which the daemon cannot read after a restart with no desktop login: run gh auth login -h github.com -p ssh -w --insecure-storage | left: gh's token" "0 |  | ready: this machine is set up for the cluster")"
+echo none >"$G/token-source"
+out=$(on_new "$T/bin/team" setup); code=$?
+ok "gh not logged in to github.com: said so, with the login to run, and left" "$code | $(new_of "$out") | $(printf '%s\n' "$out" | tail -1)" "$(on_linux "1 | lingering: already on for $me
+gh: not logged in to github.com: run gh auth login -h github.com -p ssh -w --insecure-storage | left: gh's token" "0 |  | ready: this machine is set up for the cluster")"
+rm "$G/token-source"
 # An account whose settings.json is not a JSON object: said so, left as it is, and counted in what is left.
 printf '%s\n' '{"model": ' >"$SU/home/.claude-work/settings.json"
 out=$(on_new "$T/bin/team" setup); code=$?
@@ -4286,14 +4340,15 @@ ok "TEAM_PORT: its port, the whole command for one rule missing; the daemon not 
 daemon: not running, left as it is"
 out=$(on_new env TEAM_PORT=port "$T/bin/team" setup); code=$?
 ok "a TEAM_PORT that is not a port: exit 2, nothing done" "$code | $out" "2 | team setup: TEAM_PORT is not a port: port"
-# sudo gets no password: nothing changes, the firewall is left.
+# sudo gets no password: nothing changes, the firewall and lingering are left.
 : >"$T/fw/runtime"
 : >"$T/fw/permanent"
+rm -f "$T/linger-$me"
 touch "$T/sudo-refuses"
 : >"$T/fw.log"
 out=$(on_new "$T/bin/team" setup); code=$?
 rm "$T/sudo-refuses"
-ok "sudo refused: no reload, the firewall said not opened and left, exit 1" "$code | $(grep -c 'reload' "$T/fw.log") | $(printf '%s\n' "$out" | head -1) | $(printf '%s\n' "$out" | tail -1)" "1 | 0 | firewall: mDNS and port 47100 (TCP and UDP) not opened: sudo firewall-cmd --permanent --add-service=mdns --add-port=47100/tcp --add-port=47100/udp: sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper | left: the firewall"
+ok "sudo refused: no reload, lingering still off, the firewall and lingering said not changed and left, exit 1" "$code | $(grep -c 'reload' "$T/fw.log") $(ls "$T/linger-$me" 2>/dev/null | grep -c .) | $(printf '%s\n' "$out" | head -1) | $(new_of "$out") | $(printf '%s\n' "$out" | tail -1)" "1 | 0 0 | firewall: mDNS and port 47100 (TCP and UDP) not opened: sudo firewall-cmd --permanent --add-service=mdns --add-port=47100/tcp --add-port=47100/udp: sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper | $(on_linux "lingering: not turned on: sudo loginctl enable-linger $me: sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper") | left: the firewall$(on_linux "; lingering")"
 # The accounts: one of the file's whose folder is missing, one whose install fails, the default one with no folder.
 on_new "$T/bin/team" setup >/dev/null
 echo '{"work": "~/.claude-work", "gone": "~/.claude-gone", "new": "~/.claude-new"}' >"$SU/home/.config/team/accounts.json"
@@ -4303,7 +4358,8 @@ touch "$T/install-fails"
 : >"$T/plugin-install.log"
 out=$(on_new "$T/bin/team" setup); code=$?
 rm "$T/install-fails"
-ok "folders missing (the default account's too) said so, nothing installed there; an install that fails said why; exit 1" "$code | $(cat "$T/plugin-install.log") | $out" "1 | $SU/home/.claude-new plugin install team --marketplace alessandrolattao/team | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
+ok "folders missing (the default account's too) said so, nothing installed there; an install that fails said why; exit 1" "$code | $(cat "$T/plugin-install.log") | $out" "1 | $SU/home/.claude-new plugin install team --marketplace alessandrolattao/team | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone$(on_linux "
+lingering: already on for $me")
 account ~/.claude: its folder is missing, nothing set up on it
 account ~/.claude-gone: its folder is missing, nothing set up on it
 account ~/.claude-new: plugin not installed: Failed to add marketplace: could not reach github.com
@@ -4316,7 +4372,7 @@ left: the folder of ~/.claude; the folder of ~/.claude-gone; the plugin on ~/.cl
 mv "$SU/home/.claude-away" "$SU/home/.claude"
 echo '{"work": ' >"$SU/home/.config/team/accounts.json"
 out=$(on_new "$T/bin/team" setup); code=$?
-ok "an accounts file that is not valid: said so, the default account set up, the file left" "$code | $(printf '%s\n' "$out" | sed -n 2p | sed 's/: unexpected .*//') | $(printf '%s\n' "$out" | tail -1)" "1 | accounts: $SU/home/.config/team/accounts.json is not valid, only the default account is set up: not one object of a GitHub owner to its account folder | left: the accounts file"
+ok "an accounts file that is not valid: said so, the default account set up, the file left" "$code | $(printf '%s\n' "$out" | grep '^accounts: ' | sed 's/: unexpected .*//') | $(printf '%s\n' "$out" | tail -1)" "1 | accounts: $SU/home/.config/team/accounts.json is not valid, only the default account is set up: not one object of a GitHub owner to its account folder | left: the accounts file"
 out=$(on_new "$T/bin/team" setup now); code=$?
 ok "team setup takes no argument" "$code | $out" "2 | usage: team setup"
 rm -f "$T/fw/running"

@@ -129,7 +129,7 @@ func Root() *cobra.Command {
 		command("daemon [start|stop|status]", "The team's daemon on this machine, and its service: start, stop, status", daemon),
 		command("accounts", "The accounts file, and whether each account is ready on this machine", accountsCmd),
 		command("memory status", "The accounts' memory sync on this machine: status", memoryCmd),
-		command("setup", "Sets this machine up for the cluster: its firewall, its accounts and their auto mode rules", setup),
+		command("setup", "Sets this machine up for the cluster: its firewall, lingering and gh's token (Linux), its accounts and their auto mode rules", setup),
 		command("update [start|run|restart <session id>]", "Updates the team plugin on this machine", update),
 		command("version", "Prints the binary's version (dev for a build from source)", func(io run.IO, _ []string) error {
 			io.Println(Version)
