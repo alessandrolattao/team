@@ -7,8 +7,8 @@ import (
 	"github.com/alessandrolattao/team/internal/ojson"
 )
 
-// Every form of a remote's URL names its repository, whatever its host and case: the remote of the repository gh
-// resolves is found by it.
+// Every form of a remote's URL names its repository, whatever its host and case: origin's names the team's
+// repository.
 func TestOfURL(t *testing.T) {
 	for _, url := range []string{
 		"git@github.com:test/repo.git",
@@ -58,6 +58,48 @@ func TestAddressOfStatus(t *testing.T) {
 		}
 		if got := AddressOfStatus(o); got != want {
 			t.Errorf("AddressOfStatus(%s) = %q, want %q", status, got, want)
+		}
+	}
+}
+
+// The base a head was cut from is the remote's default branch with the fewest commits up to the head; origin wins
+// a tie, so a branch cut from a default branch both remotes have is read against origin's; else the first listed.
+func TestNearest(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		bases []Base
+		want  Base
+		found bool
+	}{
+		{"none", nil, Base{}, false},
+		{"one", []Base{{"origin", "main", 3}}, Base{"origin", "main", 3}, true},
+		{"the fewest wins", []Base{{"origin", "main", 40}, {"upstream", "main", 2}}, Base{"upstream", "main", 2}, true},
+		{"origin wins a tie, listed first", []Base{{"origin", "main", 2}, {"upstream", "main", 2}}, Base{"origin", "main", 2}, true},
+		{"origin wins a tie, listed last", []Base{{"upstream", "trunk", 2}, {"origin", "main", 2}}, Base{"origin", "main", 2}, true},
+		{"origin loses with more", []Base{{"origin", "main", 3}, {"upstream", "main", 2}}, Base{"upstream", "main", 2}, true},
+		{"a tie without origin: the first listed", []Base{{"fork", "main", 1}, {"upstream", "main", 1}}, Base{"fork", "main", 1}, true},
+		{"none ahead", []Base{{"upstream", "main", 5}, {"origin", "main", 0}}, Base{"origin", "main", 0}, true},
+	} {
+		got, found := Nearest(c.bases)
+		if got != c.want || found != c.found {
+			t.Errorf("%s: Nearest(%v) = %v, %v; want %v, %v", c.name, c.bases, got, found, c.want, c.found)
+		}
+	}
+}
+
+// A remote's default branch is the one its HEAD names in git ls-remote --symref <remote> HEAD; none when it
+// names none (a remote with no HEAD, an empty answer).
+func TestDefaultBranchOf(t *testing.T) {
+	for out, want := range map[string]string{
+		"ref: refs/heads/main\tHEAD\n0123456789abcdef0123456789abcdef01234567\tHEAD\n":      "main",
+		"ref: refs/heads/release/2\tHEAD\r\n0123456789abcdef0123456789abcdef01234567\tHEAD": "release/2",
+		"0123456789abcdef0123456789abcdef01234567\tHEAD\n":                                  "",
+		"ref: refs/tags/v1\tHEAD\n":                                                         "",
+		"ref: refs/heads/main\trefs/heads/other\n":                                          "",
+		"": "",
+	} {
+		if got := DefaultBranchOf(out); got != want {
+			t.Errorf("DefaultBranchOf(%q) = %q, want %q", out, got, want)
 		}
 	}
 }

@@ -157,7 +157,11 @@ func setFields(io run.IO, args []string) error {
 	if err != nil {
 		return err
 	}
-	res := gh.Run(io.Cwd, "repo", "view", "--json", "nameWithOwner,owner", "--jq", `"\(.nameWithOwner) \(.owner.login)"`)
+	r, err := repo.Resolve(io, prog)
+	if err != nil {
+		return err
+	}
+	res := gh.Run(io.Cwd, "repo", "view", r.Full, "--json", "nameWithOwner,owner", "--jq", `"\(.nameWithOwner) \(.owner.login)"`)
 	io.ErrRaw(res.Stderr)
 	if !res.OK() {
 		return run.Exit(res.Code)

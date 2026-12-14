@@ -1,7 +1,6 @@
 package cli
 
 import (
-	stdio "io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -234,8 +233,9 @@ func (s *scheduler) gitOut(args ...string) proc.Result {
 //	    holds it the same way, without changing what is checked out there: to try what already runs in it (your
 //	    change, pushed, on a stack running on the default branch)
 //	team checkout-scheduler checkout-release
-//	    stop what you started there first: the checkout goes back to the default branch and the next one is
-//	    chosen
+//	    stop what you started there first: the checkout goes back to the default branch, pulled from origin,
+//	    and the next one is chosen. A pull that fails gives it back all the same, on the default branch as it
+//	    was: git's error, then a line that says it was not updated, and exit 1
 //	team checkout-scheduler checkout-status
 //	    who holds it (with as-is after its name when it got it as-is), its minutes, since when; or whom the free
 //	    checkout is kept for; then who waits, in the order they would be chosen now
@@ -288,25 +288,9 @@ func checkoutScheduler(io run.IO, args []string) error {
 	}
 	s := &scheduler{io: io, r: r, me: session(),
 		lock: r.Path("checkout"), queue: r.Path("checkout.queue"), times: r.Path("checkout.queue.times"), woken: r.Path("checkout.woken")}
-	// A checkout-request of a branch fetches it from the repository's remote: with none, it stops before the
-	// lock, the queue or the checkout change. A checkout-release pulls the default branch from it, and with none
-	// gives the checkout back all the same, without the pull, as checkout-request --as-is holds it without one:
-	// a checkout held as-is is never left locked.
-	remote := ""
-	switch action {
-	case "checkout-request":
-		if !asIs {
-			name, ok := r.Remote()
-			if !ok {
-				return run.Exit(1)
-			}
-			remote = name
-		}
-	case "checkout-release":
-		silent := *r
-		silent.IO.Err = stdio.Discard
-		remote, _ = silent.Remote()
-	}
+	// A checkout-request of a branch fetches it from the repository's remote, and a checkout-release pulls the
+	// default branch from it.
+	remote := r.Remote()
 
 	// One command at a time reads and changes the lock and the queue. A mutex left by a killed run is dropped
 	// after two minutes.
@@ -466,9 +450,9 @@ func (s *scheduler) release(holder, remote string) error {
 	if res := s.git("switch", "-q", base); !res.OK() {
 		return run.Exit(res.Code)
 	}
-	if remote != "" {
-		s.git("pull", "-q", "--ff-only", remote, base)
-	}
+	// A pull that fails has said why on the error output: the checkout is given back all the same, on the
+	// default branch as it was, and the command says so and fails.
+	pulled := s.git("pull", "-q", "--ff-only", remote, base).OK()
 	_ = os.Remove(s.lock) // gone already is fine
 	cwd := fsx.Read(state.File(me, "cwd"))
 	place := ""
@@ -483,6 +467,9 @@ func (s *scheduler) release(holder, remote string) error {
 	next := ""
 	if s.kept != "" {
 		next = ", " + repo.AddressOf(s.kept) + " is next"
+	}
+	if !pulled {
+		return io.Fail(1, "given back, but not updated: git pull of "+base+" from "+remote+" failed, so the checkout is on "+base+" as it was"+next)
 	}
 	io.Println("given back: the checkout is on " + base + next)
 	return nil

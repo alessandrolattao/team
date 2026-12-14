@@ -47,7 +47,11 @@ type queueRow = *ojson.Object
 // Order: Priority Urgent, High, Medium, Low, then none (Priority only orders, it does not make an issue
 // ready); oldest first.
 func queue(io run.IO, _ []string) error {
-	rows, err := queueRows(io)
+	r, err := repo.Resolve(io, "team queue")
+	if err != nil {
+		return err
+	}
+	rows, err := queueRowsOf(io, r.Full)
 	if err != nil {
 		return err
 	}
@@ -57,17 +61,9 @@ func queue(io run.IO, _ []string) error {
 	return nil
 }
 
-// queueRows are the rows of the queue of the repository of io.Cwd, in its order.
-func queueRows(io run.IO) ([]queueRow, error) { return queueRowsOf(io, "") }
-
-// queueRowsOf are the rows of the queue of that repository (<owner>/<name>; "" for the one of io.Cwd), in its
-// order.
+// queueRowsOf are the rows of the queue of that repository (<owner>/<name>), in its order.
 func queueRowsOf(io run.IO, of string) ([]queueRow, error) {
-	view := []string{"repo", "view"}
-	if of != "" {
-		view = append(view, of)
-	}
-	res := gh.Run(io.Cwd, append(view, "--json", "nameWithOwner,hasIssuesEnabled", "--jq", `if .hasIssuesEnabled then .nameWithOwner else "disabled " + .nameWithOwner end`)...)
+	res := gh.Run(io.Cwd, "repo", "view", of, "--json", "nameWithOwner,hasIssuesEnabled", "--jq", `if .hasIssuesEnabled then .nameWithOwner else "disabled " + .nameWithOwner end`)
 	io.ErrRaw(res.Stderr)
 	if !res.OK() {
 		return nil, run.Exit(res.Code)

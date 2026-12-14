@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	stdio "io"
-
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/gh"
@@ -713,18 +711,13 @@ func (c *cycle) mainCI(base string) string {
 	if fsx.NewerThan(file, 5) {
 		return fsx.Read(file)
 	}
-	// Through the repository's remote; with none, as a read that failed.
-	sha := ""
-	silent := *c.r
-	silent.IO.Err = stdio.Discard
-	if remote, ok := silent.Remote(); ok && remote != "" {
-		var heads []string
-		for l := range strings.SplitSeq(strings.TrimRight(proc.Run(c.io.Cwd, "git", "ls-remote", remote, "refs/heads/"+base).Stdout, "\n"), "\n") {
-			h, _, _ := strings.Cut(l, "\t")
-			heads = append(heads, h)
-		}
-		sha = strings.TrimRight(strings.Join(heads, "\n"), "\n")
+	// Through the repository's remote.
+	var heads []string
+	for l := range strings.SplitSeq(strings.TrimRight(proc.Run(c.io.Cwd, "git", "ls-remote", c.r.Remote(), "refs/heads/"+base).Stdout, "\n"), "\n") {
+		h, _, _ := strings.Cut(l, "\t")
+		heads = append(heads, h)
 	}
+	sha := strings.TrimRight(strings.Join(heads, "\n"), "\n")
 	ci := ciOf(gh.Run(c.io.Cwd, "run", "list", "--branch", base, "--commit", sha, "--limit", "50", "--json", "status,conclusion").Stdout)
 	if ci != "?" {
 		_ = fsx.Write(file, ci+"\n") // asked again next time
@@ -786,7 +779,7 @@ func (c *cycle) board(resumed int) {
 	use := usage()
 	// Busy: the live developers, and the ones resumed in this run, which have no heartbeat yet.
 	busy := len(c.liveOf("dev", "")) + resumed
-	queue, _ := queueRows(quiet(c.io, nil)) // a queue that cannot be read shows none
+	queue, _ := queueRowsOf(quiet(c.io, nil), c.r.Full) // a queue that cannot be read shows none
 	var workable []string
 	backlog, questions := 0, 0
 	for _, row := range queue {

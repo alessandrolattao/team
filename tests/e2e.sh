@@ -40,6 +40,8 @@ build() { (cd "${3:-$W}" && CGO_ENABLED=0 go build -trimpath -ldflags "-X main.v
 # where install.sh installs a release's (TEAM_BIN_DIR), empty but for the checks of team update.
 build dev "$T/bin/team" || { echo "FAIL go build"; exit 1; }
 for v in $(env | grep -o -E '^CLAUDE[A-Z_]*'); do unset "$v"; done
+# gh's repository is the one each team command sets (GH_REPO): the one of the session running the checks stays out.
+unset GH_REPO
 # Nothing of the machine's own: its home, git configuration and time zone stay out.
 export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" GIT_CONFIG_NOSYSTEM=1 TZ=UTC
 export XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data" TMPDIR="$T/tmp" CLAUDE_PLUGIN_ROOT="$W" PATH="$T/up:$T/bin:$PATH" TEAM_BIN_DIR="$T/up" G="$T/gh" CLAUDE_CONFIG_DIR="$T/config" TT="$T" CLAIM_WAIT=0 REST_WAITS="0 0"
@@ -88,29 +90,30 @@ queue() {
 	jq -c --argjson set "$statuses" '{S_TODO: {name: "Todo", category: {key: "unstarted"}}, S_PROG: {name: "In progress", category: {key: "started"}},
 		S_REV: {name: "In review", category: {key: "started"}}} as $named | ($set[.number | tostring] // "") as $s | if $s != "" then .status = $named[$s] else . end' "$G/queue" 2>/dev/null
 }
+# With gh-repo-log, each call in gh-repo.log, on one line (a GraphQL query's lines joined), after the repository
+# GH_REPO names for it (none without one).
+[ ! -f "$G/gh-repo-log" ] || printf '%s %s\n' "${GH_REPO:-none}" "$(printf '%s' "$*" | tr '\n' ' ')" >>"$G/gh-repo.log"
+# gh repo view always names its repository: without one, gh would read its default repository of the clone, the
+# upstream one in a fork's clone, and GH_REPO does not change it. Such a call is not answered (unhandled).
 case "$*" in
-# With repo-view-broken, gh cannot reach GitHub and resolves no repository.
-"repo view --json nameWithOwner --jq .nameWithOwner")
-	[ ! -f "$G/repo-view-broken" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
-	echo test/repo ;;
 # A repository by its name, as GitHub spells it whatever the case asked: test/repo and someone/else; any
-# other, GitHub does not know.
+# other, GitHub does not know. With repo-view-broken, gh cannot reach GitHub and resolves none.
 "repo view "*" --json nameWithOwner --jq .nameWithOwner")
+	[ ! -f "$G/repo-view-broken" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
 	r=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')
 	case "$r" in
 	test/repo | someone/else) echo "$r" ;;
 	*) echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1 ;;
 	esac ;;
-"repo view --json defaultBranchRef --jq .defaultBranchRef.name") echo main ;;
+"repo view test/repo --json defaultBranchRef --jq .defaultBranchRef.name") echo main ;;
 # Whether the repository has issues: yes, or not with issues-disabled.
-"repo view --json hasIssuesEnabled --jq .hasIssuesEnabled") if [ -f "$G/issues-disabled" ]; then echo false; else echo true; fi ;;
-"repo view --json nameWithOwner,hasIssuesEnabled --jq "* | "repo view test/repo --json nameWithOwner,hasIssuesEnabled --jq "*)
+"repo view test/repo --json hasIssuesEnabled --jq .hasIssuesEnabled") if [ -f "$G/issues-disabled" ]; then echo false; else echo true; fi ;;
+"repo view test/repo --json nameWithOwner,hasIssuesEnabled --jq "*)
 	if [ -f "$G/issues-disabled" ]; then i=false; else i=true; fi
 	J='{"nameWithOwner":"test/repo","hasIssuesEnabled":'$i'}' answer "$@" ;;
 # The user's permission on the repository: ADMIN, or the one in permission.
-"repo view --json viewerPermission --jq .viewerPermission" | "repo view "*" --json viewerPermission --jq .viewerPermission") cat "$G/permission" 2>/dev/null || echo ADMIN ;;
-"repo view --json url --jq .url") echo https://github.com/test/repo ;;
-"repo view --json nameWithOwner,owner --jq "*) J='{"nameWithOwner":"test/repo","owner":{"login":"test"}}' answer "$@" ;;
+"repo view "*" --json viewerPermission --jq .viewerPermission") cat "$G/permission" 2>/dev/null || echo ADMIN ;;
+"repo view test/repo --json nameWithOwner,owner --jq "*) J='{"nameWithOwner":"test/repo","owner":{"login":"test"}}' answer "$@" ;;
 "api user --jq .login") echo tester ;;
 # gh's accounts: tester active on github.com, its token where token-source says (keyring, an environment variable's
 # name, or none for no account at all), else in gh's config file, whose path gh gives.
@@ -411,6 +414,8 @@ auth)
 --bg)
 	echo "$*" >>"$TT/claude.log"
 	echo "${CLAUDE_CONFIG_DIR:-default} $PWD" >>"$TT/bg-accounts.log"
+	# The repository gh works on in the session (GH_REPO, none without one), and the folder it starts in.
+	echo "${GH_REPO:-none} $PWD" >>"$TT/bg-gh-repo.log"
 	[ ! -f "$TT/bg-stdin" ] || cat >>"$TT/bg-stdin"
 	n=$(printf '%s' "${7:-}" | sed -n 's/^.* · dev #\([0-9]*\) · .*$/\1/p')
 	if [ -n "$n" ] && [ -f "$TT/bg-fails-$n" ]; then
@@ -1474,6 +1479,7 @@ CLAUDE_CODE_SESSION_ID=$DEV team review request 42 >/dev/null
 ok "asking for the code review: waiting, purple" "$(st "$DEV" state) | $(st "$DEV" detail)" "others | waits for the code review on #42"
 ok "its stage: code review" "$(st "$DEV" stage)" "code review"
 ok "the request is keyed by the issue, with the pushed head and the branch" "$(cut -f1,2,3,5 "$R/review/42" 2>/dev/null)" "requested	$reviewed	42	42-feature"
+ok "and the base the head is read against: origin's default branch, the one it was cut from" "$(cut -f6,7 "$R/review/42" 2>/dev/null)" "origin${tab}main"
 echo yes >"$G/qa-42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team qa request 42 2>&1); code=$?
 ok "QA before the code review passed the pushed head: refused" "$code $(printf '%s' "$out" | grep -c "the code review has not passed 42-feature at ${reviewed%"${reviewed#???????}"}: team review request 42") $([ -f "$R/qa/42" ] && echo asked || echo not-asked)" "1 1 not-asked"
@@ -1487,6 +1493,7 @@ echo '[{"id":"abcd1234","sessionId":"'"$REV"'","name":"review #42 · repo","stat
 ok "a reviewer is launched, while the issue is in progress" "$(grep -c -- '--name repo · review #42 · in progress · Title 42' "$T/claude.log")" "1"
 ok "on the account's default model, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name repo · review #42' "$T/claude.log")" "1"
 ok "its brief names the issue, the branch and the pushed head" "$(grep -c "You are the reviewer of issue #42 of test/repo: you review the code of its developer's branch \`42-feature\` at \`$reviewed\`" "$T/claude.log") $(grep -c '{{' "$T/claude.log")" "1 0"
+ok "and reads the change against that base, the branch fetched from origin" "$(grep -cF "\`git fetch -q origin main\` and \`git fetch -q origin 42-feature\`, then \`git diff origin/main...$reviewed\`" "$T/claude.log")" "1"
 ok "its role, issue, branch and the head it reads" "$(st "$REV" role) $(st "$REV" issue) $(st "$REV" branch) $(st "$REV" head)" "review 42 42-feature $reviewed"
 ok "its stage on the board: code review" "$(st "$REV" stage)" "code review"
 ok "with the time taken just before its launch, and no place: it never takes the checkout" "$(st "$REV" started | grep -c -E '^[0-9]{10}$') [$(st "$REV" place)]" "1 []"
@@ -2981,6 +2988,23 @@ ok "team comment stops with the error, and writes no comment" "$code | $(printf 
 ok "no repos// path is touched: the state folder is as it was" "$(cd "$T/state/team" && find . | sort)" "$before"
 rm -f "$G/repo-view-broken"
 
+echo "== a clone with no origin: no team's repository"
+# The team's repository is the one origin names: a clone with remotes, none of them origin, has none.
+git init -q -b main "$T/no-origin"
+git -C "$T/no-origin" remote add upstream "$T/test/repo.git"
+cd "$T/no-origin" || exit 1
+stopped="$T/no-origin has no git remote origin, the team's repository: stopped before reading or writing any state"
+for cmd in "team dispatch" "team start-dev 42" "team checkout-scheduler checkout-request --minutes 30" "team review needed 42"; do
+	# shellcheck disable=SC2086
+	set -- $cmd
+	out=$(CLAUDE_CODE_SESSION_ID=$DEV "$@" 2>&1 </dev/null); code=$?
+	ok "$cmd stops, saying so" "$code | $(printf '%s\n' "$out" | tail -1)" "1 | $1 $2: $stopped"
+done
+out=$(echo "Una domanda" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" 2>&1); code=$?
+ok "team comment stops too, and writes no comment" "$code | $(printf '%s\n' "$out" | tail -1) | $(ls "$G/comments" | wc -l)" "1 | team comment: $stopped | $comments"
+ok "the state folder is as it was" "$(cd "$T/state/team" && find . | sort)" "$before"
+cd "$ROOT" || exit 1
+
 echo "== team mentions"
 now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # Issue 42 and pull request 50, which closes it, are one thread; issue 44 and pull request 51 another.
@@ -3965,104 +3989,82 @@ rm -f "$T/up/team"
 # The shell remembers where it found team: it looks for it again.
 hash -r
 
-echo "== a fork's checkout: the remote of the repository gh resolves, whatever its name"
+echo "== a fork's clone: the team's repository is origin's, never gh's default"
 cd "$ROOT" || exit 1
-# origin is another repository (the one a fork comes from); test/repo, the one gh resolves, is the remote fork.
-mkdir -p "$T/upstream"
-git init -q --bare -b main "$T/upstream/repo.git"
-git -C "$ROOT" remote set-url origin "$T/upstream/repo.git"
-git -C "$ROOT" fetch -q --prune origin
-git -C "$ROOT" remote add fork "$T/test/repo.git"
-# Every form of a remote's URL names test/repo, whatever its host and case: a Go unit test's (repo.OfURL).
-# commit_on <ref>: a new commit on top of the fork's <ref>, pushed there from another clone, so the main
-# checkout knows nothing of it until it fetches.
+# origin is the team's repository, test/repo; upstream another one, someone/else, the one a fork comes from, its
+# default branch trunk, three commits ahead of origin's main. gh has no default repository here (gh repo view
+# with no repository is not answered), and with gh-repo-log each gh call is logged after its GH_REPO.
+# commit_on <ref> <branch>: a new commit on top of <ref>, pushed to origin's <branch> from another clone, so the
+# main checkout knows nothing of it until it fetches.
 commit_on() {
-	c=$(git -C "$T/landed" -c user.email=t@t -c user.name=t commit-tree -p "$1" -m "on the fork" "$1^{tree}")
+	c=$(git -C "$T/landed" -c user.email=t@t -c user.name=t commit-tree -p "$1" -m "on $2" "$1^{tree}")
 	git -C "$T/landed" push -q origin "$c:refs/heads/$2"
 	echo "$c"
 }
-forked=$(commit_on main 80-fork-thing)
+mkdir -p "$T/someone"
+git init -q --bare -b trunk "$T/someone/else.git"
+git -C "$T/landed" fetch -q origin
+trunk=$(git -C "$T/landed" rev-parse origin/main)
+for i in 1 2 3; do trunk=$(git -C "$T/landed" -c user.email=t@t -c user.name=t commit-tree -p "$trunk" -m "upstream $i" "$trunk^{tree}"); done
+git -C "$T/landed" push -q "$T/someone/else.git" "$trunk:refs/heads/trunk"
+git -C "$ROOT" remote add upstream "$T/someone/else.git"
+touch "$G/gh-repo-log"
+: >"$G/gh-repo.log"
+: >"$T/bg-gh-repo.log"
+# The issue's branch, cut from upstream's trunk and pushed to origin.
+forked=$(commit_on "$trunk" 80-fork-thing)
 FRK=88888888-0000-0000-0000-000000000080
 cat >"$T/agents.json" <<EOF
 [{"id":"abcd1234","sessionId":"$FRK","name":"repo · dev #80","status":"running","state":"working"}]
 EOF
 out=$(team start-dev 80 --here 2>&1); code=$?
-ok "team start-dev fetches the issue's branch from that remote" "$code $(git -C "$WT/80-fork-thing" rev-parse HEAD 2>/dev/null)" "0 $forked"
-ok "and the worktree's branch follows it there" "$(git -C "$WT/80-fork-thing" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null)" "fork/80-fork-thing"
+ok "team start-dev fetches the issue's branch from origin" "$code $(git -C "$WT/80-fork-thing" rev-parse HEAD 2>/dev/null) $(git -C "$WT/80-fork-thing" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null)" "0 $forked origin/80-fork-thing"
+ok "and the session it starts works on origin's repository: GH_REPO" "$(cat "$T/bg-gh-repo.log")" "test/repo $WT/80-fork-thing"
+ok "the hooks module's remote is origin" "$(cat "$R/remote")" "origin"
 date +%s >"$S/$FRK/alive"
-pushed=$(commit_on "$forked" 80-fork-thing)
 cd "$WT/80-fork-thing" || exit 1
-CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-request --minutes 30 >/dev/null 2>&1; code=$?
-ok "checkout-request puts the main checkout on the branch as that remote has it" "$code $(git -C "$ROOT" rev-parse HEAD)" "0 $pushed"
-newmain=$(git -C "$T/landed" rev-parse main)
-newmain=$(commit_on "$newmain" main)
-CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-release >/dev/null 2>&1; code=$?
-ok "and checkout-release pulls the default branch from it" "$code $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD)" "0 main $newmain"
-cd "$ROOT" || exit 1
-echo "$newmain" >"$G/ci-sha"
-echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]' >"$G/workflows"
-echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
-ok "team main-ci finds the commit pushed in the default branch as that remote has it" "$(team main-ci "$newmain" | cut -c1-18)" "GREEN main ${newmain%"${newmain#???????}"}"
-ok "the remote's name is written for the hooks module" "$(cat "$R/remote")" "fork"
-rm -f "$R/ci" "$G/ci-commit"
-team dispatch >/dev/null 2>&1
-ok "the board's CI is the default branch's newest commit on that remote" "$(cat "$G/ci-commit" 2>/dev/null)" "$newmain"
-# The code review and the QA find the branch pushed there, and their briefs read it from there.
-cd "$WT/80-fork-thing" || exit 1
+echo "Da quale remote parto?" | CLAUDE_CODE_SESSION_ID=$FRK team comment 80 "tech lead" >/dev/null 2>&1
+echo "Provato il fetch da upstream" | CLAUDE_CODE_SESSION_ID=$FRK team note 80 >/dev/null 2>&1
+ok "team comment and team note write on origin's repository" "$(tail -2 "$G/comment-repos" | cut -d' ' -f2 | paste -sd' ' -)" "test/repo test/repo"
+# The code review reads the branch against the default branch it was cut from: upstream's trunk.
 CLAUDE_CODE_SESSION_ID=$FRK team review request 80 >/dev/null 2>&1; code=$?
-ok "team review request finds the branch's head on that remote" "$code $(cut -f1,2 "$R/review/80")" "0 requested${tab}$pushed"
+ok "team review request records upstream's default branch as the base" "$code $(cut -f1,2,6,7 "$R/review/80")" "0 requested${tab}$forked${tab}upstream${tab}trunk"
 cd "$ROOT" || exit 1
 REV=99999999-0000-0000-0000-000000000080
 echo "[{\"id\":\"abcd1234\",\"sessionId\":\"$REV\",\"status\":\"running\",\"state\":\"working\"}]" >"$T/agents.json"
 : >"$T/claude.log"
+: >"$T/bg-gh-repo.log"
 team start-review 80 >/dev/null 2>&1; code=$?
-ok "the reviewer's brief reads the change from that remote" "$code $(grep -cF "git fetch -q fork main 80-fork-thing\`, then \`git diff fork/main...$pushed\`" "$T/claude.log") $(grep -c '{{REMOTE}}' "$T/claude.log")" "0 1 0"
+ok "the reviewer's brief reads the change against it, the branch fetched from origin" "$code $(grep -cF "\`git fetch -q upstream trunk\` and \`git fetch -q origin 80-fork-thing\`, then \`git diff upstream/trunk...$forked\`, \`git log upstream/trunk..$forked\`" "$T/claude.log") $(grep -c '{{' "$T/claude.log")" "0 1 0"
+ok "and the reviewer works on origin's repository too" "$(cat "$T/bg-gh-repo.log")" "test/repo $ROOT"
+# A request an older version wrote names no base: read against the default branch on origin.
+printf 'requested\t%s\t80\t%s\t80-fork-thing\n' "$forked" "$FRK" >"$R/review/80"
+: >"$T/claude.log"
+team start-review 80 >/dev/null 2>&1; code=$?
+ok "a request with no base, from an older version: against origin's default branch" "$code $(grep -cF "\`git fetch -q origin main\` and \`git fetch -q origin 80-fork-thing\`, then \`git diff origin/main...$forked\`" "$T/claude.log")" "0 1"
 CLAUDE_CODE_SESSION_ID=$REV team review pass 80 "reads the fork" >/dev/null
+# The default branch comes from origin, never from upstream.
 cd "$WT/80-fork-thing" || exit 1
-CLAUDE_CODE_SESSION_ID=$FRK team qa request 80 >/dev/null 2>&1; code=$?
-ok "team qa request too" "$code $(cut -f1,2 "$R/qa/80")" "0 requested${tab}$pushed"
-cd "$ROOT" || exit 1
-QAF=77777777-0000-0000-0000-000000000080
-echo "[{\"id\":\"abcd1234\",\"sessionId\":\"$QAF\",\"status\":\"running\",\"state\":\"working\"}]" >"$T/agents.json"
-: >"$T/claude.log"
-team start-qa 80 >/dev/null 2>&1; code=$?
-ok "and the QA agent's brief" "$code $(grep -cF 'git fetch -q fork main 80-fork-thing`, then `git diff fork/main...fork/80-fork-thing`' "$T/claude.log") $(grep -c '{{REMOTE}}' "$T/claude.log")" "0 1 0"
-echo '[{"id":"abcd1234","sessionId":"abcd1234-0000-0000-0000-000000000002","status":"running","state":"working"}]' >"$T/agents.json"
-: >"$T/claude.log"
-echo "Da dove si legge?" | CLAUDE_CODE_SESSION_ID=$TL1 team spike "fork remote" 1 >/dev/null 2>&1 &
-spk=$!
-n=0
-while ! grep -q -- '--bg' "$T/claude.log" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.5; n=$((n + 1)); done
-kill "$spk" 2>/dev/null
-spk=""
-ok "and a spike's brief" "$(grep -cF 'First run `git fetch -q fork main`, so `fork/main` is' "$T/claude.log") $(grep -c '{{REMOTE}}' "$T/claude.log")" "1 0"
-# No remote points to test/repo any more.
-git -C "$ROOT" remote remove fork
-missing="no git remote of $ROOT points to test/repo, the repository gh works on here: add it with git -C $ROOT remote add test https://github.com/test/repo.git, then run this again"
-before=$(ls "$G/comments" | wc -l)
-out=$(team start-dev 81 --here 2>&1); code=$?
-ok "with no remote on it, team start-dev stops, saying which repository and how to add the remote" "$code | $out" "1 | $missing"
-ok "before claiming the issue" "$(ls "$G/comments" | grep -c '^81\.') $(ls "$G/comments" | wc -l)" "0 $before"
-cd "$WT/80-fork-thing" || exit 1
-out=$(CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-request --minutes 30 2>&1); code=$?
-ok "checkout-request stops too, before holding the checkout" "$code $(held) | $out" "1 free | $missing"
-# checkout-request --as-is fetches nothing, and checkout-release works without the remote too: a checkout held as-is
-# is never left locked.
-out=$(CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-request --minutes 30 --as-is 2>&1); code=$?
-ok "checkout-request --as-is holds it all the same" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD)" "0 held main"
+CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-request --minutes 30 >/dev/null 2>&1; code=$?
+ok "checkout-request puts the main checkout on the branch as origin has it" "$code $(git -C "$ROOT" rev-parse HEAD)" "0 $forked"
+newmain=$(commit_on "$(git -C "$T/landed" rev-parse origin/main)" main)
+CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-release >/dev/null 2>&1; code=$?
+ok "checkout-release pulls the default branch from origin" "$code $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD)" "0 main $newmain"
+# A pull that fails: the main checkout's main has a commit origin's has not, and origin's main another one.
+CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-request --minutes 30 >/dev/null 2>&1
+mine=$(git -C "$ROOT" -c user.email=t@t -c user.name=t commit-tree -p main -m "not pushed" "main^{tree}")
+git -C "$ROOT" update-ref refs/heads/main "$mine"
+commit_on "$newmain" main >/dev/null
 out=$(CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-release 2>&1); code=$?
-ok "and checkout-release gives it back, on the default branch, with nothing to pull from" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) | $out" "0 free main | given back: the checkout is on main"
+ok "a pull that fails: the checkout given back on the default branch as it was, and the command fails saying so" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD) | $(printf '%s\n' "$out" | tail -1)" "1 free main $mine | given back, but not updated: git pull of main from origin failed, so the checkout is on main as it was"
+ok "after git's own error" "$(printf '%s\n' "$out" | grep -c '^fatal: ')" "1"
 ok "and the giver is back in its worktree" "$(st "$FRK" place) | $(st "$FRK" detail)" "worktree 80 | gave the checkout back"
+# Each command's first call, the one that resolves the repository, names it: GH_REPO is set from its answer.
+ok "every gh call of the section works on origin's repository: GH_REPO, or gh repo view naming it" "$(grep -v -e '^test/repo ' -e '^none repo view test/repo ' "$G/gh-repo.log" | sort -u) $(grep -c ' repo view --json' "$G/gh-repo.log")" " 0"
+rm -f "$G/gh-repo-log"
 cd "$ROOT" || exit 1
-out=$(team main-ci "$newmain" 2>&1); code=$?
-ok "and team main-ci" "$code | $out" "1 | $missing"
-cd "$WT/80-fork-thing" || exit 1
-out=$(CLAUDE_CODE_SESSION_ID=$FRK team review request 80 2>&1); code=$?
-ok "and team review request" "$code | $out" "1 | $missing"
-cd "$ROOT" || exit 1
-ok "and the hooks module's remote is gone" "$([ -f "$R/remote" ] && echo kept || echo gone)" "gone"
-rm -f "$G/ci-sha" "$G/workflows" "$G/runs"
-git -C "$ROOT" remote set-url origin "$T/test/repo.git"
+git -C "$ROOT" reset -q --hard origin/main
+git -C "$ROOT" remote remove upstream
 
 echo "== .githooks/pre-push: the checks before every push that carries commits, in the main checkout and in every worktree"
 # A clone with this repository's hook, enabled as CLAUDE.md says, and a worktree of it. Its checks are stubs:

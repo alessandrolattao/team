@@ -24,7 +24,7 @@ import (
 // Repo is the repository a command runs in.
 type Repo struct {
 	IO        run.IO
-	Full      string // <owner>/<name>, as gh resolves it here
+	Full      string // <owner>/<name>, the one origin names, as GitHub spells it
 	Short     string // <name>
 	Key       string // <owner>_<name>
 	Dir       string // its state folder, <team state>/repos/<key>
@@ -35,11 +35,31 @@ type Repo struct {
 	listingRead bool
 }
 
-// Resolve is the repository of io.Cwd. When gh cannot resolve it (no network, no login, not a repository), it
+// Origin is the git remote of the team's repository, in every clone of it: the repository is the one its URL
+// names (Resolve), and every fetch, pull and remote branch the CLI, the briefs and the hooks module read of it
+// goes through it.
+const Origin = "origin"
+
+// Resolve is the repository of io.Cwd: the <owner>/<name> its git remote origin's URL names (OfURL), never the
+// repository gh would pick here, which in a fork's clone is the forked one; spelled as GitHub spells it (gh repo
+// view <owner>/<name>), so a URL in another case keeps the repository's key and state. With no origin, or one
+// whose URL names no <owner>/<name>, or when gh cannot resolve it (no network, no login, no such repository), it
 // says so and fails before any state is read or written: with no repository its key would be empty, and every
-// path of its state folder repos//... prog names the command in that line ("team comment").
+// path of its state folder repos//... prog names the command in that line ("team comment"). Resolved, every gh
+// command the process runs from then on, and every command and session it starts, works on that repository
+// (GH_REPO in its environment), but gh repo view, which does not read GH_REPO: its calls name the repository. A
+// --repo or a path that names another repository still wins.
 func Resolve(io run.IO, prog string) (*Repo, error) {
-	r := gh.Run(io.Cwd, "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+	url := proc.Run(io.Cwd, "git", "remote", "get-url", Origin)
+	io.ErrRaw(url.Stderr)
+	if !url.OK() {
+		return nil, io.Fail(1, prog+": "+io.Cwd+" has no git remote "+Origin+", the team's repository: stopped before reading or writing any state")
+	}
+	named := OfURL(url.Out())
+	if !IsRepoName(named) {
+		return nil, io.Fail(1, prog+": the git remote "+Origin+" of "+io.Cwd+", "+url.Out()+", names no GitHub repository <owner>/<name>: stopped before reading or writing any state")
+	}
+	r := gh.Run(io.Cwd, "repo", "view", named, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
 	io.ErrRaw(r.Stderr)
 	full := ""
 	if r.OK() {
@@ -61,6 +81,13 @@ func Resolve(io run.IO, prog string) (*Repo, error) {
 	rp.Worktrees = rp.Root + ".worktrees"
 	if err := os.MkdirAll(rp.Dir, 0o755); err != nil {
 		return nil, io.Fail(1, err.Error())
+	}
+	if err := os.Setenv("GH_REPO", full); err != nil {
+		return nil, io.Fail(1, err.Error())
+	}
+	// The hooks module's copy of the remote's name: the answer stands without it.
+	if f := rp.Path("remote"); fsx.Read(f) != Origin {
+		_ = fsx.WriteAtomic(f, f+"."+strconv.Itoa(os.Getpid()), Origin+"\n")
 	}
 	return rp, nil
 }
@@ -136,7 +163,7 @@ func (r *Repo) SetListing(l []*ojson.Object) {
 func (r *Repo) BaseBranch() string {
 	f := r.Path("base")
 	if !fsx.NonEmpty(f) {
-		res := gh.Run(r.IO.Cwd, "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
+		res := gh.Run(r.IO.Cwd, "repo", "view", r.Full, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
 		r.IO.ErrRaw(res.Stderr)
 		_ = os.WriteFile(f, []byte(res.Stdout), 0o644) // as the shell's redirect: what gh printed, or nothing
 	}
@@ -157,59 +184,95 @@ func OfURL(url string) string {
 	return ownerName.ReplaceAllString(s, "$1")
 }
 
-// Remote is the name of the git remote whose fetch URL is the repository gh resolves here (its default, gh repo
-// set-default), whatever it is called: every fetch, pull and remote branch the CLI, the briefs and the hooks
-// module read goes through it. The URL matches on <owner>/<name> alone, so a host from ~/.ssh/config does too;
-// the first such remote, when several are. Written in the repository's state folder, `remote`, for the hooks
-// module. With none it says which repository and how to add the remote, and fails.
-func (r *Repo) Remote() (string, bool) {
-	names := proc.Run(r.IO.Cwd, "git", "-C", r.Root, "remote")
-	for name := range strings.FieldsSeq(names.Stdout) {
-		url := proc.Run(r.IO.Cwd, "git", "-C", r.Root, "remote", "get-url", name)
-		if !url.OK() {
-			continue
-		}
-		if !strings.EqualFold(OfURL(url.Out()), r.Full) {
-			continue
-		}
-		f := r.Path("remote")
-		if fsx.Read(f) != name {
-			_ = fsx.WriteAtomic(f, f+"."+strconv.Itoa(os.Getpid()), name+"\n") // the hooks module's copy: the answer stands without it
-		}
-		return name, true
-	}
-	_ = os.Remove(r.Path("remote")) // none to remove is fine
-	web := "https://github.com/" + r.Full
-	if w := gh.Run(r.IO.Cwd, "repo", "view", "--json", "url", "--jq", ".url"); w.OK() {
-		web = w.Out()
-	}
-	owner, _, _ := strings.Cut(r.Full, "/")
-	r.IO.Errln("no git remote of " + r.Root + " points to " + r.Full + ", the repository gh works on here: add it with git -C " + r.Root + " remote add " + owner + " " + web + ".git, then run this again")
-	return "", false
-}
+// Remote is the name of the git remote of the repository: origin (Origin).
+func (r *Repo) Remote() string { return Origin }
 
 // InBase tells whether the commit is in the branch (the default branch when empty), as the repository's remote
-// has it now: <remote>/<branch>, fetched first. It fails when it is not, or when the fetch fails. With no such
-// remote it says why, and ok is false: the command ends there.
-func (r *Repo) InBase(commit, branch string) (in, ok bool) {
+// has it now: <remote>/<branch>, fetched first. It does not when the fetch fails.
+func (r *Repo) InBase(commit, branch string) bool {
 	if branch == "" {
 		branch = r.BaseBranch()
 	}
-	remote, ok := r.Remote()
-	if !ok {
-		return false, false
-	}
+	remote := r.Remote()
 	if !proc.Run(r.IO.Cwd, "git", "fetch", "-q", remote, branch).OK() {
-		return false, true
+		return false
 	}
-	return proc.Run(r.IO.Cwd, "git", "merge-base", "--is-ancestor", commit, remote+"/"+branch).OK(), true
+	return proc.Run(r.IO.Cwd, "git", "merge-base", "--is-ancestor", commit, remote+"/"+branch).OK()
+}
+
+// Base is a remote's default branch, as a code review may read a head against it: Ahead is the number of the
+// head's commits since their merge base.
+type Base struct {
+	Remote, Branch string
+	Ahead          int
+}
+
+// Nearest is the base a head was cut from: of the bases, the one with the fewest commits up to the head, origin
+// on a tie, else the first listed. ok is false with none.
+func Nearest(bases []Base) (Base, bool) {
+	best, found := Base{}, false
+	for _, b := range bases {
+		if !found || b.Ahead < best.Ahead || b.Ahead == best.Ahead && b.Remote == Origin && best.Remote != Origin {
+			best, found = b, true
+		}
+	}
+	return best, found
+}
+
+// DefaultBranchOf is the branch a remote's HEAD names, in the output of git ls-remote --symref <remote> HEAD
+// ("ref: refs/heads/<branch>\tHEAD"); "" when it names none.
+func DefaultBranchOf(lsRemote string) string {
+	for l := range strings.SplitSeq(lsRemote, "\n") {
+		ref, name, ok := strings.Cut(strings.TrimSuffix(l, "\r"), "\t")
+		if !ok || name != "HEAD" {
+			continue
+		}
+		if branch, ok := strings.CutPrefix(ref, "ref: refs/heads/"); ok && branch != "" {
+			return branch
+		}
+	}
+	return ""
+}
+
+// ReviewBase is the base a code review reads the head against: of <remote>/<its default branch> for each git
+// remote of the clone, the one whose merge base with the head has the fewest commits up to the head, origin on a
+// tie (Nearest), so a branch cut from another remote's default branch is read against it. A remote's default
+// branch is the one its HEAD names (git ls-remote --symref), which a remote added after the clone, with no
+// <remote>/HEAD, has too; fetched, so <remote>/<branch> is the remote's own now. A remote whose default branch
+// cannot be read or fetched, or that shares no commit with the head, does not count; with none left, the base is
+// origin's default branch (BaseBranch).
+func (r *Repo) ReviewBase(head string) (remote, branch string) {
+	git := func(args ...string) proc.Result {
+		return proc.Run(r.IO.Cwd, "git", append([]string{"-C", r.Root}, args...)...)
+	}
+	var bases []Base
+	for name := range strings.FieldsSeq(git("remote").Stdout) {
+		branch := DefaultBranchOf(git("ls-remote", "--symref", name, "HEAD").Stdout)
+		if branch == "" || !git("fetch", "-q", name, branch).OK() {
+			continue
+		}
+		since := git("merge-base", name+"/"+branch, head)
+		if !since.OK() {
+			continue
+		}
+		count := git("rev-list", "--count", since.Out()+".."+head)
+		ahead, err := strconv.Atoi(count.Out())
+		if !count.OK() || err != nil {
+			continue
+		}
+		bases = append(bases, Base{Remote: name, Branch: branch, Ahead: ahead})
+	}
+	if b, ok := Nearest(bases); ok {
+		return b.Remote, b.Branch
+	}
+	return r.Remote(), r.BaseBranch()
 }
 
 // ReadOnly is the line that says the user cannot write on the repository (gh's viewerPermission is not ADMIN,
 // MAINTAIN or WRITE), so nothing of the team's flow (labels, claims, pushes) goes through there; "" when they
 // can.
 func (r *Repo) ReadOnly() string {
-	res := gh.Run(r.IO.Cwd, "repo", "view", "--json", "viewerPermission", "--jq", ".viewerPermission")
+	res := gh.Run(r.IO.Cwd, "repo", "view", r.Full, "--json", "viewerPermission", "--jq", ".viewerPermission")
 	if !res.OK() || writes(res.Out()) {
 		return ""
 	}
@@ -535,11 +598,10 @@ func (r *Repo) MergeCommitOf(pr, base, head string) (string, bool) {
 	if head == "" {
 		return "", true
 	}
-	// With no remote, InBase says so, and the pull request counts as not merged yet.
-	if in, _ := r.InBase(head, base); !in {
+	if !r.InBase(head, base) {
 		return "", true
 	}
-	remote, _ := r.Remote()
+	remote := r.Remote()
 	list := proc.Run(r.IO.Cwd, "git", "rev-list", "--merges", "--parents", head+".."+remote+"/"+base)
 	sc := bufio.NewScanner(strings.NewReader(list.Stdout))
 	for sc.Scan() {

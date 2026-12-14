@@ -251,7 +251,7 @@ func comment(io run.IO, args []string) error {
 		return nil
 	}
 	nobody := "NOT READ YET: no developer session of #" + n + " is running, so nobody reads this comment now"
-	rows, err := queueRows(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: stdio.Discard, Err: stdio.Discard})
+	rows, err := queueRowsOf(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: stdio.Discard, Err: stdio.Discard}, r.Full)
 	if err != nil {
 		io.Println(nobody + "; whether the scheduler starts one could not be read (team queue failed).")
 		return nil

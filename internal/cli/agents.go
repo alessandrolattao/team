@@ -211,8 +211,10 @@ func branchHere(io run.IO, me string) (string, error) {
 //	team review pass <issue> "<what the reviewer checked>"
 //	                              the reviewer: records the pass on the head its round started on
 //
-// The record is the repository's state folder's review/<issue>: `requested\t<head>\t<issue>\t<session>\t<branch>`
-// while asked for (`reviewing` once a reviewer is at work), `<head>\t<when>\t<summary>` once passed.
+// The record is the repository's state folder's review/<issue>:
+// `requested\t<head>\t<issue>\t<session>\t<branch>\t<remote>\t<base>` while asked for (`reviewing` once a
+// reviewer is at work), `<head>\t<when>\t<summary>` once passed. <remote>/<base> is the base the reviewer reads
+// the head against, the remote's default branch the branch was cut from (repo.ReviewBase).
 func review(io run.IO, args []string) error {
 	const prog = "team review"
 	action, err := need(io, prog, args, 0, "request, pass or needed")
@@ -239,10 +241,7 @@ func review(io run.IO, args []string) error {
 		io.ErrRaw(res.Stderr)
 		return run.Status(res.Code)
 	case "request":
-		remote, ok := r.Remote()
-		if !ok {
-			return run.Exit(1)
-		}
+		remote := r.Remote()
 		branch, err := branchHere(io, me)
 		if err != nil {
 			return err
@@ -257,7 +256,8 @@ func review(io run.IO, args []string) error {
 				return io.Fail(1, "a code review of issue #"+issue+" is at work: wait for its outcome on the issue")
 			}
 		}
-		if err := fsx.Write(record, "requested\t"+head+"\t"+issue+"\t"+me+"\t"+branch+"\n"); err != nil {
+		from, base := r.ReviewBase(head)
+		if err := fsx.Write(record, "requested\t"+head+"\t"+issue+"\t"+me+"\t"+branch+"\t"+from+"\t"+base+"\n"); err != nil {
 			return io.Fail(1, err.Error())
 		}
 		if me != "" {
@@ -329,10 +329,7 @@ func qa(io run.IO, args []string) error {
 		io.ErrRaw(res.Stderr)
 		return run.Status(res.Code)
 	case "request":
-		remote, ok := r.Remote()
-		if !ok {
-			return run.Exit(1)
-		}
+		remote := r.Remote()
 		branch, err := branchHere(io, me)
 		if err != nil {
 			return err
@@ -401,10 +398,7 @@ func qa(io run.IO, args []string) error {
 				branch = field(record, 5)
 			}
 			if branch != "" {
-				remote, ok := r.Remote()
-				if !ok {
-					return run.Exit(1)
-				}
+				remote := r.Remote()
 				head = pushedHead(io.Cwd, remote, branch)
 			}
 		}
@@ -450,7 +444,7 @@ func mentions(io run.IO, args []string) error {
 	if me == "" {
 		return io.Fail(2, prog+": run it from the tech lead session")
 	}
-	if gh.Run(io.Cwd, "repo", "view", "--json", "hasIssuesEnabled", "--jq", ".hasIssuesEnabled").Out() == "false" {
+	if gh.Run(io.Cwd, "repo", "view", r.Full, "--json", "hasIssuesEnabled", "--jq", ".hasIssuesEnabled").Out() == "false" {
 		return io.Fail(1, r.Full+" has issues disabled: the team cannot work there")
 	}
 	mine := repo.AddressOf(me)

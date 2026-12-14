@@ -219,12 +219,8 @@ func mainCI(io run.IO, args []string) error {
 	if err != nil {
 		return err
 	}
-	// The default branch is read from the repository's remote: with none, it stops here.
-	remote, ok := r.Remote()
-	if !ok {
-		return run.Exit(1)
-	}
-	c := &ciRun{io: io, r: r, me: session(), remote: remote}
+	// The default branch is read from the repository's remote.
+	c := &ciRun{io: io, r: r, me: session(), remote: r.Remote()}
 	// at: when the commit reached the branch, in seconds, so the 5 minutes never start before. its and fix: how
 	// the answers say it.
 	var at, its, fix string
@@ -252,7 +248,7 @@ func mainCI(io run.IO, args []string) error {
 		fix = "fix it with a new commit, or revert it, through a new pull request, and tell the tech lead"
 	} else {
 		c.base = r.BaseBranch()
-		if in, _ := r.InBase(what, c.base); in {
+		if r.InBase(what, c.base) {
 			c.first = proc.Run(io.Cwd, "git", "rev-parse", "--verify", "-q", what+"^{commit}").Out()
 		}
 		if c.first == "" {
@@ -278,7 +274,7 @@ func mainCI(io run.IO, args []string) error {
 	// The developer follows its runs: its stage is CI.
 	state.SetStage(c.me, "CI")
 	c.newest = func() string {
-		out := proc.Cmd{Dir: io.Cwd, Stderr: io.Err}.Run("git", "ls-remote", remote, "refs/heads/"+c.base).Out()
+		out := proc.Cmd{Dir: io.Cwd, Stderr: io.Err}.Run("git", "ls-remote", c.remote, "refs/heads/"+c.base).Out()
 		first, _, _ := strings.Cut(out, "\n")
 		sha, _, _ := strings.Cut(first, "\t")
 		return sha

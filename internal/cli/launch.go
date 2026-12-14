@@ -245,10 +245,7 @@ func startDev(io run.IO, args []string) error {
 		}
 	}
 	base := r.BaseBranch()
-	remote, ok := r.Remote()
-	if !ok {
-		return run.Exit(1)
-	}
+	remote := r.Remote()
 	for _, other := range r.SessionsOf("dev", issue) {
 		if state.Field(other, "state") != "done" {
 			return io.Fail(1, "issue "+issue+" already has a developer: "+state.Field(other, "name")+" ("+other+"). If it is dead, resume it: claude --bg --resume "+other)
@@ -349,7 +346,8 @@ func startTaken(io run.IO, r *repo.Repo, issue, base, remote string) (bool, erro
 }
 
 // startReview starts the reviewer of an issue whose code review was asked for (team review request), in the
-// main checkout, on the head the request names.
+// main checkout, on the head the request names, read against the base it names (<remote>/<base>); a request
+// that names none, written by an older version, against the repository's default branch on origin.
 //
 //	team start-review <issue>
 func startReview(io run.IO, args []string) error {
@@ -361,10 +359,6 @@ func startReview(io run.IO, args []string) error {
 	r, err := repo.Resolve(io, prog)
 	if err != nil {
 		return err
-	}
-	remote, ok := r.Remote()
-	if !ok {
-		return run.Exit(1)
 	}
 	for _, other := range r.SessionsOf("review", issue) {
 		if state.Alive(other) && state.Field(other, "state") != "done" {
@@ -379,7 +373,11 @@ func startReview(io run.IO, args []string) error {
 	if head == "" || branch == "" {
 		return io.Fail(1, "the code review request of issue "+issue+" names no head or branch")
 	}
-	text, err := brief("reviewer.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "HEAD": head, "REPO": r.Full, "ROOT": r.Root, "BASE": r.BaseBranch(), "REMOTE": remote})
+	remote, base := field(record, 6), field(record, 7)
+	if remote == "" || base == "" {
+		remote, base = r.Remote(), r.BaseBranch()
+	}
+	text, err := brief("reviewer.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "HEAD": head, "REPO": r.Full, "ROOT": r.Root, "BASE": base, "REMOTE": remote, "ORIGIN": r.Remote()})
 	if err != nil {
 		return io.Fail(1, err.Error())
 	}
@@ -411,10 +409,7 @@ func startQA(io run.IO, args []string) error {
 	if err != nil {
 		return err
 	}
-	remote, ok := r.Remote()
-	if !ok {
-		return run.Exit(1)
-	}
+	remote := r.Remote()
 	for _, other := range r.SessionsOf("qa", issue) {
 		if state.Alive(other) && state.Field(other, "state") != "done" {
 			return io.Fail(1, "issue "+issue+" already has a QA agent")
@@ -596,10 +591,7 @@ func spike(io run.IO, args []string) error {
 	}
 	base := r.BaseBranch()
 	// The spike reads the default branch from the repository's remote: with none, it is not started.
-	remote, ok := r.Remote()
-	if !ok {
-		return run.Exit(1)
-	}
+	remote := r.Remote()
 	question := io.ReadAll()
 	if question == "" {
 		return io.Fail(2, "the question comes on stdin")

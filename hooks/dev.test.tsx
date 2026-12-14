@@ -55,7 +55,7 @@ function seeded(on: On, extra: Record<string, string> = {}): Map<string, string>
       'sessions/abc-123/status': JSON.stringify(STATUS),
       'sessions/other-1/status': JSON.stringify({ role: 'dev', repo: 'acme/shop', issue: 7, state: 'working' }),
       'repos/acme_shop/base': 'main',
-      // The repository's remote, as the team commands found it: not origin, in a fork's checkout.
+      // The repository's remote, as the team commands wrote it: the module goes by that name, whatever it is.
       'repos/acme_shop/remote': 'fork',
       'repos/acme_shop/ci': 'green',
       'repos/acme_shop/checkout': `other-1\n${NOW / 1000 - 600}\n7-search\n`,

@@ -189,10 +189,7 @@ func push(io run.IO, args []string) error {
 	me := session()
 	refuse := func(why string) error { return io.Fail(1, "NOT PUSHED: "+why) }
 
-	remote, ok := r.Remote()
-	if !ok {
-		return run.Exit(1)
-	}
+	remote := r.Remote()
 	base := r.BaseBranch()
 	res := proc.Cmd{Dir: io.Cwd, Stderr: io.Err}.Run("git", "rev-parse", "--abbrev-ref", "HEAD")
 	if !res.OK() {
@@ -390,10 +387,7 @@ func merge(io run.IO, args []string) error {
 	me := session()
 	refuse := func(why string) error { return io.Fail(1, "NOT MERGED: "+why) }
 
-	remote, ok := r.Remote()
-	if !ok {
-		return run.Exit(1)
-	}
+	remote := r.Remote()
 	method, _ := r.MergeMethod(asked)
 
 	res := gh.Run(io.Cwd, "pr", "view", pr, "--json", "headRefOid,headRefName,baseRefName,state,mergeable,closingIssuesReferences,isCrossRepository")
