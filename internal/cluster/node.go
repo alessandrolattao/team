@@ -115,27 +115,30 @@ func Join(ctx context.Context, h host.Host, allowed func(peer.ID) bool, log func
 // Me is this machine's peer ID.
 func (n *Node) Me() string { return n.Host.ID().String() }
 
-// receive records the presences heard: only a member's, and only one signed by the machine it describes.
+// receive records the presences heard: only a member's, only one signed by the machine it describes, and only
+// while that machine is connected to this one.
 func (n *Node) receive(ctx context.Context) {
+	me := n.Host.ID()
+	connected := func(p peer.ID) bool {
+		return p == me || n.Host.Network().Connectedness(p) == network.Connected
+	}
 	for {
 		msg, err := n.sub.Next(ctx)
 		if err != nil {
 			return
 		}
 		from := msg.GetFrom()
-		if from != n.Host.ID() && !n.allowed(from) {
-			continue
-		}
-		// One read off a connection that dropped meanwhile is from before the drop: the machine stays gone
-		// until a presence comes over a live connection.
-		if via := msg.ReceivedFrom; via != n.Host.ID() && n.Host.Network().Connectedness(via) != network.Connected {
+		if from != me && !n.allowed(from) {
 			continue
 		}
 		var p Presence
 		if err := json.Unmarshal(msg.Data, &p); err != nil || p.Peer != from.String() {
 			continue
 		}
-		n.Table.Heard(p)
+		// One read off a connection that dropped meanwhile, or one of a machine not connected to this one,
+		// whoever relayed it, may be from before its drop: the machine stays gone until it is connected again and
+		// a presence of it comes. Checked and recorded in one step, so a drop in between is not lost.
+		n.Table.HeardIf(p, func() bool { return connected(msg.ReceivedFrom) && connected(from) })
 	}
 }
 

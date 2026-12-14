@@ -224,6 +224,21 @@ func NewTable() *Table { return &Table{seen: map[string]*Seen{}} }
 func (t *Table) Heard(p Presence) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.heard(p)
+}
+
+// HeardIf records a presence, received now, when live says so, asked under the table's lock: a drop (Dropped)
+// waits for it, so one that comes after live answered is recorded after the presence, never lost under it.
+func (t *Table) HeardIf(p Presence, live func() bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if live() {
+		t.heard(p)
+	}
+}
+
+// heard records a presence, received now, the table's lock held.
+func (t *Table) heard(p Presence) {
 	now := clock.Now()
 	s := t.seen[p.Peer]
 	if s == nil {

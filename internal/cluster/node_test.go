@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	mocknet "github.com/libp2p/go-libp2p/p2p/net/mock"
@@ -104,6 +105,30 @@ func (c *testCluster) eventually(i int, want string, announcing ...int) {
 	}
 }
 
+// await runs announce every 50 ms until sub delivers a message match accepts, or fails after 10 seconds.
+func (c *testCluster) await(sub *pubsub.Subscription, what string, match func(*pubsub.Message) bool, announce func()) {
+	c.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		announce()
+		ctx, cancel := context.WithTimeout(c.ctx, 50*time.Millisecond)
+		for {
+			m, err := sub.Next(ctx)
+			if err != nil {
+				break
+			}
+			if match(m) {
+				cancel()
+				return
+			}
+		}
+		cancel()
+		if time.Now().After(deadline) {
+			c.t.Fatalf("no %s within 10 seconds", what)
+		}
+	}
+}
+
 func (c *testCluster) split(a, b int) {
 	c.t.Helper()
 	pa, pb := c.nodes[a].Host.ID(), c.nodes[b].Host.ID()
@@ -181,6 +206,49 @@ func TestGossipSplitAndHeal(t *testing.T) {
 		if got := c.scheduler(i); got != first {
 			t.Fatalf("after the split, machine %s sees the scheduler on %s, want %s", c.names[i], got, first)
 		}
+	}
+}
+
+// A machine whose connection dropped stays gone, whatever presences of it a third machine relays after the drop:
+// b cannot tell one published before the drop from one published since.
+func TestGossipRelayedPresenceOfADroppedMachine(t *testing.T) {
+	onFakeClock(t)
+	c := newCluster(t, 3)
+	for i := range 3 {
+		c.eventually(i, "a on, b on, c on", 0, 1, 2)
+	}
+	// What b's pubsub delivers, in the order it delivers it to b's own subscription too.
+	probe, err := c.nodes[1].topic.Subscribe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(probe.Cancel)
+	// a and b split, a and c still linked: b sees a gone at once, and c relays a's presences to b.
+	c.split(0, 1)
+	c.eventually(1, "a gone, b on, c on")
+	a, relay := c.nodes[0].Host.ID(), c.nodes[2].Host.ID()
+	c.await(probe, "presence of a relayed by c", func(m *pubsub.Message) bool {
+		return m.GetFrom() == a && m.ReceivedFrom == relay
+	}, func() { c.announce(0) })
+	// A presence of c delivered after it, with a CPU of its own: once b records that one, it has read a's.
+	marked := func(m *pubsub.Message) bool {
+		var p Presence
+		return m.GetFrom() == relay && json.Unmarshal(m.Data, &p) == nil && p.CPU == 99
+	}
+	c.await(probe, "marked presence of c", marked, func() {
+		if err := c.nodes[2].Announce(c.ctx, Presence{Machine: "c", State: On, CPU: 99}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for !slices.ContainsFunc(c.nodes[1].Table.All(), func(s Seen) bool { return s.Machine == "c" && s.CPU == 99 }) {
+		if time.Now().After(deadline) {
+			t.Fatal("b never recorded the marked presence of c")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := c.view(1); got != "a gone, b on, c on" {
+		t.Fatalf("b sees [%s], want a still gone", got)
 	}
 }
 
