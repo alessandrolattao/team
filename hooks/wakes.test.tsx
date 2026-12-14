@@ -1243,6 +1243,9 @@ test("the effort of the session's requests to the model is kept for the summary"
   expect(written).toEqual(['xhigh'])
 })
 
+// The tests of the usage limit cross minutes of the module's 2-second ticks on the fake clock: no real-time wait,
+// the CPU of the ticks, slower on a busy machine, past the kit's default 5000 ms there. Each that crosses more than
+// a minute gets 30 s.
 const LIMIT_WAKE = 'The usage limit has reset: go on where you stopped.'
 
 type Window = { window: string; outcome: string; used: number | null; resets_at: string | null }
@@ -1295,7 +1298,7 @@ function limited(on: On, role: string, plan: Record<string, string>): { seen: st
 }
 
 for (const [role, who] of [['dev', 'developer'], ['tech-lead', 'tech lead'], ['qa', 'QA agent']] as const) {
-  test(`a ${who} whose turn ended on the usage limit, with no StopFailure, is woken once the limit has reset: never before, never twice`, async ($, on) => {
+  test(`a ${who} whose turn ended on the usage limit, with no StopFailure, is woken once the limit has reset: never before, never twice`, { timeoutMs: 30000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const { seen, logs } = limited(on, role, usage(IN_A_MINUTE))
 
@@ -1315,7 +1318,7 @@ for (const [role, who] of [['dev', 'developer'], ['tech-lead', 'tech lead'], ['q
   })
 }
 
-test('a session woken before the limit resets that goes on is not woken at the reset', async ($, on) => {
+test('a session woken before the limit resets that goes on is not woken at the reset', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', usage(IN_A_MINUTE))
 
@@ -1327,7 +1330,7 @@ test('a session woken before the limit resets that goes on is not woken at the r
   expect(seen).toEqual([])
 })
 
-test('a session stopped on the usage limit again after its wake is woken again at the next reset', async ($, on) => {
+test('a session stopped on the usage limit again after its wake is woken again at the next reset', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen, files } = limited(on, 'dev', usage(IN_A_MINUTE))
 
@@ -1378,7 +1381,7 @@ for (const [who, after] of [['first', 0], ['second', 150000]] as const) {
 // another account on that folder (/login in another of its sessions, which goes on working), and the
 // dispatcher's next read of the plan usage shows that account: no window at its limit, its 5-hour window
 // resetting hours later. The limit the session stopped on still resets when it did.
-test('a session stopped on the 5-hour limit is woken once it has reset, though the plan usage read after the stop shows another account signed in on its config folder', async ($, on) => {
+test('a session stopped on the 5-hour limit is woken once it has reset, though the plan usage read after the stop shows another account signed in on its config folder', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const config = '/home/u/.claude-work'
   mock.env(on, { HOME: '/home/u', CLAUDE_CONFIG_DIR: config })
@@ -1407,7 +1410,7 @@ test('a session stopped on the 5-hour limit is woken once it has reset, though t
   expect(seen).toEqual([LIMIT_WAKE])
 })
 
-test("no wake for a subagent's turn that ended on the usage limit", async ($, on) => {
+test("no wake for a subagent's turn that ended on the usage limit", { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', usage(IN_A_MINUTE))
 
@@ -1417,7 +1420,7 @@ test("no wake for a subagent's turn that ended on the usage limit", async ($, on
   expect(seen).toEqual([])
 })
 
-test('no wake from a plan usage read before the window started', async ($, on) => {
+test('no wake from a plan usage read before the window started', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', usage(A_MINUTE_AGO))
 
@@ -1427,7 +1430,7 @@ test('no wake from a plan usage read before the window started', async ($, on) =
   expect(seen).toEqual([])
 })
 
-test("with no window at its limit, a session stopped on the usage limit is woken at the 5-hour window's reset, not the weekly one's", async ($, on) => {
+test("with no window at its limit, a session stopped on the usage limit is woken at the 5-hour window's reset, not the weekly one's", { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', plan([
     { window: '5h', outcome: 'runs_out', used: 95, resets_at: IN_A_MINUTE },
@@ -1444,7 +1447,7 @@ test("with no window at its limit, a session stopped on the usage limit is woken
   expect(seen.length).toBe(1)
 })
 
-test('with no window at its limit, no wake when the 5-hour window reset before the stop, even if the weekly one resets soon', async ($, on) => {
+test('with no window at its limit, no wake when the 5-hour window reset before the stop, even if the weekly one resets soon', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen } = limited(on, 'dev', plan([
     { window: '5h', outcome: 'runs_out', used: 97, resets_at: A_MINUTE_AGO },
@@ -1457,7 +1460,7 @@ test('with no window at its limit, no wake when the 5-hour window reset before t
   expect(seen).toEqual([])
 })
 
-test('no wake right after the stop with no plan usage to read, and nothing logged', async ($, on) => {
+test('no wake right after the stop with no plan usage to read, and nothing logged', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen, logs } = limited(on, 'dev', {})
 
@@ -1479,7 +1482,7 @@ const NOT_STARTED = plan([
 const ALMOST_FIVE_HOURS_AGO = NOW / 1000 - 5 * 3600 + 60
 
 for (const [what, usage] of [['a plan usage that knows no reset for the stop', NOT_STARTED], ['no plan usage to read', {}]] as const) {
-  test(`with ${what}, a session stopped on the usage limit is woken 5 hours after the stop, once`, async ($, on) => {
+  test(`with ${what}, a session stopped on the usage limit is woken 5 hours after the stop, once`, { timeoutMs: 30000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const { seen, files } = limited(on, 'dev', { limited: `${ALMOST_FIVE_HOURS_AGO}\n`, ...usage })
 
@@ -1494,7 +1497,7 @@ for (const [what, usage] of [['a plan usage that knows no reset for the stop', N
   })
 }
 
-test('a session stopped on the weekly limit is woken at the reset found for the stop, not 5 hours after it', async ($, on) => {
+test('a session stopped on the weekly limit is woken at the reset found for the stop, not 5 hours after it', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const { seen, files } = limited(on, 'dev', {
     limited: `${ALMOST_FIVE_HOURS_AGO}\n`,
