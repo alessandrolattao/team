@@ -102,7 +102,7 @@ Needs:
 - Claude Code with background sessions (`claude --bg`, `claude agents`) and plugin hooks modules (`modules` in `hooks/hooks.json`, an early-access API).
 - Linux or macOS, on amd64 or arm64, with `curl` to install `team`.
 - [`gh`](https://cli.github.com), logged in (with the `gist` scope, for the members list), and `git`; an SSH key for GitHub, on a machine where you clone a repository.
-- [clessidra](https://github.com/alessandrolattao/clessidra) to read the plan usage (without it, one developer at a time).
+- [clessidra](https://github.com/alessandrolattao/clessidra) to read the plan usage for the board; without it the board shows none, and developers still start with no cap.
 - In each Claude Code account that runs the team, two auto mode rules in its user settings (`autoMode.allow` in `~/.claude/settings.json`, or in the `CLAUDE_CONFIG_DIR` of that account): one allows the developers' push to the default branch with `team push`, the other the merge of a pull request with `team merge`; in auto mode, Claude Code's classifier can refuse them otherwise. `team setup` (see Several machines) adds both to each account of the machine that lacks them, keeping the built-in rules and the rest of the file.
 
 ## The team command
