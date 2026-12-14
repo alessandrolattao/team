@@ -59,6 +59,41 @@ func TestPlaceFewestSessionsThenCPUThenRAM(t *testing.T) {
 	}
 }
 
+// Only the developers, reviewers and QA agents weigh a machine: its tech leads and spikes do not. A machine with
+// tech leads and a spike only is lighter than one with a developer; at equal developers, reviewers and QA agents,
+// CPU decides, whatever the tech leads and spikes.
+func TestPlaceCountsDevelopersReviewersAndQAOnly(t *testing.T) {
+	leads := machine("leads", "P1", 50, 50, 0)
+	leads.Repos[0].Sessions = []Session{
+		{Role: "tech-lead", State: "waiting"},
+		{Role: "tech-lead", State: "idle"},
+		{Role: "tech-lead", State: "working"},
+		{Role: "spike", State: "working"},
+	}
+	dev := machine("dev", "P2", 2, 14, 0)
+	dev.Repos[0].Sessions = []Session{{Role: "dev", Issue: "1", State: "working"}}
+	placed, waiting := Place(issues("5"), []Seen{dev, leads}, nil, nil, time.Time{})
+	if got := where(placed); !slices.Equal(got, []string{"5@leads"}) || len(waiting) != 0 {
+		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
+	}
+
+	// One of each role that counts on the busy machine, the same three and the tech leads and spike on the other:
+	// three each, so the lower CPU decides.
+	busy := machine("busy", "P3", 90, 10, 0)
+	busy.Repos[0].Sessions = []Session{
+		{Role: "dev", Issue: "1", State: "working"},
+		{Role: "review", Issue: "2", State: "working"},
+		{Role: "qa", Issue: "3", State: "working"},
+	}
+	calm := machine("calm", "P4", 10, 90, 0)
+	calm.Repos[0].Sessions = append(slices.Clone(busy.Repos[0].Sessions), leads.Repos[0].Sessions...)
+	placed, waiting = Place(issues("5", "6"), []Seen{busy, calm}, nil, nil, time.Time{})
+	// 5 goes to calm by CPU; then calm has four, busy three: 6 goes to busy.
+	if got := where(placed); !slices.Equal(got, []string{"5@calm", "6@busy"}) || len(waiting) != 0 {
+		t.Fatalf("at equal developers, reviewers and QA agents: placed %v waiting %v", got, numbers(waiting))
+	}
+}
+
 func TestPlaceTieGoesToTheLowestPeerID(t *testing.T) {
 	placed, _ := Place(issues("5"), []Seen{machine("b", "P2", 10, 10, 0), machine("a", "P1", 10, 10, 0)}, nil, nil, time.Time{})
 	if got := where(placed); !slices.Equal(got, []string{"5@a"}) {

@@ -74,12 +74,12 @@ type Assignment struct {
 //     stay In progress on GitHub, out of the queue, until the user releases one (a takeover): placed then.
 //   - An issue forced on a machine goes there when it is eligible but for the refusals; it waits while that
 //     machine is paused, gone, unknown or not eligible.
-//   - Any other goes to the eligible machine with the fewest live sessions, then the lowest CPU, then the lowest
-//     RAM (then the lowest peer ID, so every machine would choose alike); each issue placed counts as one more
-//     live session of its machine for the next ones. Eligible (Eligible): on, its account for that repository
-//     ready there and trusting the repository's checkout there, its checkout there or its known path one it can
-//     host; and the machine has not refused the issue, or lost its take, in the last RefusedFor. With none
-//     eligible it waits.
+//   - Any other goes to the eligible machine with the fewest developers, reviewers and QA agents (Live), then the
+//     lowest CPU, then the lowest RAM (then the lowest peer ID, so every machine would choose alike); each issue
+//     placed counts as one more developer of its machine for the next ones. Eligible (Eligible): on, its account
+//     for that repository ready there and trusting the repository's checkout there, its checkout there or its
+//     known path one it can host; and the machine has not refused the issue, or lost its take, in the last
+//     RefusedFor. With none eligible it waits.
 func Place(issues []Issue, machines []Seen, roots map[string]string, refused Refusals, now time.Time) (placed []Assignment, waiting []Issue) {
 	live := map[string]int{}
 	for _, m := range machines {
@@ -166,8 +166,8 @@ func RootOf(roots map[string]string, repo string) string {
 	return ""
 }
 
-// lighter tells whether machine a is less loaded than b: fewer live sessions, then lower CPU, then lower RAM,
-// then the lower peer ID.
+// lighter tells whether machine a is less loaded than b: fewer developers, reviewers and QA agents, then lower
+// CPU, then lower RAM, then the lower peer ID.
 func lighter(a, b *Seen, live map[string]int) bool {
 	if c := cmp.Compare(live[a.Peer], live[b.Peer]); c != 0 {
 		return c < 0

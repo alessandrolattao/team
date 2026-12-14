@@ -110,11 +110,17 @@ type Checkout struct {
 	Queue  []string `json:"queue,omitempty"`
 }
 
-// Live are the machine's live sessions, every repository's.
+// Live are the machine's live sessions that build and test, every repository's: its developers, reviewers and QA
+// agents (roles dev, review and qa); its tech leads and spikes do not count.
 func (p Presence) Live() int {
 	n := 0
 	for _, r := range p.Repos {
-		n += len(r.Sessions)
+		for _, s := range r.Sessions {
+			switch s.Role {
+			case "dev", "review", "qa":
+				n++
+			}
+		}
 	}
 	return n
 }
