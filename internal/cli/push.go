@@ -138,7 +138,9 @@ func replaceFirstLine(path, prefix, with string) {
 // push pushes the developer's issue's work to the default branch, from its worktree, once everything holds for
 // its current head (the worktree's HEAD): the code review and the QA its labels ask for passed it, neither
 // recorded before the issue's latest `## Technical decisions` (checkPasses). An issue with the label pr is
-// refused: it reaches the default branch through its pull request (team merge).
+// refused: it reaches the default branch through its pull request (team merge). So is a session with comments
+// written to it that it has not read yet, before anything (stopOnUnread): it reads them in the output, and runs
+// team push again if the push still stands.
 // Then it fetches the default branch and rebases the issue's branch on it:
 //   - a rebase with no conflict keeps the passes: they go with the rebased head, and it is pushed to the default
 //     branch (HEAD:<default branch>), a fast-forward that goes through the repository's pre-push hook;
@@ -182,11 +184,14 @@ func push(io run.IO, args []string) error {
 		tag = v
 		rest = rest[2:]
 	}
+	me := session()
+	if err := stopOnUnread(io, me, "NOT PUSHED", prog+" "+strings.Join(args, " ")); err != nil {
+		return err
+	}
 	r, err := repo.Resolve(io, prog)
 	if err != nil {
 		return err
 	}
-	me := session()
 	refuse := func(why string) error { return io.Fail(1, "NOT PUSHED: "+why) }
 
 	remote := r.Remote()
@@ -333,7 +338,9 @@ func awaitChecks(io run.IO, pr string, minutes int, look func() (string, int)) (
 //     pull request on which no check starts by then counts as having none, so a merge in its first seconds
 //     never skips them.
 //
-// An issue without the label pr is refused: it is pushed to the default branch (team push).
+// An issue without the label pr is refused: it is pushed to the default branch (team push). So is a session with
+// comments written to it that it has not read yet, before anything (stopOnUnread): it reads them in the output,
+// and runs team merge again if the merge still stands.
 // The method is the one the repository's own instructions ask for (--rebase, --squash); without one, a merge
 // commit when the repository allows it, else the method it allows.
 // When gh pr merge fails, the merge may have landed all the same (GitHub failing to answer during an incident):
@@ -380,11 +387,14 @@ func merge(io run.IO, args []string) error {
 			return usage()
 		}
 	}
+	me := session()
+	if err := stopOnUnread(io, me, "NOT MERGED", prog+" "+strings.Join(args, " ")); err != nil {
+		return err
+	}
 	r, err := repo.Resolve(io, prog)
 	if err != nil {
 		return err
 	}
-	me := session()
 	refuse := func(why string) error { return io.Fail(1, "NOT MERGED: "+why) }
 
 	remote := r.Remote()

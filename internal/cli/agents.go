@@ -207,7 +207,9 @@ func branchHere(io run.IO, me string) (string, error) {
 //
 //	team review needed <issue>    yes when the issue carries the label review, no otherwise
 //	team review request <issue>   the developer: once its branch is pushed, asks for a review of its head; the
-//	                              daemon starts a reviewer on it. The developer's stage: code review
+//	                              daemon starts a reviewer on it. The developer's stage: code review. A session
+//	                              with comments written to it that it has not read yet is stopped first
+//	                              (stopOnUnread)
 //	team review pass <issue> "<what the reviewer checked>"
 //	                              the reviewer: records the pass on the head its round started on
 //
@@ -241,6 +243,9 @@ func review(io run.IO, args []string) error {
 		io.ErrRaw(res.Stderr)
 		return run.Status(res.Code)
 	case "request":
+		if err := stopOnUnread(io, me, "NO CODE REVIEW ASKED FOR", prog+" "+strings.Join(args, " ")); err != nil {
+			return err
+		}
 		remote := r.Remote()
 		branch, err := branchHere(io, me)
 		if err != nil {
@@ -298,7 +303,8 @@ func review(io run.IO, args []string) error {
 //	team qa needed <issue>      yes when the issue carries the label qa, no otherwise
 //	team qa request <issue>     the developer: asks for QA of its pushed head; the QA agent of an earlier round,
 //	                            still there, is woken to go on, else the daemon starts one. The developer's
-//	                            stage: QA
+//	                            stage: QA. A session with comments written to it that it has not read yet is
+//	                            stopped first (stopOnUnread)
 //	team qa pass|fail <issue>   the QA agent: records the outcome on the head it tested
 //
 // The record is the repository's state folder's qa/<issue>: `requested\t<head>\t<issue>\t<session>\t<branch>`
@@ -329,6 +335,9 @@ func qa(io run.IO, args []string) error {
 		io.ErrRaw(res.Stderr)
 		return run.Status(res.Code)
 	case "request":
+		if err := stopOnUnread(io, me, "NO QA ASKED FOR", prog+" "+strings.Join(args, " ")); err != nil {
+			return err
+		}
 		remote := r.Remote()
 		branch, err := branchHere(io, me)
 		if err != nil {

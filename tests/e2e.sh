@@ -1464,6 +1464,18 @@ landed() {
 on_main() { [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ] && echo pushed || echo not-pushed; }
 # past_checks <output>: team push went past its own checks, to the push the hook refused.
 past_checks() { printf '%s' "$1" | grep -c '^NOT PUSHED: the push to main was refused: git says why above$'; }
+# to_dev <issue> <id> <text>: a comment of the tech lead's to the developer of the issue, which the daemon reads
+# into the developer's wake (team dispatch --comments) while the developer is in the middle of a turn.
+to_dev() {
+	printf '%s\t%s\ttester\t%s\thttps://x/%s#c%s\t-\t**tech lead → dev #%s**\t%s\n' "$2" "$(($(date +%s) + 5))" "$1" "$1" "$2" "$1" "$3" >"$G/repo-comments.tsv"
+	(cd "$ROOT" && team dispatch --comments >/dev/null 2>&1)
+	rm -f "$G/repo-comments.tsv"
+}
+# unread <refusal> <command> <line>: what a command that hands the work on prints when it stops on a comment the
+# session has not read yet, that line.
+unread() { printf '%s: comments written to you that you have not read yet:\n%s\nRead them, and run %s again if it still stands.' "$1" "$3" "$2"; }
+# What the dispatch checks above wrote to the developer of 42, a wake delivered between turns: read.
+wc -l <"$S/$DEV/wake" | tr -d ' ' >"$S/$DEV/wake-read"
 cd "$ROOT/.claude/worktrees/42-feature" || exit 1
 # Issue 42 carries the label review: its push needs a code review pass.
 echo yes >"$G/review-42"
@@ -1475,6 +1487,15 @@ out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "no code review: refused" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: issue #42 carries the label review and the code review has not passed the current head: push it, then team review request 42$') $(on_main)" "1 1 not-pushed"
 reviewed=$(git rev-parse HEAD)
 git push -q origin 42-feature
+# The developer asked the tech lead; the answer reaches it in the middle of a turn, before it asks for the code
+# review: the commands that hand its work on stop on a comment it has not read yet (internal/cli/unread.go).
+echo "Posso chiedere la code review?" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" >/dev/null
+to_dev 42 140 "Aspetta, prima rileggi le decisioni"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team review request 42 2>&1); code=$?
+ok "a comment written to the developer it has not read yet: the code review request stops, printing it" "$code | $out" "1 | $(unread "NO CODE REVIEW ASKED FOR" "team review request 42" "tech lead on #42: Aspetta, prima rileggi le decisioni (https://x/42#c140)")"
+ok "and does nothing else: no code review asked for" "$([ -f "$R/review/42" ] && echo asked || echo not-asked)" "not-asked"
+ok "printed is read: carried now, so the wake after the turn does not deliver it again" "$(grep 'c140' "$S/$DEV/carried" | cut -f1 | grep -c -E '^[0-9]{10}$')" "1"
+ok "and the answer it waited for ends its wait on the tech lead" "$(st "$DEV" state) | $(st "$DEV" detail) | $(st "$DEV" waits_on)" "working | answered by tech lead | "
 CLAUDE_CODE_SESSION_ID=$DEV team review request 42 >/dev/null
 ok "asking for the code review: waiting, purple" "$(st "$DEV" state) | $(st "$DEV" detail)" "others | waits for the code review on #42"
 ok "its stage: code review" "$(st "$DEV" stage)" "code review"
@@ -1512,6 +1533,9 @@ CLAUDE_CODE_SESSION_ID=$REV team done "code review passed on #42" >/dev/null
 ok "then it is done" "$(st "$REV" state)" "done"
 rm -rf "${S:?}/$REV"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
+to_dev 42 141 "Per la QA serve il seed"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team qa request 42 2>&1); code=$?
+ok "the QA request too: it stops, printing the comment, and asks for nothing" "$code | $out | $([ -f "$R/qa/42" ] && echo asked || echo not-asked)" "1 | $(unread "NO QA ASKED FOR" "team qa request 42" "tech lead on #42: Per la QA serve il seed (https://x/42#c141)") | not-asked"
 CLAUDE_CODE_SESSION_ID=$DEV team qa request 42 >/dev/null
 ok "QA once the code review passed the pushed head: asked, waiting" "$(st "$DEV" state) $(cut -f1,2,3,5 "$R/qa/42" 2>/dev/null)" "others requested	$reviewed	42	42-feature"
 ok "its stage: QA" "$(st "$DEV" stage)" "QA"
@@ -1671,6 +1695,10 @@ echo no >"$G/qa-42"
 echo small >small.txt
 git add small.txt
 git -c user.email=t@t -c user.name=t commit -q -m small
+to_dev 42 142 "Non pushare: prima entra la 43"
+: >"$G/hook-runs"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+ok "a comment written to the developer it has not read yet: the push stops, printing it, nothing pushed" "$code | $out | $(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ')" "1 | $(unread "NOT PUSHED" "team push 42" "tech lead on #42: Non pushare: prima entra la 43 (https://x/42#c142)") | not-pushed 0"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "an issue with neither review nor qa, its branch not on the remote: pushed, no branch to delete" "$code $(on_main) $(printf '%s' "$out" | grep -c -e deleted -e 'could not be deleted')" "0 pushed 0"
 # Its branch on the remote, whose deletion GitHub refuses: the work is on main all the same, and one line says so.
@@ -1808,6 +1836,9 @@ ok "checks that cannot be read: refused" "$code | $out | $(way)" "1 | NOT MERGED
 rm -f "$G/checks-broken"
 out=$(merge92 --fast); code=$?
 ok "an unknown option: the usage" "$code | $out | $(way)" "2 | usage: team merge <pr> [--merge|--rebase|--squash] [--tag <name>] | not-merged"
+to_dev 91 143 "Non mergiare ancora"
+out=$(merge92); code=$?
+ok "a comment written to the developer it has not read yet: the merge stops, printing it, nothing merged" "$code | $out | $(way)" "1 | $(unread "NOT MERGED" "team merge 92" "tech lead on #91: Non mergiare ancora (https://x/91#c143)") | not-merged"
 : >"$G/hook-deletes"
 : >"$G/rest.log"
 out=$(merge92); code=$?
