@@ -87,7 +87,7 @@ func Root() *cobra.Command {
 	root.AddCommand(in("talking",
 		command(`comment <issue-or-pr> <you|"tech lead"|dev|review|qa|"dev #<n>"|"review #<n>"|"qa #<n>"|"tech lead of <owner/name>"> [--fyi] [--repo <owner/name>] <<'EOF' ... EOF`,
 			"Writes a comment to a session, on an issue or a pull request", comment),
-		command("note <issue-or-pr> [--repo <owner/name>] [--close] <<'EOF' ... EOF", "A comment for the record, signed", note),
+		command("note <issue-or-pr> [--repo <owner/name>] [--close | --reply-to <id>] <<'EOF' ... EOF", "A comment for the record, signed", note),
 		command(`tell <owner/name> <question|info> [--from "<sender>"] <<'EOF' ... EOF`, "Leaves a message for another repository's tech leads", tell),
 		command("inbox read", "The messages other repositories left for this repository's tech leads", inbox),
 		command("mentions [<days>]", "The comments written to this tech lead not answered yet", mentions),

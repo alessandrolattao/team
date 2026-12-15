@@ -159,6 +159,14 @@ case "$*" in
 	echo "$n.$id $(echo "$2" | cut -d/ -f2,3)" >>"$G/comment-repos"
 	echo "$n.$id $(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$G/comment-times"
 	J=$(jq -n --arg u "https://github.com/test/repo/issues/$n#issuecomment-$id" '{html_url: $u}') answer "$@" ;;
+# A reply in a review thread of a pull request: its body in replies/<pr>.<id of the comment it answers>, the
+# repository it went to in reply-repos.
+"api repos/"*"/pulls/"*"/comments/"*"/replies "*)
+	p=$(echo "$2" | sed -n 's#.*/pulls/\([0-9]*\)/comments/\([0-9]*\)/replies$#\1.\2#p') r=$(echo "$2" | cut -d/ -f2,3)
+	mkdir -p "$G/replies"
+	cat "$(F=body field "$@" | sed 's/^@//')" >"$G/replies/$p"
+	echo "$p $r" >>"$G/reply-repos"
+	J=$(jq -n --arg u "https://github.com/$r/pull/${p%.*}#discussion_r$(next_id)" '{html_url: $u}') answer "$@" ;;
 "api repos/"*"/issues/"*"/labels "*) echo "$(echo "$2" | sed -n 's#.*/issues/\([0-9]*\)/labels$#\1#p') $(F='labels[]' field "$@")" >>"$G/labels-added" ;;
 "api repos/"*"/labels "*) echo "$(F=name field "$@") $(F=color field "$@")" >>"$G/labels-created" ;;
 # Removing a label the issue does not carry: GitHub answers 404.
@@ -2079,6 +2087,25 @@ rm -f "$G/close-fails"
 : >"$G/rest.log"
 out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$TL1 team note 7 --repo someone/else --close 2>&1); code=$?
 ok "never on another repository" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ')" "2 | --close closes an issue of this repository: not with --repo | 0"
+
+echo "== team note --reply-to: an answer inside a review thread of a pull request"
+: >"$G/rest.log"
+before=$(cat "$S/$DEV/commented")
+out=$(printf 'Corretto: il caso nil ora è gestito\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 92 --reply-to 5501); code=$?
+ok "posted through the REST API, as a reply to that review comment" "$code | $(sed 's/body=@.*/body=@/' "$G/rest.log")" "0 | api repos/test/repo/pulls/92/comments/5501/replies --jq .html_url -F body=@"
+ok "as written, and its last line signs it" "$(head -1 "$G/replies/92.5501") | $(tail -1 "$G/replies/92.5501")" "Corretto: il caso nil ora è gestito | <!-- team · dev #42 -->"
+ok "it prints the reply's link" "$(printf '%s\n' "$out" | grep -c '^https://github.com/test/repo/pull/92#discussion_r[0-9]*$')" "1"
+ok "it records nothing on the session: no commented line" "$(cat "$S/$DEV/commented")" "$before"
+: >"$G/rest.log"
+printf 'Risolto dal nostro lato\n' | CLAUDE_CODE_SESSION_ID=$TL1 team note 12 --repo someone/else --reply-to 77 >/dev/null; code=$?
+ok "with --repo, in a review thread of that repository's pull request, signed with this repository" "$code | $(sed 's/body=@.*/body=@/' "$G/rest.log") | $(grep '^12.77 ' "$G/reply-repos" | cut -d' ' -f2) | $(tail -1 "$G/replies/12.77")" "0 | api repos/someone/else/pulls/12/comments/77/replies --jq .html_url -F body=@ | someone/else | <!-- team · tech lead of test/repo -->"
+: >"$G/rest.log"
+out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 12 --repo someone/else --reply-to 77 2>&1); code=$?
+ok "with --repo, from a tech lead only" "$code | $(wc -l <"$G/rest.log" | tr -d ' ')" "2 | 0"
+out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 92 --reply-to 5501 --close 2>&1); code=$?
+ok "never with --close: nothing posted" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ')" "2 | --reply-to answers in a review thread: not with --close | 0"
+out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 92 --reply-to r5501 2>&1); code=$?
+ok "the id of a review comment, digits only: nothing posted" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ')" "2 | --reply-to takes the id of a review comment, not 'r5501' | 0"
 
 echo "== team done"
 (cd "$ROOT/.claude/worktrees/42-feature" && CLAUDE_CODE_SESSION_ID=$DEV team done "pushata" >/dev/null)

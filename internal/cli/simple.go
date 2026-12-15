@@ -610,7 +610,7 @@ func leave(target, kind, from, body string) error {
 // not delivered, unless the tech lead wrote it, always delivered to the other sessions; in a tech lead, only for
 // one of the user's.
 //
-//	team note <issue-or-pr> [--repo <owner/name>] [--close] <<'EOF'
+//	team note <issue-or-pr> [--repo <owner/name>] [--close | --reply-to <id>] <<'EOF'
 //	## Technical decisions
 //	...
 //	EOF
@@ -619,6 +619,11 @@ func leave(target, kind, from, body string) error {
 //	                      decisions` there: that repository's technical analysis is its own tech lead's.
 //	--close               then closes the issue as completed: a developer's last note, what was tried, once the
 //	                      run of its push on the default branch is GREEN or NO CI (team main-ci). Not with --repo.
+//	--reply-to <id>       answers inside a review thread of the pull request <issue-or-pr>, signed the same way:
+//	                      a reply to that review comment, the id of the thread's top-level comment (GitHub's
+//	                      "Create a reply for a review comment"); with --repo, on that repository's pull request.
+//	                      The plugin reads no review comment, so it records nothing on the session and nudges
+//	                      nobody. Not with --close.
 //
 // Prints the comment's link, then `closed #<issue>`.
 func note(io run.IO, args []string) error {
@@ -627,7 +632,7 @@ func note(io run.IO, args []string) error {
 	if err != nil {
 		return err
 	}
-	elsewhere, closeIt := "", false
+	elsewhere, closeIt, replyTo := "", false, ""
 	for rest := args[1:]; len(rest) > 0; {
 		switch rest[0] {
 		case "--repo":
@@ -640,9 +645,22 @@ func note(io run.IO, args []string) error {
 		case "--close":
 			closeIt = true
 			rest = rest[1:]
+		case "--reply-to":
+			v, err := need(io, prog, rest, 1, "id of the review comment")
+			if err != nil {
+				return err
+			}
+			if _, ok := fsx.Digits(v); !ok {
+				return io.Fail(2, "--reply-to takes the id of a review comment, not '"+v+"'")
+			}
+			replyTo = v
+			rest = rest[2:]
 		default:
 			return io.Fail(2, "unknown option '"+rest[0]+"'")
 		}
+	}
+	if replyTo != "" && closeIt {
+		return io.Fail(2, "--reply-to answers in a review thread: not with --close")
 	}
 	r, err := repo.Resolve(io, prog)
 	if err != nil {
@@ -660,6 +678,9 @@ func note(io run.IO, args []string) error {
 		if err := r.MayWriteElsewhere(me, elsewhere); err != nil {
 			return err
 		}
+		if replyTo != "" {
+			return replyInThread(io, elsewhere, target, replyTo, body, r.SignerElsewhere())
+		}
 		res := gh.RestBody(io.Cwd, body+"\n\n<!-- team · "+r.SignerElsewhere()+" -->\n", "repos/"+elsewhere+"/issues/"+target+"/comments", "--jq", ".html_url")
 		io.OutRaw(res.Stdout)
 		io.ErrRaw(res.Stderr)
@@ -667,6 +688,9 @@ func note(io run.IO, args []string) error {
 			nudge(elsewhere, target, "tech lead")
 		}
 		return run.Status(res.Code)
+	}
+	if replyTo != "" {
+		return replyInThread(io, r.Full, target, replyTo, body, repo.AddressOf(me))
 	}
 	res := gh.RestBody(io.Cwd, body+"\n\n<!-- team · "+repo.AddressOf(me)+" -->\n", "repos/"+r.Full+"/issues/"+target+"/comments", "--jq", ".html_url")
 	io.OutRaw(res.Stdout)
@@ -696,6 +720,15 @@ func note(io run.IO, args []string) error {
 	}
 	io.Println("closed #" + target)
 	return nil
+}
+
+// replyInThread posts a note, signed by signer, as a reply to the review comment id of the pull request pr of the
+// repository full (team note --reply-to), and prints its link. Nothing else: no session reads a review thread.
+func replyInThread(io run.IO, full, pr, id, body, signer string) error {
+	res := gh.RestBody(io.Cwd, body+"\n\n<!-- team · "+signer+" -->\n", "repos/"+full+"/pulls/"+pr+"/comments/"+id+"/replies", "--jq", ".html_url")
+	io.OutRaw(res.Stdout)
+	io.ErrRaw(res.Stderr)
+	return run.Status(res.Code)
 }
 
 // done ends this session's work: its state becomes done (no color) and the plugin removes the session soon
