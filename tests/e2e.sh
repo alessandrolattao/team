@@ -654,6 +654,9 @@ ok "and the tech lead is recorded all the same" "$(st "$TL1" role) $(st "$TL1" r
 rm -f "$G/permission"
 out=$(team role "$TL2" tech-lead)
 ok "a second tech lead for the repository is refused" "$(printf '%s' "$out" | grep -c 'already has a tech lead') $([ -f "$S/$TL2/status" ] && echo registered || echo not-registered)" "1 not-registered"
+ok "a tech lead is registered on the main checkout" "$(cat "$S/$TL1/cwd")" "$ROOT"
+(cd "$ROOT/.claude/worktrees/42-feature" && team role "$TL1" tech-lead >/dev/null)
+ok "from a worktree of it too, never on the worktree, which can be removed" "$(cat "$S/$TL1/cwd")" "$(cd "$ROOT" && pwd -P)"
 cd "$ROOT/.claude/worktrees/42-feature" || exit 1
 team role "$DEV" dev 42 42-feature >/dev/null
 date +%s >"$S/$DEV/alive"

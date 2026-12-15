@@ -66,10 +66,10 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //   - a tech lead looks every 30 minutes for a newer version of the plugin, published on its repository's
 //     default branch; the board's foot offers it, and a click runs /team:update (team update).
 //   - a tech lead keeps the daemon running: stopped (a crash the service did not bring back), it starts its
-//     service again; one the user stopped by hand (team daemon stop) stays stopped until the user starts it. When the folder the tech lead
-//     was registered from (team role's `cwd`) is gone, it cannot, nor can team hook revive bring it back after a
-//     restart: the board says so, and each start it cannot make is a toast, both saying to run /team:tech-lead
-//     from the repository's main checkout.
+//     service again; one the user stopped by hand (team daemon stop) stays stopped until the user starts it.
+//     When the folder the tech lead was registered from (team role's `cwd`, the main checkout) is gone, it
+//     cannot, nor can team hook revive bring it back after a restart: the board says so, and each start it
+//     cannot make is a toast, both saying to run /team:tech-lead from the repository's main checkout.
 
 const TICK_MS = 2000
 const ALIVE_EVERY_TICKS = 30
@@ -374,8 +374,8 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
 // What the user does when the folder a tech lead was registered from is gone.
 const REGISTER_AGAIN = "Run /team:tech-lead from the repository's main checkout."
 
-// The folder this session was registered from (team role's `cwd`) when it is no longer there (a worktree removed, a
-// checkout moved): nothing started from it can run, and team hook revive cannot bring the session back after a
+// The folder this session was registered from (team role's `cwd`, a tech lead's main checkout) when it is no longer
+// there (moved or removed): nothing started from it can run, and team hook revive cannot bring the session back after a
 // restart. '' while it is there, when none is recorded, or when it cannot be told.
 async function goneCwdOf($: EngineInterface, folder: string): Promise<string> {
   const cwd = await readText($, `${folder}/cwd`)

@@ -41,8 +41,10 @@ func validID(id string) bool {
 //	team role <session-id> spike "<topic>"
 //
 // <started>: when it was launched (epoch seconds), kept as the status' `started` unless it has one.
-// Prints the session's name. For a tech lead, when the repository already has a live one on this machine, it
-// says so and records nothing.
+// Prints the session's name. It records the folder the session runs in (`cwd`), where the plugin starts what the
+// session needs and resumes it after a restart; a tech lead's is the repository's main checkout, whichever
+// worktree of it the session runs team role from, since a worktree can be removed. For a tech lead, when the
+// repository already has a live one on this machine, it says so and records nothing.
 func role(io run.IO, args []string) error {
 	const prog = "team role"
 	id, err := need(io, prog, args, 0, "session id")
@@ -69,6 +71,7 @@ func role(io run.IO, args []string) error {
 		first, _, _ := strings.Cut(filepath.Base(io.Cwd), "-")
 		place = "worktree " + first
 	}
+	cwd := io.Cwd
 	var name string
 	switch roleName {
 	case "tech-lead":
@@ -82,6 +85,8 @@ func role(io run.IO, args []string) error {
 			return nil
 		}
 		name = r.TechLeadName()
+		// The main checkout, never a worktree of it, which can be removed under the tech lead.
+		cwd = r.Root
 		if err := os.MkdirAll(state.Dir(id), 0o755); err != nil {
 			return io.Fail(1, err.Error())
 		}
@@ -160,7 +165,7 @@ func role(io run.IO, args []string) error {
 	default:
 		return io.Fail(2, "usage: team role <session-id> tech-lead|dev|review|qa|spike ...")
 	}
-	for _, w := range [][2]string{{"role", roleName}, {"cwd", io.Cwd}, {"config", os.Getenv("CLAUDE_CONFIG_DIR")}, {"name", name}} {
+	for _, w := range [][2]string{{"role", roleName}, {"cwd", cwd}, {"config", os.Getenv("CLAUDE_CONFIG_DIR")}, {"name", name}} {
 		if err := state.Want(id, w[0], w[1]); err != nil {
 			return io.Fail(1, err.Error())
 		}

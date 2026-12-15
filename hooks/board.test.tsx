@@ -458,7 +458,7 @@ test('no cluster.json: CLUSTER says the daemon does not run, and the agents have
   expect(lines[lines.indexOf(' dev #283 ') + 1]).toBe('   in progress  18m')
 })
 
-// A tech lead registered from a folder that went away (a worktree removed, a checkout moved): a dispatcher started from
+// A tech lead registered from a folder that went away (its main checkout moved or removed): a dispatcher started from
 // there never starts, and a restart of the machine does not bring the tech lead back. The user is told, not a log line.
 test('a tech lead registered from a folder that is gone: its board says so and how to fix it, and the dispatcher it cannot start is a toast that says why', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
@@ -466,7 +466,7 @@ test('a tech lead registered from a folder that is gone: its board says so and h
   const state = '/home/u/.local/state/team'
   const files = new Map<string, string>([
     ['sessions/abc-123/role', 'tech-lead'],
-    ['sessions/abc-123/cwd', '/home/u/old-name/.claude/worktrees/x\n'],
+    ['sessions/abc-123/cwd', '/home/u/old-name\n'],
     ['sessions/abc-123/status', JSON.stringify({ role: 'tech-lead', repo: 'acme/widgets', state: 'idle', detail: 'waiting for work' })],
   ])
   on('session.id', () => ({ value: 'abc-123' }))
@@ -484,8 +484,8 @@ test('a tech lead registered from a folder that is gone: its board says so and h
   on('fs.write', () => ({ value: undefined }))
   on('fs.rename', () => ({ value: undefined }))
   on('fs.list', () => ({ value: [] }))
-  on('session.start', () => ({ cwd: '/home/u/old-name/.claude/worktrees/x' }))
-  on('session.cwd', () => ({ value: '/home/u/old-name/.claude/worktrees/x' }))
+  on('session.start', () => ({ cwd: '/home/u/old-name' }))
+  on('session.cwd', () => ({ value: '/home/u/old-name' }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('command.register', () => ({ value: { command: 'team' } }))
   on('command.run', () => ({ text: '' }))
@@ -510,17 +510,17 @@ test('a tech lead registered from a folder that is gone: its board says so and h
     return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
 
-  await $.session.start({ cwd: '/home/u/old-name/.claude/worktrees/x', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/home/u/old-name', surface: null, isInteractive: false })
   await clock.advance(4000)
   const fix = "Run /team:tech-lead from the repository's main checkout."
   expect(toasts).toContain(
-    `The dispatcher cannot start from the folder this tech lead was registered from, which is gone: /home/u/old-name/.claude/worktrees/x. ${fix}`,
+    `The dispatcher cannot start from the folder this tech lead was registered from, which is gone: /home/u/old-name. ${fix}`,
   )
   expect(runs.filter(run => run === 'team daemon start')).toEqual([])
   expect(logs.filter(line => line.startsWith('dispatcher:'))).toEqual([])
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 200 }, surface: 'terminal' })
   const said = await ui.find({ type: 'Text', text: /registered from is gone/ })
-  expect(said?.text).toBe(`The folder this tech lead was registered from is gone: /home/u/old-name/.claude/worktrees/x. ${fix}`)
+  expect(said?.text).toBe(`The folder this tech lead was registered from is gone: /home/u/old-name. ${fix}`)
   expect(said?.props.color).toBe('red')
   await ui.unmount()
 })
