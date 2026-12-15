@@ -275,7 +275,7 @@ func (n *Node) Dial(ctx context.Context, members []peer.ID, timeout time.Duratio
 	wg.Wait()
 }
 
-// FindByMDNS finds the members on the LAN with mDNS and connects to them.
+// FindByMDNS finds the machines on the LAN with mDNS, keeps their addresses and connects to the members.
 func (n *Node) FindByMDNS(ctx context.Context) (io.Closer, error) {
 	s := mdns.NewMdnsService(n.Host, MDNSService, found{n, ctx})
 	if err := s.Start(); err != nil {
@@ -290,11 +290,18 @@ type found struct {
 	ctx context.Context
 }
 
+// HandlePeerFound keeps the addresses of the peer mDNS found, a member or not, and connects to a member. mDNS
+// tells of each peer once, and again only once its records expire (3200 seconds): the addresses are kept for an
+// hour, past that, so a peer found before it, or this machine, was on the members list is connected by the
+// rounds of dials once both are on it, with no restart. The gater still lets in only the members.
 func (f found) HandlePeerFound(p peer.AddrInfo) {
-	if p.ID == f.n.Host.ID() || !f.n.allowed(p.ID) {
+	if p.ID == f.n.Host.ID() {
 		return
 	}
-	f.n.Host.Peerstore().AddAddrs(p.ID, p.Addrs, peerstore.RecentlyConnectedAddrTTL)
+	f.n.Host.Peerstore().AddAddrs(p.ID, p.Addrs, peerstore.AddressTTL)
+	if !f.n.allowed(p.ID) {
+		return
+	}
 	c, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 	defer cancel()
 	_ = f.n.Host.Connect(c, p) // the next round of dials tries again

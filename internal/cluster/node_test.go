@@ -12,6 +12,7 @@ import (
 
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	mocknet "github.com/libp2p/go-libp2p/p2p/net/mock"
 	ma "github.com/multiformats/go-multiaddr"
@@ -289,6 +290,86 @@ func TestGossipOnlyMembersSigningForThemselves(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if got := c.view(0); got != "a on, b on" {
 		t.Fatalf("a sees [%s]", got)
+	}
+}
+
+// A machine whose daemon started before it could be on the members list (no gh yet) joins the others once it is
+// on, with no restart. mDNS told each machine of the others once, while they were not members of each other's
+// lists, and tells them again only once its records expire, near an hour later: the rounds of dials connect
+// them meanwhile. Real hosts, each behind its gater with the loopback in its LAN, on ports of their own.
+func TestJoinsOnceOnTheList(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	type machine struct {
+		node *Node
+		gate *Gater
+	}
+	var ms []machine
+	for range 3 {
+		k, _, err := crypto.GenerateEd25519Key(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := NewGater(LocalLAN(true))
+		h, err := NewHost(k, 0, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Close() })
+		n, err := Join(ctx, h, g.Allowed, func(string) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms = append(ms, machine{n, g})
+	}
+	a, b, c := ms[0], ms[1], ms[2]
+	id := func(m machine) peer.ID { return m.node.Host.ID() }
+	others := func(m machine) []peer.ID {
+		var out []peer.ID
+		for _, o := range ms {
+			if o != m {
+				out = append(out, id(o))
+			}
+		}
+		return out
+	}
+	connected := func(m, o machine) bool { return m.node.Host.Network().Connectedness(id(o)) == network.Connected }
+	// a and b are the cluster, members of each other's lists; c cannot read the list yet: it lets no one in.
+	a.gate.Allow([]peer.ID{id(b)})
+	b.gate.Allow([]peer.ID{id(a)})
+	// mDNS tells each machine of the others, once: a and b connect, c stays alone.
+	for _, m := range ms {
+		for _, o := range ms {
+			if o != m {
+				found{m.node, ctx}.HandlePeerFound(peer.AddrInfo{ID: id(o), Addrs: o.node.Host.Addrs()})
+			}
+		}
+	}
+	if !connected(a, b) || connected(c, a) || connected(c, b) {
+		t.Fatalf("before c is on the list: a-b %v, c-a %v, c-b %v, want a and b connected, c alone", connected(a, b), connected(c, a), connected(c, b))
+	}
+	// c gets on the list and reads it at once; a and b read it a few rounds later, each at its own minute. Every
+	// machine dials the members it reads each round, as the daemon's presence loop does.
+	c.gate.Allow(others(c))
+	deadline := time.Now().Add(10 * time.Second)
+	for round := 0; !connected(c, a) || !connected(c, b); round++ {
+		if time.Now().After(deadline) {
+			t.Fatalf("10 seconds after c is on the lists, c-a %v, c-b %v, want c connected to both", connected(c, a), connected(c, b))
+		}
+		if round == 3 {
+			a.gate.Allow(others(a))
+			b.gate.Allow(others(b))
+		}
+		for _, m := range ms {
+			var members []peer.ID
+			for _, p := range others(m) {
+				if m.gate.Allowed(p) {
+					members = append(members, p)
+				}
+			}
+			m.node.Dial(ctx, members, time.Second)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
