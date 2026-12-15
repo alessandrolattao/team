@@ -2179,6 +2179,7 @@ ok "a repository's cycle starts no developer: the scheduler places the issue on 
 ok "the board names it the next one" "$(jq -r '.queue.next' "$R/board.json")" "#44"
 echo '{"number":45,"title":"Not ready","labels":{"nodes":[]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
 decide 45
+ok "team queue: an issue whose comments it does not read (not ready, with decisions) has decisions null, never false" "$(team queue | jq -c 'select(.number == 45) | [.decisions, .workable]')" "[null,false]"
 out=$(team start-dev 45 --here --workable 2>&1); code=$?
 ok "--workable: an issue not workable now is neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^45\.')" "1 | issue 45 is not started: $not_workable | 0"
 rm -f "$G/decided-45"

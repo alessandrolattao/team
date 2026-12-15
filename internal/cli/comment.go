@@ -311,7 +311,7 @@ func whyNotWorkable(row queueRow, login string) string {
 			parts = append(parts, s)
 		}
 	}
-	// Its comments are read only when nothing else keeps it: decisions is false for any other.
+	// Its comments are read only when nothing else keeps it: decisions is null for any other.
 	if len(parts) == 0 && !row.Truthy("decisions") {
 		parts = append(parts, "no technical decisions from "+login)
 	}

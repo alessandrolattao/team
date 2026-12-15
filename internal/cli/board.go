@@ -34,13 +34,14 @@ type queueRow = *ojson.Object
 
 // queue lists the open issues of this repository assigned to you, best first, as one JSON object per line:
 //
-//	{"number":12,"title":"...","priority":"High","effort":"Low","blockedBy":[34],"question":false,"ready":true,"status":"planned","backlog":false,"decisions":true,"workable":true}
+//	{"number":12,"title":"...","priority":"High","effort":"Low","blockedBy":[34],"question":false,"ready":true,"status":"planned","backlog":false,"decisions":null,"workable":false}
 //
 // ready is true when the issue carries the label "ready for development"; without it the issue is in the
 // backlog. status is the category of the issue's own status (backlog, planned, started, completed, ...; null
 // when unset). decisions is true when a comment of the issue that starts with `## Technical decisions` was
-// written by the team's account (the one the issues are assigned to): one by any other author counts as none.
-// Its comments are read only for an issue the rest makes workable, so decisions is false for any other.
+// written by the team's account (the one the issues are assigned to), false when none was: one by any other
+// author counts as none. Its comments are read only for an issue the rest makes workable, so decisions is null for
+// any other (not read: it says nothing of its decisions), never false.
 // workable is true when it is ready, not started (its status is not started or completed: a machine takes it by
 // setting In progress), no open issue blocks it, it does not carry the question label and it has decisions.
 // On a repository with issues disabled it says so and exits 1.
@@ -273,7 +274,8 @@ func path(v any, keys ...string) any {
 }
 
 // rowOf is the queue's row of an issue as GraphQL gives it. decided tells whether the issue (its number) has
-// technical decisions written by the team's account: it is asked only for an issue the rest makes workable.
+// technical decisions written by the team's account: it is asked only for an issue the rest makes workable, and
+// decisions is null for any other.
 func rowOf(n *ojson.Object, full string, decided func(issue string) bool) queueRow {
 	field := func(name string) any {
 		for _, f := range children(n.Get("issueFieldValues")) {
@@ -313,11 +315,16 @@ func rowOf(n *ojson.Object, full string, decided func(issue string) bool) queueR
 	row.Set("statusName", path(n, "status", "name"))
 	row.Set("backlog", !isReady)
 	s, _ := st.(string)
-	// The issue's comments are read only when the rest makes it workable: one request each, none for the others.
-	decision := isReady && len(blocked) == 0 && !question && s != "started" && s != "completed" &&
-		decided(repo.ToString(n.Get("number")))
+	// The issue's comments are read only when the rest makes it workable: one request each, none for the others,
+	// whose decisions stay null (not read), never false.
+	var decision any
+	workable := false
+	if isReady && len(blocked) == 0 && !question && s != "started" && s != "completed" {
+		workable = decided(repo.ToString(n.Get("number")))
+		decision = workable
+	}
 	row.Set("decisions", decision)
-	row.Set("workable", decision)
+	row.Set("workable", workable)
 	return row
 }
 
