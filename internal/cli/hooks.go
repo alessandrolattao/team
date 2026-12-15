@@ -280,12 +280,12 @@ func hookRevive(io run.IO, _ []string) error {
 			continue
 		}
 		// One the agent list cannot tell about is resumed.
-		if list, ok := parseList(proc.Cmd{Env: env}.Run("claude", "agents", "--json").Stdout); ok && repo.RunningIn(list, id) {
+		if list, ok := parseList(proc.Cmd{Env: env}.Claude("agents", "--json").Stdout); ok && repo.RunningIn(list, id) {
 			continue
 		}
 		// Its input is none, as team resume-agents does: the hook's stdin holds the SessionStart payload of the
 		// session that runs it, which the tech lead would read as more of its prompt, the skill's arguments.
-		proc.Cmd{Dir: cwd, Env: env}.Run("claude", "--bg", "--resume", id, "/team:tech-lead")
+		proc.Cmd{Dir: cwd, Env: env}.Claude("--bg", "--resume", id, "/team:tech-lead")
 	}
 	return nil
 }

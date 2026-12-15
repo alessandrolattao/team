@@ -46,9 +46,10 @@ const Origin = "origin"
 // whose URL names no <owner>/<name>, or when gh cannot resolve it (no network, no login, no such repository), it
 // says so and fails before any state is read or written: with no repository its key would be empty, and every
 // path of its state folder repos//... prog names the command in that line ("team comment"). Resolved, every gh
-// command the process runs from then on, and every command and session it starts, works on that repository
-// (GH_REPO in its environment), but gh repo view, which does not read GH_REPO: its calls name the repository. A
-// --repo or a path that names another repository still wins.
+// command the process runs from then on works on that repository (gh.SetRepo: GH_REPO in that command's own
+// environment), but gh repo view, which does not read GH_REPO: its calls name the repository. A --repo or a path
+// that names another repository still wins. GH_REPO stays out of this process's environment, so no other process
+// it starts inherits it: a session gets its repository through its settings (launch).
 func Resolve(io run.IO, prog string) (*Repo, error) {
 	url := proc.Run(io.Cwd, "git", "remote", "get-url", Origin)
 	io.ErrRaw(url.Stderr)
@@ -82,9 +83,7 @@ func Resolve(io run.IO, prog string) (*Repo, error) {
 	if err := os.MkdirAll(rp.Dir, 0o755); err != nil {
 		return nil, io.Fail(1, err.Error())
 	}
-	if err := os.Setenv("GH_REPO", full); err != nil {
-		return nil, io.Fail(1, err.Error())
-	}
+	gh.SetRepo(full)
 	// The hooks module's copy of the remote's name: the answer stands without it.
 	if f := rp.Path("remote"); fsx.Read(f) != Origin {
 		_ = fsx.WriteAtomic(f, f+"."+strconv.Itoa(os.Getpid()), Origin+"\n")
@@ -108,7 +107,7 @@ func (r *Repo) IsWorktree(dir string) bool {
 func (r *Repo) AgentsHere() []*ojson.Object {
 	var all []*ojson.Object
 	for _, dir := range []string{r.Root, r.Worktrees} {
-		res := proc.Run(r.IO.Cwd, "claude", "agents", "--json", "--all", "--cwd", dir)
+		res := proc.Claude(r.IO.Cwd, "agents", "--json", "--all", "--cwd", dir)
 		text := "[]"
 		if res.OK() {
 			text = res.Stdout

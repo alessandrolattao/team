@@ -250,7 +250,7 @@ func (c *cycle) listing(cursor, env, endpoint, filter string) (string, bool) {
 // listSince reads one of a repository's listings since that time (UTC, as GitHub writes it), through the
 // filter, the time given to it in the environment variable named env.
 func listSince(dir, full, env, endpoint, filter, since string) proc.Result {
-	return proc.Cmd{Dir: dir, Env: proc.Set(os.Environ(), env, since)}.
+	return proc.Cmd{Dir: dir, Env: proc.Set(gh.Env(os.Environ()), env, since)}.
 		Run("gh", "api", "--paginate", "repos/"+full+"/"+endpoint+"since="+since+"&per_page=100", "--jq", filter)
 }
 
@@ -515,8 +515,8 @@ func (c *cycle) sessions() {
 				continue
 			}
 			if job != "" {
-				proc.Run(c.io.Cwd, "claude", "stop", job)
-				proc.Run(c.io.Cwd, "claude", "rm", job)
+				proc.Claude(c.io.Cwd, "stop", job)
+				proc.Claude(c.io.Cwd, "rm", job)
 			}
 			dir := fsx.Read(state.File(id, "cwd"))
 			// A developer of the same issue started after this one ended works in its worktree (team start-dev

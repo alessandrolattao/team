@@ -414,9 +414,11 @@ EOF
 # each session `reloads` lists for a version it installs ("<session folder> <version>" per line) reloads it at
 # once, as a session between turns does (hooks/sessions.tsx): its `version` reaches it. With no arguments, an
 # interactive session in its folder, where the user accepts the trust dialog and exits: the workspace trust on that
-# folder in its account's .claude.json, the home's for the default account.
+# folder in its account's .claude.json, the home's for the default account. Every call goes in claude-gh-repo.log,
+# on one line (a prompt's lines joined), after the repository GH_REPO names in its environment (none without one).
 cat >"$T/bin/claude" <<'EOF'
 #!/bin/sh
+printf '%s %s\n' "${GH_REPO:-none}" "$(printf '%s' "$*" | tr '\n' ' ')" >>"$TT/claude-gh-repo.log"
 case "$1" in
 "")
 	f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
@@ -440,8 +442,11 @@ auth)
 --bg)
 	echo "$*" >>"$TT/claude.log"
 	echo "${CLAUDE_CONFIG_DIR:-default} $PWD" >>"$TT/bg-accounts.log"
-	# The repository gh works on in the session (GH_REPO, none without one), and the folder it starts in.
-	echo "${GH_REPO:-none} $PWD" >>"$TT/bg-gh-repo.log"
+	# The repository GH_REPO names in its environment, then in the settings it starts with (--settings, their env),
+	# none without one; and the folder it starts in.
+	set=$(prev=""; for a in "$@"; do [ "$prev" != --settings ] || printf '%s' "$a"; prev=$a; done)
+	[ -n "$set" ] || set='{}'
+	echo "${GH_REPO:-none} $(printf '%s' "$set" | jq -r '.env.GH_REPO // "none"') $PWD" >>"$TT/bg-gh-repo.log"
 	[ ! -f "$TT/bg-stdin" ] || cat >>"$TT/bg-stdin"
 	n=$(printf '%s' "${7:-}" | sed -n 's/^.* · dev #\([0-9]*\) · .*$/\1/p')
 	if [ -n "$n" ] && [ -f "$TT/bg-fails-$n" ]; then
@@ -4125,7 +4130,7 @@ cat >"$T/agents.json" <<EOF
 EOF
 out=$(team start-dev 80 --here 2>&1); code=$?
 ok "team start-dev fetches the issue's branch from origin" "$code $(git -C "$WT/80-fork-thing" rev-parse HEAD 2>/dev/null) $(git -C "$WT/80-fork-thing" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null)" "0 $forked origin/80-fork-thing"
-ok "and the session it starts works on origin's repository: GH_REPO" "$(cat "$T/bg-gh-repo.log")" "test/repo $WT/80-fork-thing"
+ok "and the session it starts works on origin's repository: GH_REPO in its settings, none in its environment" "$(cat "$T/bg-gh-repo.log")" "none test/repo $WT/80-fork-thing"
 ok "the hooks module's remote is origin" "$(cat "$R/remote")" "origin"
 date +%s >"$S/$FRK/alive"
 cd "$WT/80-fork-thing" || exit 1
@@ -4142,7 +4147,7 @@ echo "[{\"id\":\"abcd1234\",\"sessionId\":\"$REV\",\"status\":\"running\",\"stat
 : >"$T/bg-gh-repo.log"
 team start-review 80 >/dev/null 2>&1; code=$?
 ok "the reviewer's brief reads the change against it, the branch fetched from origin" "$code $(grep -cF "\`git fetch -q upstream trunk\` and \`git fetch -q origin 80-fork-thing\`, then \`git diff upstream/trunk...$forked\`, \`git log upstream/trunk..$forked\`" "$T/claude.log") $(grep -c '{{' "$T/claude.log")" "0 1 0"
-ok "and the reviewer works on origin's repository too" "$(cat "$T/bg-gh-repo.log")" "test/repo $ROOT"
+ok "and the reviewer works on origin's repository too" "$(cat "$T/bg-gh-repo.log")" "none test/repo $ROOT"
 # A request an older version wrote names no base: read against the default branch on origin.
 printf 'requested\t%s\t80\t%s\t80-fork-thing\n' "$forked" "$FRK" >"$R/review/80"
 : >"$T/claude.log"
@@ -4171,6 +4176,33 @@ rm -f "$G/gh-repo-log"
 cd "$ROOT" || exit 1
 git -C "$ROOT" reset -q --hard origin/main
 git -C "$ROOT" remote remove upstream
+
+echo "== two repositories on one machine: a session gets its repository's GH_REPO through its settings, none in its environment"
+# someone/else's main checkout beside test/repo's, a code review asked for on each, and the reviewer of each
+# started right after the other's, by a command whose environment names the other repository (GH_REPO), as one
+# run by a session of that repository has it. With gh-repo-log, each gh call is logged after its GH_REPO.
+git clone -q "$T/someone/else.git" "$T/someone/else"
+RS="$T/state/team/repos/someone_else"
+mkdir -p "$RS/review"
+printf 'requested\t%s\t7\t%s\t7-other\torigin\ttrunk\n' "$(git -C "$T/someone/else" rev-parse HEAD)" "$FRK" >"$RS/review/7"
+printf 'requested\t%s\t81\t%s\t81-thing\torigin\tmain\n' "$(git -C "$ROOT" rev-parse HEAD)" "$FRK" >"$R/review/81"
+REVS=77777777-0000-0000-0000-000000000007
+REVR=77777777-0000-0000-0000-000000000081
+touch "$G/gh-repo-log"
+: >"$T/bg-gh-repo.log"
+: >"$G/gh-repo.log"
+cd "$T/someone/else" || exit 1
+echo "[{\"id\":\"abcd1234\",\"sessionId\":\"$REVS\",\"status\":\"running\",\"state\":\"working\"}]" >"$T/agents.json"
+GH_REPO=test/repo team start-review 7 >/dev/null 2>&1; code=$?
+mv "$G/gh-repo.log" "$G/gh-repo-s.log"
+cd "$ROOT" || exit 1
+echo "[{\"id\":\"abcd1234\",\"sessionId\":\"$REVR\",\"status\":\"running\",\"state\":\"working\"}]" >"$T/agents.json"
+GH_REPO=someone/else team start-review 81 >/dev/null 2>&1; code="$code $?"
+ok "each session gets its own repository's GH_REPO in its settings, and none in its environment" "$code | $(paste -sd'|' - <"$T/bg-gh-repo.log")" "0 0 | none someone/else $T/someone/else|none test/repo $ROOT"
+# Each command's first call, the one that resolves the repository, names it (gh repo view <owner>/<name>).
+ok "each command's own gh calls go to its repository: GH_REPO, or gh repo view naming it" "$(grep -v -e '^someone/else ' -e '^[^ ]* repo view someone/else ' "$G/gh-repo-s.log" | sort -u)|$(grep -v -e '^test/repo ' -e '^[^ ]* repo view test/repo ' "$G/gh-repo.log" | sort -u)|$(grep -c '^someone/else issue view 7 ' "$G/gh-repo-s.log") $(grep -c '^test/repo issue view 81 ' "$G/gh-repo.log")" "||2 2"
+rm -f "$G/gh-repo-log" "$G/gh-repo-s.log" "$R/review/81"
+rm -rf "$T/someone/else" "$RS" "$S/$REVS" "$S/$REVR"
 
 echo "== .githooks/pre-push: the checks before every push that carries commits, in the main checkout and in every worktree"
 # A clone with this repository's hook, enabled as CLAUDE.md says, and a worktree of it. Its checks are stubs:
@@ -4484,6 +4516,11 @@ ok "an accounts file that is not valid: said so, the default account set up, the
 out=$(on_new "$T/bin/team" setup now); code=$?
 ok "team setup takes no argument" "$code | $out" "2 | usage: team setup"
 rm -f "$T/fw/running"
+
+echo "== no claude the plugin runs has GH_REPO in its environment"
+# Claude Code's background process keeps the environment of the claude that started it and hands it to every
+# session it starts later, of any repository: a session gets its repository through its settings instead.
+ok "no claude call of the whole run, a command's environment naming a repository included" "$(grep -c -v '^none ' "$T/claude-gh-repo.log") $([ -s "$T/claude-gh-repo.log" ] && echo logged)" "0 logged"
 
 echo "== no write through GitHub's GraphQL API where REST has an endpoint"
 ok "no gh issue comment, issue create, issue edit or label create" "$(cat "$G/unhandled" 2>/dev/null | grep -c -E '^(issue (comment|create|edit)|label create) ')" "0"

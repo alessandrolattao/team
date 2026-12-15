@@ -73,14 +73,16 @@ func orElse(a, b any) any {
 	return a
 }
 
-// launch starts a background session in the folder dir, on the same Claude Code account as the caller, and
-// returns its full session id. Its model is the account's default (`default`: no model the settings or the
-// caller picked), unless one is given. It starts no subagent: the Agent tool is denied (--disallowedTools
-// Agent), since every agent of the team has a role of its own and only the tech lead starts subagents, when the
-// user asks. Both are saved with the session, so a resume keeps them. When it fails it says why and returns "".
-// started says whether claude --bg started a session: false when it failed, none started; true when it did, the
-// session found or not, since one not found may still be running.
-func launch(io run.IO, dir, name, prompt, model string) (id string, started bool) {
+// launch starts a background session of the repository (<owner>/<name>) in the folder dir, on the same
+// Claude Code account as the caller, and returns its full session id. Its model is the account's default
+// (`default`: no model the settings or the caller picked), unless one is given. It starts no subagent: the Agent
+// tool is denied (--disallowedTools Agent), since every agent of the team has a role of its own and only the
+// tech lead starts subagents, when the user asks. Its gh calls work on its repository: its settings
+// (sessionSettings) set GH_REPO, over whatever environment Claude Code's background process holds. All three are
+// saved with the session, so a resume keeps them. When it fails it says why and returns "". started says
+// whether claude --bg started a session: false when it failed, none started; true when it did, the session found
+// or not, since one not found may still be running.
+func launch(io run.IO, repository, dir, name, prompt, model string) (id string, started bool) {
 	if model == "" {
 		model = "default"
 	}
@@ -88,7 +90,7 @@ func launch(io run.IO, dir, name, prompt, model string) (id string, started bool
 	// inherit the caller's identity.
 	var said strings.Builder
 	res := proc.Cmd{Dir: dir, Env: proc.WithoutClaude("CLAUDE_CONFIG_DIR"), Stdout: &said, Stderr: &said}.
-		Run("claude", "--bg", "--model", model, "--disallowedTools", "Agent", "--name", name, prompt)
+		Claude("--bg", "--model", model, "--disallowedTools", "Agent", "--name", name, "--settings", sessionSettings(repository), prompt)
 	out := strings.TrimRight(said.String(), "\n")
 	if !res.OK() {
 		io.Errln(out)
@@ -105,7 +107,7 @@ func launch(io run.IO, dir, name, prompt, model string) (id string, started bool
 	for range 10 {
 		// By the job id it printed; by name only when it printed none, and then the newest one, since an older
 		// session of the same name may still be listed.
-		list, _ := repo.Agents(proc.Run(dir, "claude", "agents", "--json").Stdout)
+		list, _ := repo.Agents(proc.Claude(dir, "agents", "--json").Stdout)
 		if short != "" {
 			for _, a := range list {
 				if a.String("id") == short && a.Get("id") != nil {
@@ -137,6 +139,14 @@ func launch(io run.IO, dir, name, prompt, model string) (id string, started bool
 		io.Errln(out)
 	}
 	return full, true
+}
+
+// sessionSettings are the settings a session of the repository full starts with (claude --settings, as inline
+// JSON): GH_REPO naming it in their env, which Claude Code writes into the session's environment over the one it
+// inherited and passes to every command the session runs.
+func sessionSettings(full string) string {
+	b, _ := json.Marshal(map[string]any{"env": map[string]string{"GH_REPO": full}}) // strings always marshal
+	return string(b)
 }
 
 // startedOf is when an agent of the list started, as launch orders them: startedAt // createdAt // 0.
@@ -351,7 +361,7 @@ func startTaken(io run.IO, r *repo.Repo, issue, base, remote string, workable bo
 	}
 	name := r.DevName(issue, titleOf(io.Cwd, issue), "in progress")
 	started := strconv.FormatInt(clock.Unix(), 10)
-	id, up := launch(io, worktree, name, text, "")
+	id, up := launch(io, r.Full, worktree, name, text, "")
 	if id == "" {
 		return up, run.Exit(1)
 	}
@@ -402,7 +412,7 @@ func startReview(io run.IO, args []string) error {
 	}
 	name := r.ReviewName(issue, titleOf(io.Cwd, issue), "in progress")
 	started := strconv.FormatInt(clock.Unix(), 10)
-	id, _ := launch(io, r.Root, name, text, "")
+	id, _ := launch(io, r.Full, r.Root, name, text, "")
 	if id == "" {
 		return run.Exit(1)
 	}
@@ -445,7 +455,7 @@ func startQA(io run.IO, args []string) error {
 	}
 	name := r.QAName(issue, titleOf(io.Cwd, issue), "in progress")
 	started := strconv.FormatInt(clock.Unix(), 10)
-	id, _ := launch(io, r.Root, name, text, "")
+	id, _ := launch(io, r.Full, r.Root, name, text, "")
 	if id == "" {
 		return run.Exit(1)
 	}
@@ -510,9 +520,10 @@ func resumeAgents(io run.IO, _ []string) error {
 		if containsLine(r.Path("checkout.queue"), id) {
 			told = prompt + " " + queued
 		}
-		// No flags: a background session keeps its own saved options, and any flag passed here (even --name)
-		// would start a copy of it under a new id instead of continuing it. The module renames it anyway.
-		res := proc.Cmd{Dir: dir, Env: proc.WithoutClaude("CLAUDE_CONFIG_DIR")}.Run("claude", "--bg", "--resume", id, told)
+		// No flags: a background session keeps its own saved options, its settings among them (its repository's
+		// GH_REPO, launch), and any flag passed here (even --name) would start a copy of it under a new id
+		// instead of continuing it. The module renames it anyway.
+		res := proc.Cmd{Dir: dir, Env: proc.WithoutClaude("CLAUDE_CONFIG_DIR")}.Claude("--bg", "--resume", id, told)
 		if res.OK() {
 			state.Set(id, "working", "resumed after an interruption")
 			io.Println("resumed " + name)
@@ -630,7 +641,7 @@ func spike(io run.IO, args []string) error {
 		return io.Fail(1, err.Error())
 	}
 	text += "\n\n" + question
-	full, _ := launch(io, r.Root, name, text, model)
+	full, _ := launch(io, r.Full, r.Root, name, text, model)
 	if full == "" {
 		return run.Exit(1)
 	}
@@ -645,7 +656,7 @@ func spike(io run.IO, args []string) error {
 // agentField is a field of the first agent of the whole list (claude agents --json --all) whose job id or
 // session id is id, "" when none is listed.
 func agentField(io run.IO, id, key string) string {
-	list, _ := repo.Agents(proc.Run(io.Cwd, "claude", "agents", "--json", "--all").Stdout)
+	list, _ := repo.Agents(proc.Claude(io.Cwd, "agents", "--json", "--all").Stdout)
 	for _, a := range list {
 		if (a.String("id") == id && a.Get("id") != nil) || (a.String("sessionId") == id && a.Get("sessionId") != nil) {
 			return a.String(key)
@@ -696,7 +707,7 @@ func waitSpike(io run.IO, id, report, minutes string) error {
 		return nil
 	}
 	io.Println("it wrote no report; its last output:")
-	logs := strings.Split(strings.TrimSuffix(proc.Run(io.Cwd, "claude", "logs", id).Stdout, "\n"), "\n")
+	logs := strings.Split(strings.TrimSuffix(proc.Claude(io.Cwd, "logs", id).Stdout, "\n"), "\n")
 	if len(logs) > 40 {
 		logs = logs[len(logs)-40:]
 	}

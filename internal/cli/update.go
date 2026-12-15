@@ -110,7 +110,7 @@ func queued(id string) bool {
 // running tells whether the account's agent list shows a process behind the session; a list that cannot be
 // read counts as one.
 func (u *updater) running(cfg, id string) bool {
-	list, ok := parseList(u.as(cfg, "").Run("claude", "agents", "--json").Stdout)
+	list, ok := parseList(u.as(cfg, "").Claude("agents", "--json").Stdout)
 	if !ok {
 		return true
 	}
@@ -262,7 +262,7 @@ func (u *updater) look(id string) bool {
 		}
 	}
 	short, _, _ := strings.Cut(id, "-")
-	u.as(cfg, "").Run("claude", "stop", short)
+	u.as(cfg, "").Claude("stop", short)
 	for n := int64(0); !u.goneFrom(cfg, id) && n < u.gone; n++ {
 		_ = clock.Sleep(u.io.Context(), time.Second) // as sleep 1: a signal ends the command
 	}
@@ -290,7 +290,7 @@ func (u *updater) look(id string) bool {
 	var said bytes.Buffer
 	c := u.as(cfg, dir)
 	c.Stdout, c.Stderr = &said, &said
-	c.Run("claude", "--bg", "--resume", id, prompt)
+	c.Claude("--bg", "--resume", id, prompt)
 	first, _, _ := strings.Cut(said.String(), "\n")
 	u.io.Println(name + ": " + first)
 	return true
@@ -445,11 +445,11 @@ func (u *updater) updatePlugin() bool {
 	slices.Sort(list)
 	before := installed(list)
 	for _, cfg := range list {
-		u.as(cfg, "").Run("claude", "plugin", "marketplace", "update", "team")
+		u.as(cfg, "").Claude("plugin", "marketplace", "update", "team")
 		var said bytes.Buffer
 		c := u.as(cfg, "")
 		c.Stdout, c.Stderr = &said, &said
-		c.Run("claude", "plugin", "update", "team@team")
+		c.Claude("plugin", "update", "team@team")
 		io.Println("account " + homeOf(cfg) + ": " + lastLine(said.String()))
 	}
 	// No account got a new version: every session and the daemon already run what they can.

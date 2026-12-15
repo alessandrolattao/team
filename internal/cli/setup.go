@@ -218,7 +218,7 @@ func setupAccounts(io run.IO) []string {
 			io.Println("account " + name + ": plugin already installed (" + filepath.Base(v) + ")")
 			continue
 		}
-		r := proc.Cmd{Env: envOf(c)}.Run("claude", "plugin", "install", "team", "--marketplace", marketplace)
+		r := proc.Cmd{Env: envOf(c)}.Claude("plugin", "install", "team", "--marketplace", marketplace)
 		if v := state.NewestPlugin(homeOf(c)); v != "" {
 			io.Println("account " + name + ": plugin installed (" + filepath.Base(v) + ")")
 			continue

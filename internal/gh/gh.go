@@ -19,14 +19,34 @@ import (
 	"github.com/alessandrolattao/team/internal/proc"
 )
 
-// Run runs gh with those arguments in dir.
-func Run(dir string, args ...string) proc.Result {
-	return proc.Run(dir, "gh", args...)
+// repo is the repository the gh commands of this process work on (SetRepo), "" until the command resolves one.
+var repo string
+
+// SetRepo makes <owner>/<name> the repository of every gh command this process runs from now on: GH_REPO in
+// that command's own environment (Env), never in this process's, so no other process this one starts inherits
+// it. A command that names another repository (--repo, a path) still works on that one.
+func SetRepo(full string) { repo = full }
+
+// Env is the environment of a gh command: env (this process's when nil) with GH_REPO naming the repository
+// SetRepo set; env as it is when none is set.
+func Env(env []string) []string {
+	if repo == "" {
+		return env
+	}
+	if env == nil {
+		env = os.Environ()
+	}
+	return proc.Set(env, "GH_REPO", repo)
 }
 
-// RunIn runs gh with those arguments in dir, with the given input.
+// Run runs gh with those arguments in dir, in its environment (Env).
+func Run(dir string, args ...string) proc.Result {
+	return proc.Cmd{Dir: dir, Env: Env(nil)}.Run("gh", args...)
+}
+
+// RunIn runs gh with those arguments in dir, in its environment (Env), with the given input.
 func RunIn(dir string, stdin io.Reader, args ...string) proc.Result {
-	return proc.Cmd{Dir: dir, Stdin: stdin}.Run("gh", args...)
+	return proc.Cmd{Dir: dir, Env: Env(nil), Stdin: stdin}.Run("gh", args...)
 }
 
 var transient = regexp.MustCompile(`(?m)HTTP 5[0-9]{2}|Something went wrong while executing your query|^error connecting to |^[A-Z][a-z]+ "https?://`)

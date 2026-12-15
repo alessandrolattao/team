@@ -75,6 +75,24 @@ func Run(dir, name string, args ...string) Result {
 	return Cmd{Dir: dir}.Run(name, args...)
 }
 
+// Claude runs claude with args, as Run does, its environment (this process's when Env is nil) less GH_REPO:
+// Claude Code's background process keeps the environment of the claude that started it and hands it to every
+// session it starts later, of any repository, whose gh calls would then go to the repository it names. A
+// session gets its own repository through its settings instead.
+func (c Cmd) Claude(args ...string) Result {
+	env := c.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	c.Env = Unset(env, "GH_REPO")
+	return c.Run("claude", args...)
+}
+
+// Claude runs claude with args in dir, with this process's environment less GH_REPO (Cmd.Claude) and no input.
+func Claude(dir string, args ...string) Result {
+	return Cmd{Dir: dir}.Claude(args...)
+}
+
 var claudeVar = regexp.MustCompile(`^CLAUDE[A-Z_]*$`)
 
 // IsClaudeVar tells whether the environment variable is one of Claude Code's: CLAUDE followed by capitals and

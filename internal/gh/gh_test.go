@@ -214,3 +214,50 @@ func TestTransient(t *testing.T) {
 		}
 	}
 }
+
+// fakeEnvGH puts a gh first on PATH that prints the repository GH_REPO names in its environment, "none" without
+// one.
+func fakeEnvGH(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho \"${GH_REPO:-none}\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("REST_WAITS", "")
+}
+
+func TestSetRepo(t *testing.T) {
+	fakeEnvGH(t)
+	t.Setenv("GH_REPO", "someone/else")
+	t.Cleanup(func() { SetRepo("") })
+	if got := Run(t.TempDir(), "x").Out(); got != "someone/else" {
+		t.Errorf("before SetRepo gh got GH_REPO %q, want the inherited one", got)
+	}
+	SetRepo("test/repo")
+	for name, r := range map[string]func() string{
+		"Run":   func() string { return Run(t.TempDir(), "x").Out() },
+		"RunIn": func() string { return RunIn(t.TempDir(), strings.NewReader(""), "x").Out() },
+		"Rest":  func() string { return Rest(t.TempDir(), "x").Out() },
+	} {
+		if got := r(); got != "test/repo" {
+			t.Errorf("%s: gh got GH_REPO %q, want the repository set", name, got)
+		}
+	}
+	if got := os.Getenv("GH_REPO"); got != "someone/else" {
+		t.Errorf("this process's GH_REPO is %q, want it left as it was", got)
+	}
+	if got := Env([]string{"A=1", "GH_REPO=someone/else"}); !slices.Equal(got, []string{"A=1", "GH_REPO=test/repo"}) {
+		t.Errorf("Env gave %q, want GH_REPO replaced and the rest kept", got)
+	}
+}
+
+func TestEnvWithoutRepo(t *testing.T) {
+	SetRepo("")
+	if got := Env(nil); got != nil {
+		t.Errorf("Env(nil) with no repository set gave %q, want nil: this process's environment", got)
+	}
+	if got := Env([]string{"A=1"}); !slices.Equal(got, []string{"A=1"}) {
+		t.Errorf("Env gave %q, want the environment as it is", got)
+	}
+}

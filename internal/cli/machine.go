@@ -118,7 +118,7 @@ func envOf(config string) []string {
 
 // agentsOf is the whole agent list of an account (claude agents --json --all), nil when it cannot be read.
 func agentsOf(config string) []*ojson.Object {
-	res := proc.Cmd{Env: envOf(config)}.Run("claude", "agents", "--json", "--all")
+	res := proc.Cmd{Env: envOf(config)}.Claude("agents", "--json", "--all")
 	if !res.OK() {
 		return nil
 	}
@@ -182,7 +182,7 @@ type accountState struct {
 
 // loggedIn tells whether claude auth status says the account is logged in.
 func loggedIn(config string) bool {
-	res := proc.Cmd{Env: envOf(config)}.Run("claude", "auth", "status", "--json")
+	res := proc.Cmd{Env: envOf(config)}.Claude("auth", "status", "--json")
 	var st struct {
 		LoggedIn bool `json:"loggedIn"`
 	}

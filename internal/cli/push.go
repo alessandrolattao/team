@@ -477,7 +477,7 @@ func merge(io run.IO, args []string) error {
 	}
 
 	// Only the head that was reviewed and checked: a push in between makes GitHub refuse the merge.
-	failed := proc.Cmd{Dir: io.Cwd, Stdout: io.Out, Stderr: io.Err}.Run("gh", "pr", "merge", pr, "--"+method, "--match-head-commit", head).Code
+	failed := proc.Cmd{Dir: io.Cwd, Env: gh.Env(nil), Stdout: io.Out, Stderr: io.Err}.Run("gh", "pr", "merge", pr, "--"+method, "--match-head-commit", head).Code
 	sha, read := r.MergeCommitOf(pr, base, head)
 	if sha == "" {
 		if failed != 0 {
