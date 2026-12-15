@@ -51,9 +51,9 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //   - in a tech lead it draws the board (/team opens it): the agents of the repository on every machine of the
 //     cluster, grouped by state, one line each with its stage, how long it has been in its state and its machine;
 //     a CLUSTER box with the machines as the machine's daemon (team daemon, a user service) writes them
-//     (cluster/cluster.json): each one's status, load, this repository's issues and its checkout, and the command
-//     that gives the workspace trust on this repository there when it has none, or, while the daemon does not run,
-//     a red row a click starts it with; and a summary with the developers at work, its queue, its default branch's
+//     (cluster/cluster.json): each one's status, load, this repository's issues and its checkout, and, when it has
+//     no workspace trust on this repository, one short line that says so and points to team cluster list, the only
+//     place with the command that gives it; or, while the daemon does not run, a red row a click starts it with; and a summary with the developers at work, its queue, its default branch's
 //     CI, the model and the plan usage. In a session not registered as a tech lead the board says it does not know
 //     the repository, and how to register.
 //   - in a developer it draws the developer's pane (/team opens it), in the board's look: its issue and the
@@ -603,7 +603,8 @@ function summaryRows(items: Item[], columns: number): Row[] | null {
 // that status, here and scheduler; its CPU and RAM, none for a gone machine; this repository's issues on it,
 // being finished on a paused one, kept by a gone one; its checkout, its holder or free and who is queued, none
 // for a gone machine or one with no session of the repository; and, when it has no workspace trust on this
-// repository, no trust and the command that gives it.
+// repository, that it gets none of its issues for that and where to look, team cluster list, which alone gives the
+// command: a short line a narrow box keeps readable.
 type ClusterEntry = { name: string; status: string; look: Look; lines: string[][] }
 
 const STATUS_LOOKS: Record<string, Look> = { on: 'ok', paused: 'warn', gone: 'alert' }
@@ -634,7 +635,7 @@ function clusterEntries(cluster: BoardCluster, now: number): ClusterEntry[] {
       lines.push(checkout)
     }
     if (machine.trust !== '') {
-      lines.push(['no trust', machine.trust])
+      lines.push(['no issues here: no workspace trust', 'see team cluster list'])
     }
     return { name: machine.name, status, look: STATUS_LOOKS[machine.status] ?? 'text', lines }
   })

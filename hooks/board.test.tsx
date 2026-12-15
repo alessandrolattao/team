@@ -432,17 +432,13 @@ test("a tech lead's board reads the cluster the daemon wrote: the machines, and 
     '            CPU 12% · RAM 40%',
     '            finishing #279',
     '            checkout qa #279',
-    // Last, the command that gives it the workspace trust on this repository, never cut.
+    // Last, that it has no workspace trust on this repository, and where the command that gives it is: never the
+    // command itself.
     'x1-carbon   on',
     '            CPU 3% · RAM 20%',
-    '            no trust ·',
-    '            [ -d /src/widgets ] || git',
-    '            clone',
-    '            git@github.com:acme/widgets',
-    '            .git /src/widgets; cd',
-    '            /src/widgets &&',
-    '            CLAUDE_CONFIG_DIR=~/.claude',
-    '            -acme claude',
+    '            no issues here: no',
+    '            workspace trust ·',
+    '            see team cluster list',
     'zed-0001    gone',
   ])
 })
