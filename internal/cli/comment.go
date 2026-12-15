@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/alessandrolattao/team/internal/cluster"
 	"github.com/alessandrolattao/team/internal/gh"
 	"github.com/alessandrolattao/team/internal/ojson"
 	"github.com/alessandrolattao/team/internal/repo"
@@ -60,7 +61,8 @@ func headerOf(from, to string, fyi bool) string {
 // --fyi: an answer is not expected; the comment sets no wait. Without it the writer waits on its recipient
 // (others, or you for the user): at once between turns; written during a turn, from when the turn ends.
 // --repo <owner/name>: on ANOTHER repository's issue, from a tech lead only, to its tech lead only.
-// Prints the comment's link. A comment to a developer that is not running says whether one starts.
+// Prints the comment's link. A comment to a developer with no session on this machine says where it runs, as the
+// cluster's presence says it, or, when it runs nowhere, whether one starts.
 func comment(io run.IO, args []string) error {
 	const prog = "team comment"
 	usage := func() error {
@@ -243,12 +245,14 @@ func comment(io run.IO, args []string) error {
 			return nil
 		}
 	}
-	// The sessions folder is this machine's: an issue another machine took (team claim) has its developer there.
-	var who strings.Builder
-	_ = claim(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: &who, Err: stdio.Discard}, []string{"who", n}) // nobody named when it cannot be read
-	if taken := strings.TrimRight(who.String(), "\n"); taken != "" && taken != machineHost() {
-		io.Println("NOT READ HERE: no developer session of #" + n + " on this machine; #" + n + " is taken by " + taken + ", whose daemon delivers it to its developer there.")
-		return nil
+	// The sessions folder is this machine's: whether a developer of the issue runs on another machine is what the
+	// cluster's presence says (team agents), whatever the issue's take, released or not. With no daemon answering
+	// here, no other machine is known.
+	if ans, err := askDaemon(request{Op: "list"}, nudgeAsk); err == nil {
+		if on := developerOn(r.Full, n, ans.Machines); on != "" {
+			io.Println("NOT READ HERE: no developer session of #" + n + " on this machine; its developer runs on " + on + ", whose daemon delivers it there.")
+			return nil
+		}
 	}
 	nobody := "NOT READ YET: no developer session of #" + n + " is running, so nobody reads this comment now"
 	rows, err := queueRowsOf(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: stdio.Discard, Err: stdio.Discard}, r.Full)
@@ -281,6 +285,27 @@ func comment(io run.IO, args []string) error {
 	}
 	io.Println(nobody + ", and the scheduler does not start one (" + why + ": not workable); team start-dev " + n + " starts one.")
 	return nil
+}
+
+// developerOn is the machine of the cluster, another one than this and not gone, whose presence has a developer
+// of that issue of that repository (<owner>/<name>) not done, as team agents lists them; "" when none has.
+func developerOn(full, issue string, ms []listed) string {
+	for _, m := range ms {
+		if m.Here || m.Status == cluster.Away || m.Presence == nil {
+			continue
+		}
+		for _, r := range m.Presence.Repos {
+			if !strings.EqualFold(r.Repo, full) {
+				continue
+			}
+			for _, s := range r.Sessions {
+				if s.Role == "dev" && s.Issue == issue && s.State != "done" {
+					return m.Machine
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // whyNotWorkable is what keeps a row of the queue from being workable, as its parts say it; login is the team's

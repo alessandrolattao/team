@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -80,6 +81,43 @@ func TestCommentArguments(t *testing.T) {
 		err := comment(run.IO{Cwd: t.TempDir(), In: strings.NewReader("x"), Out: &out, Err: &errs}, c.args)
 		if code := run.Code(err); code != 2 || out.Len() != 0 || strings.TrimSuffix(errs.String(), "\n") != c.said {
 			t.Errorf("%q: exit %d, out %q, said %q; want exit 2, nothing out, %q", c.args, code, out.String(), errs.String(), c.said)
+		}
+	}
+}
+
+// Where a developer of an issue runs, as team comment reads it from the machines the daemon answers list with:
+// another machine than this, not gone, whose presence has that issue's developer not done, whatever the issue's
+// take; none when no machine has one.
+func TestDeveloperOn(t *testing.T) {
+	var ms []listed
+	if err := json.Unmarshal([]byte(`[
+	  {"machine": "box-a", "peer": "P1", "status": "on", "here": true,
+	   "presence": {"repos": [{"repo": "acme/api", "sessions": [{"role": "dev", "issue": "1", "state": "working"}]}]}},
+	  {"machine": "box-b", "peer": "P2", "status": "paused",
+	   "presence": {"repos": [
+	     {"repo": "acme/web", "sessions": [{"role": "dev", "issue": "42", "state": "working"}]},
+	     {"repo": "Acme/API", "sessions": [
+	       {"role": "review", "issue": "7", "state": "working"},
+	       {"role": "dev", "issue": "9", "state": "done"},
+	       {"role": "dev", "issue": "42", "state": "others"}
+	     ]}
+	   ]}},
+	  {"machine": "box-c", "peer": "P3", "status": "gone",
+	   "presence": {"repos": [{"repo": "acme/api", "sessions": [{"role": "dev", "issue": "50", "state": "working"}]}]}},
+	  {"machine": "box-d", "peer": "P4", "status": "gone"}
+	]`), &ms); err != nil {
+		t.Fatal(err)
+	}
+	for issue, want := range map[string]string{
+		"42": "box-b", // a paused machine's, the repository named in another case
+		"1":  "",      // this machine's: its sessions folder says it
+		"7":  "",      // a reviewer is no developer
+		"9":  "",      // a done developer runs no longer
+		"50": "",      // a gone machine's last presence says nothing of its issues now
+		"99": "",
+	} {
+		if got := developerOn("acme/api", issue, ms); got != want {
+			t.Errorf("developerOn(#%s) = %q, want %q", issue, got, want)
 		}
 	}
 }

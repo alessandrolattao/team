@@ -834,10 +834,11 @@ touch "$G/closed-93"
 out=$(echo "x" | team comment 93 dev --fyi)
 ok "or closed" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "closed: not workable"
 rm -f "$G/closed-93"
-# The sessions folder is this machine's: an issue another machine took has its developer there.
+# Whether a developer runs on another machine is what the cluster's presence says, never the issue's take: with
+# no daemon here, no other machine is known (the daemon's section has one that runs on another machine).
 printf '**dispatcher · other-1234** takes #94\n' >"$G/comments/94.9001"
 out=$(echo "x" | team comment 94 dev --fyi)
-ok "an issue another machine took: the line says its daemon delivers it there" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ HERE: no developer session of #94 on this machine; #94 is taken by other-1234, whose daemon delivers it to its developer there."
+ok "an issue another machine took, with no developer of it in the cluster's presence: nobody reads it" "$(printf '%s\n' "$out" | sed -n 2p)" "NOT READ YET: no developer session of #94 is running, so nobody reads this comment now, and the scheduler does not start one (not assigned to tester: not workable); team start-dev 94 starts one."
 printf '**dispatcher · box-here** takes #91\n' >"$G/comments/91.9002"
 out=$(echo "x" | TEAM_MACHINE=box-here team comment 91 dev --fyi)
 ok "one this machine took, with no developer left: nobody reads it" "$(printf '%s\n' "$out" | sed -n 2p | cut -c1-58)" "NOT READ YET: no developer session of #91 is running, so n"
@@ -2767,8 +2768,9 @@ fol=""
 out=$(echo "La 4000" | as_session box-e "$TLE" team comment 75 dev)
 link=$(link_of_last)
 waits 10 eval 'wake_of box-d "$DVD" | grep -q "La 4000"'
-# Its link first: then what team comment says of a developer with no session on this machine, as ever.
+# Its link first: then what team comment says of a developer with no session on this machine.
 ok "the tech lead's answer wakes the developer of the other machine within seconds" "$(printf '%s\n' "$out" | head -1) | $(wake_of box-d "$DVD")" "$link | tech lead on #75${tab}La 4000${tab}$link"
+ok "team comment says where it runs, from the cluster's presence: no machine took #75, and it is read there all the same" "$(printf '%s\n' "$out" | sed -n 2p) | $(ls "$G/comments" | grep '^75\.' | xargs -I{} head -1 "$G/comments/{}" | grep -c 'takes #75')" "NOT READ HERE: no developer session of #75 on this machine; its developer runs on box-d, whose daemon delivers it there. | 0"
 
 : >"$M/box-d/state/team/sessions/$DVD/wake"
 printf 'Nota per il registro\n' | as_session box-e "$TLE" team note 75 >/dev/null
