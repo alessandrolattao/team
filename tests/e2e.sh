@@ -2689,6 +2689,17 @@ link=$(link_of_last)
 waits 10 eval 'wake_of box-d "$DVD" | grep -q "Nota per il registro"'
 ok "a note for the record wakes the issue's developer on the other machine within seconds" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}Nota per il registro${tab}$link"
 
+# Two comments 3 seconds apart: the tech lead's technical decisions, then its --fyi to the developer about them.
+: >"$M/box-d/state/team/sessions/$DVD/wake"
+printf '## Technical decisions\n1. La porta è la 4000\n' | as_session box-e "$TLE" team note 75 >/dev/null
+decisions=$(link_of_last)
+sleep 3
+printf 'Le decisioni sono nel commento sopra\n' | as_session box-e "$TLE" team comment 75 dev --fyi >/dev/null
+fyi=$(link_of_last)
+waits 10 eval 'wake_of box-d "$DVD" | grep -q "commento sopra"'
+ok "two comments written 3 seconds apart reach the developer on the other machine within seconds, in order, each once" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}## Technical decisions${tab}$decisions
+tech lead on #75${tab}Le decisioni sono nel commento sopra${tab}$fyi"
+
 # A question left in the developer's chat, which a cycle on box-d (run here by hand) posts to the tech lead.
 : >"$M/box-e/state/team/sessions/$TLE/wake"
 date +%s >"$M/box-d/state/team/sessions/$DVD/idle"

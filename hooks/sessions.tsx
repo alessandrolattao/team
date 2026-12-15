@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { ApiContentBlock, ElementTable, EngineInterface, Register } from 'claude-code'
+import type { ApiContentBlock, ElementTable, EngineInterface, PromptSubmitResult, Register } from 'claude-code'
 
 import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, DevWork } from '../types'
 
@@ -37,9 +37,11 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //   - in a tech lead that holds for the user in its chat, or is busy in a turn, the agents' comments written to
 //     it go into the conversation as a note instead ($.session.append), which the model reads at its next
 //     request: no new turn. So do, in any other session busy in a turn (not done), the comments written to it,
-//     the user's too. One counts as delivered, and in a tech lead `seen`, once a request of the main loop
-//     carries it. A note still waiting for its request when the process ends goes with it: the new process
-//     reads it back as not carried, and a wake delivers its comment.
+//     the user's too. A session whose prompt from the module (a wake) is on its way to its turn, which starts
+//     once the prompt's hooks have run, is busy too: comments written to it seconds apart reach it together,
+//     never in a wake of their own after that turn. One counts as delivered, and in a tech lead `seen`, once a
+//     request of the main loop carries it. A note still waiting for its request when the process ends goes with
+//     it: the new process reads it back as not carried, and a wake delivers its comment.
 //   - a session whose turn ended on an API error, the usage limit among them, is alive and waits: it wakes it
 //     once the limit has reset, at the reset time the dispatcher reads for the board's usage line, the first
 //     one found after the stop and kept for it, or 5 hours after the stop while none is found; once per stop,
@@ -157,6 +159,12 @@ let dataRoot: string | undefined
 // The inbox messages already told to this tech lead.
 let toldInbox = new Set<string>()
 let isBusy = false
+// The prompts the module submitted (a wake, the usage limit's, the reload's) whose turn has not started yet: the
+// engine runs a prompt's hooks before its turn starts, the settings' UserPromptSubmit ones among them, which can
+// take seconds. Meanwhile the session counts as busy: a wake then would wait, queued, for the end of the turn the
+// first prompt starts, and reach the session only after it acted; what is written to it goes into its
+// conversation as a note instead, which that turn's first request carries (submit).
+let entering = 0
 let isSyncing = false
 let isStartingDispatcher = false
 let dispatcherTriedAt = 0
@@ -189,6 +197,24 @@ type Status = {
 
 // The detail a turn that starts gives; a turn that ends with it untouched changed nothing.
 const TURN_DETAIL = 'at work'
+
+// Submits a prompt of the module's own, a turn of its own once the session is idle: the session counts as busy
+// until the call resolves (entering), which it does once the prompt entered and its turn started, or it waits
+// behind the running one, or it was dropped.
+function submit($: EngineInterface, text: string): Promise<PromptSubmitResult> {
+  entering++
+  const sent = $.prompt.submit({ text })
+  const entered = () => {
+    entering = Math.max(0, entering - 1)
+  }
+  void sent.then(entered, entered)
+  return sent
+}
+
+// Whether the session is busy: in a turn, or a prompt of the module's on its way to one (entering).
+function isBusyNow(): boolean {
+  return isBusy || entering > 0
+}
 
 async function rootOf($: EngineInterface): Promise<string> {
   if (stateRoot === undefined) {
@@ -1395,7 +1421,7 @@ async function reloadedPrompt($: EngineInterface, folder: string, role: string):
     }
     const failed = await installTeam($)
     const opening = failed === '' ? '' : `team could not be installed: ${failed}. Run sh ${$.plugin.root}/install.sh before you follow the rules.\n`
-    void $.prompt.submit({ text: opening + reloadedText($.plugin.root, version, role) }).catch(err => $.ui.log(`team: ${String(err)}`))
+    void submit($, opening + reloadedText($.plugin.root, version, role)).catch(err => $.ui.log(`team: ${String(err)}`))
   } catch (err) {
     $.ui.log(`team: reloaded: ${String(err)}`)
   }
@@ -1432,7 +1458,7 @@ async function tick($: EngineInterface): Promise<void> {
       // An agent silent for 20 minutes while it should be working: stuck. Not a tech lead: waiting for the
       // user or the team is its normal state, and a dead one turns red through the dispatcher.
       const idleSince = Number(await readText($, `${folder}/idle`))
-      if (role !== 'tech-lead' && !isBusy && status.state === 'working' && idleSince > 0 && now - idleSince > STUCK_AFTER_S && (status.busy_until ?? 0) < now) {
+      if (role !== 'tech-lead' && !isBusyNow() && status.state === 'working' && idleSince > 0 && now - idleSince > STUCK_AFTER_S && (status.busy_until ?? 0) < now) {
         await setState($, folder, 'stuck', `silent for ${age(idleSince, now)} with nothing to wait for`)
         status = await readStatus($, folder)
       }
@@ -1462,7 +1488,7 @@ async function tick($: EngineInterface): Promise<void> {
         void openDev($)
       }
     }
-    if (!isBusy) {
+    if (!isBusyNow()) {
       // A newer version installed on the account: the session reloads it, and these turns' work ends here:
       // the new version's module delivers the wakes and applies the name and the color, so nothing is marked
       // read by a module whose prompt never goes out. What fails there never keeps the session from its wakes
@@ -1475,7 +1501,7 @@ async function tick($: EngineInterface): Promise<void> {
         $.ui.log(`team: reload: ${String(err)}`)
       }
       // A done session is never woken: its work is over and it is about to go, so the lines waiting in `wake`
-      // are dropped. The usage limit's wake goes alone: what else waits reaches the turn it starts at its end.
+      // are dropped. The usage limit's wake goes alone: what else waits reaches the turn it starts as a note.
       if (status.state === 'done') {
         await dropWakes($, folder)
       } else if (!(await limitWake($, folder, now))) {
@@ -1485,7 +1511,9 @@ async function tick($: EngineInterface): Promise<void> {
       await apply($, 'color', 'color', COLORS[status.state ?? ''] ?? '', nowMs)
     } else if (role === 'tech-lead' || status.state !== 'done') {
       // In a turn, a session reads what is written to it at its next request, as a note: a tech lead what the
-      // agents write, any other session the user's comments too. A done one, nothing: its lines are dropped.
+      // agents write, any other session the user's comments too. So does one whose wake's prompt is still on its
+      // way to its turn (entering): that turn's first request carries the note with the prompt. A done one,
+      // nothing: its lines are dropped.
       try {
         await carryInTurn($, folder, role, status)
       } catch (err) {
@@ -1824,7 +1852,9 @@ async function readCarried($: EngineInterface, folder: string, isReload: boolean
 // user one still waiting for its request, which its next turn carries; otherwise that one is delivered too.
 // `wake-read`, beside it, counts the lines delivered, so a restart does not deliver them again. A line from
 // the one the session waits on ends that wait before the turn starts (answered). In a tech lead, the links
-// delivered go to the repository's `seen` once the prompt entered (noteSeen).
+// delivered go to the repository's `seen` once the prompt entered (noteSeen). Until the turn of its prompt
+// starts, the session counts as busy (submit): what lands meanwhile goes into that turn as a note, never in a
+// second wake queued behind it.
 async function wakeUp($: EngineInterface, folder: string, role: string, status: Status, now: number): Promise<void> {
   const idleSince = Number(await readText($, `${folder}/idle`))
   if (!(idleSince > 0) || now - idleSince < WAKE_QUIET_S) {
@@ -1858,7 +1888,7 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
   if (kept.some(line => commentLink(line.link) !== null)) {
     kept = await withoutDeleted($, folder, kept)
     // A turn that started while GitHub answered (the user wrote) has the wake wait for its end, checked again.
-    if (isBusy) {
+    if (isBusyNow()) {
       return
     }
     if (isHolding()) {
@@ -1889,8 +1919,7 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
   if (parts.length > 0) {
     // In a tech lead, what the prompt carried has reached it once the prompt entered: `seen`.
     const links = repo !== '' ? kept.map(line => line.link).filter(link => link !== '') : []
-    void $.prompt
-      .submit({ text: parts.join('; ') })
+    void submit($, parts.join('; '))
       .then(async result => {
         if (result.drop === undefined && links.length > 0) {
           await noteSeen($, repo, links)
@@ -2036,7 +2065,7 @@ async function limitWake($: EngineInterface, folder: string, now: number): Promi
     return false
   }
   await writeText($, `${folder}/limited`, '')
-  void $.prompt.submit({ text: LIMIT_WAKE }).catch(err => $.ui.log(`team: ${String(err)}`))
+  void submit($, LIMIT_WAKE).catch(err => $.ui.log(`team: ${String(err)}`))
   return true
 }
 

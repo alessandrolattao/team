@@ -1046,6 +1046,125 @@ for (const role of ['dev', 'review', 'qa', 'spike'] as const) {
   })
 }
 
+// The engine beneath the prompts the module submits: a prompt enters, and its turn starts, only once its hooks have
+// run (the settings' UserPromptSubmit ones among them, which can take seconds), so each submit resolves only at
+// `enter`.
+function entering(on: On): { seen: string[]; enter: () => void } {
+  const seen: string[] = []
+  const held: (() => void)[] = []
+  on('prompt.submit', async (_$, e) => {
+    seen.push(e.text)
+    await new Promise<void>(resolve => held.push(resolve))
+    return { text: e.text }
+  })
+  return { seen, enter: () => held.splice(0).forEach(resolve => resolve()) }
+}
+
+// The two comments of the sightings, 3 seconds apart: the tech lead's `## Technical decisions` note, then its --fyi
+// to the developer about them. The second lands in `wake` before the wake reads it, while the wake's prompt enters
+// (submitted, its turn not started yet), or in the turn the wake started.
+for (const lands of ['before the wake', "while the wake's prompt enters", 'in the woken turn'] as const) {
+  test(`two comments to a developer 3 seconds apart, the second landing ${lands}, reach it together and never in a wake after the turn`, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.env(on, { HOME: '/home/u' })
+    on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+    const decisions = `${NOW / 1000}\ttech lead on #42\t## Technical decisions\t${link(301)}\n`
+    const fyi = `${NOW / 1000 + 3}\ttech lead on #42\tLe decisioni sono nel commento sopra\t${link(302)}\n`
+    const files = folder(on, {
+      role: 'dev',
+      status: JSON.stringify({ role: 'dev', repo: 'acme/shop', issue: 42, state: 'others', detail: 'waits for tech lead: quale tabella?', waits_on: 'tech lead' }),
+      // Its pane read GitHub a moment ago: not again in this test.
+      github: JSON.stringify({ at: NOW / 1000 }),
+      wake: lands === 'before the wake' ? decisions + fyi : decisions,
+    })
+    const session = mock.session(on)
+    const { seen, enter } = entering(on)
+    const logs: string[] = []
+    engine(on, logs, '9.9.9', [], github([]))
+    turns(on)
+    requests(on)
+    const both = `for you on GitHub: tech lead on #42: ## Technical decisions (${link(301)}); tech lead on #42: Le decisioni sono nel commento sopra (${link(302)})`
+    const first = `for you on GitHub: tech lead on #42: ## Technical decisions (${link(301)})`
+    const second = `for you on GitHub: tech lead on #42: Le decisioni sono nel commento sopra (${link(302)})`
+
+    await $.session.start(START)
+    await clock.advance(6000)
+    expect(seen).toEqual([lands === 'before the wake' ? both : first])
+    if (lands === "while the wake's prompt enters") {
+      // Its prompt is still entering: the session is about to be busy, and the second goes into its conversation.
+      files.set('wake', decisions + fyi)
+      await clock.advance(4000)
+      expect(seen.length).toBe(1)
+      expect(notes(session)).toEqual([second])
+    }
+    await $.turn.start({ text: seen[0] ?? '', turnId: 't1' })
+    enter()
+    // The woken turn's first request carries what waits for it.
+    await request($)
+    await clock.settle()
+    if (lands === 'in the woken turn') {
+      files.set('wake', decisions + fyi)
+      await clock.advance(2000)
+      expect(notes(session)).toEqual([second])
+      await request($, 't1', 1)
+      await clock.settle()
+    }
+    await $.turn.complete({ answer: 'fatto', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+
+    await clock.advance(10000)
+    expect(logs).toEqual([])
+    expect(seen.length).toBe(1)
+    expect(notes(session)).toEqual(lands === 'before the wake' ? [] : [second])
+    expect(files.get('wake-read')).toBe('2\n')
+    expect(files.get('carried') ?? '').toBe('')
+  })
+}
+
+test('a wake whose prompt is dropped leaves the session at rest: the next wake delivers what came while it entered', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  const decisions = `${NOW / 1000}\ttech lead on #42\t## Technical decisions\t${link(301)}\n`
+  const fyi = `${NOW / 1000 + 3}\ttech lead on #42\tLe decisioni sono nel commento sopra\t${link(302)}\n`
+  const files = folder(on, {
+    role: 'dev',
+    status: JSON.stringify({ role: 'dev', repo: 'acme/shop', issue: 42, state: 'others', detail: 'waits for tech lead: quale tabella?' }),
+    github: JSON.stringify({ at: NOW / 1000 }),
+    wake: decisions,
+  })
+  const session = mock.session(on)
+  // The first prompt is dropped once its hooks have run (a settings hook blocked it); the next ones enter.
+  const seen: string[] = []
+  let drop: (() => void) | undefined
+  on('prompt.submit', async (_$, e) => {
+    seen.push(e.text)
+    if (seen.length > 1) {
+      return { text: e.text }
+    }
+    await new Promise<void>(resolve => {
+      drop = resolve
+    })
+    return { drop: 'blocked by a hook' }
+  })
+  const logs: string[] = []
+  engine(on, logs, '9.9.9', [], github([]))
+
+  await $.session.start(START)
+  await clock.advance(6000)
+  expect(seen).toEqual([`for you on GitHub: tech lead on #42: ## Technical decisions (${link(301)})`])
+  files.set('wake', decisions + fyi)
+  await clock.advance(4000)
+  expect(notes(session)).toEqual([`for you on GitHub: tech lead on #42: Le decisioni sono nel commento sopra (${link(302)})`])
+  drop?.()
+  await clock.advance(4000)
+  expect(logs).toEqual([])
+  expect(seen).toEqual([
+    `for you on GitHub: tech lead on #42: ## Technical decisions (${link(301)})`,
+    `for you on GitHub: tech lead on #42: Le decisioni sono nel commento sopra (${link(302)})`,
+  ])
+  expect(files.get('wake-read')).toBe('2\n')
+})
+
 for (const [from, isAnswer] of [['tech lead', true], ['qa #42', false]] as const) {
   test(`a developer that asked the tech lead in a turn works until the turn ends, then ${isAnswer ? "no longer waits, the tech lead's answer carried in the turn" : 'waits, after a note from someone else'}`, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
