@@ -900,6 +900,37 @@ ok "the board summary is written, with no cap on developers" "$(jq -r '.develope
 ok "the 5-hour usage, red when it runs out first" "$(jq -r '.usage.h5 | "\(.tone) \(.text) ·\(.alt)"' "$R/board.json")" "alert 80% · runs out 23:00 ·"
 ok "the weekly usage, green when it lasts" "$(jq -r '.usage.d7.tone' "$R/board.json")" "ok"
 
+echo "== team note: a note for the record wakes the issue's developer; its technical decisions, its reviewer and QA agent too"
+# The developer, the reviewer and the QA agent of #81, live.
+D81=22222222-0000-0000-0000-000000000081
+R81=66666666-0000-0000-0000-000000000081
+Q81=55555555-0000-0000-0000-000000000081
+for id in $D81 $R81 $Q81; do mkdir -p "$S/$id" && date +%s >"$S/$id/alive"; done
+echo '{"role":"dev","repo":"test/repo","issue":81,"state":"working"}' >"$S/$D81/status"
+echo '{"role":"review","repo":"test/repo","issue":81,"state":"working"}' >"$S/$R81/status"
+echo '{"role":"qa","repo":"test/repo","issue":81,"state":"others"}' >"$S/$Q81/status"
+{
+	printf '181\t1795000000\ttester\t81\thttps://x/81#c181\tdev #81\tProvato: e2e verde\t\n'
+	printf '182\t1795000000\ttester\t81\thttps://x/81#c182\ttech lead\tTrovato: la porta è la 4000\t\n'
+	printf '183\t1795000000\ttester\t81\thttps://x/81#c183\tqa #81\tLa pagina non carica\t\n'
+	printf '184\t1795000000\ttester\t81\thttps://x/81#c184\ttech lead\t## Technical decisions\t1. usa la porta 4000\n'
+} >"$G/repo-comments.tsv"
+team dispatch >/dev/null 2>&1
+rm -f "$G/repo-comments.tsv"
+# woken_by <comment id>: the sessions of #81 that comment's line wakes, by role.
+woken_by() {
+	w=""
+	for s in "dev:$D81" "review:$R81" "qa:$Q81"; do
+		! grep -q "#c$1\$" "$S/${s#*:}/wake" 2>/dev/null || w="$w ${s%%:*}"
+	done
+	echo "[${w# }]"
+}
+ok "a developer's note wakes nobody" "$(woken_by 181)" "[]"
+ok "a tech lead's note wakes the developer only" "$(woken_by 182)" "[dev]"
+ok "a QA agent's note wakes the developer only, never its author" "$(woken_by 183)" "[dev]"
+ok "a \`## Technical decisions\` note wakes the developer, the reviewer and the QA agent" "$(woken_by 184)" "[dev review qa]"
+rm -rf "${S:?}/$D81" "${S:?}/$R81" "${S:?}/$Q81"
+
 echo "== on another repository: team comment, team note and team open-issue --repo"
 cd "$ROOT" || exit 1
 repo_of_last() { grep "^$(basename "$1") " "$G/comment-repos" | cut -d' ' -f2; }

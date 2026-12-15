@@ -301,8 +301,13 @@ func (c *cycle) comments() {
 		case header != nil:
 			from, to, text = header[1], header[2], second
 		case signed != "-":
-			// A session's comment for the record (team note): not the user's, and to nobody in particular.
+			// A session's comment for the record (team note): not the user's, and to nobody in particular. It
+			// tells the issue's developer; one that holds the issue's technical decisions, its reviewer and QA
+			// agent too, whom the decisions concern.
 			from, to = signed, "(record)"
+			if holdsDecisions(first) {
+				to = "(decisions)"
+			}
 		default:
 			from = "the user"
 		}
@@ -325,7 +330,25 @@ func (c *cycle) comments() {
 	keepLast(seen, 2000)
 }
 
-// targets are the sessions a comment to that address on that issue goes to.
+// decisionsHeading opens a comment that holds an issue's technical decisions (team note).
+const decisionsHeading = "## Technical decisions"
+
+// holdsDecisions tells whether a comment, by its first non-empty line, holds an issue's technical decisions.
+func holdsDecisions(first string) bool { return strings.HasPrefix(first, decisionsHeading) }
+
+// firstNonEmpty is a comment's first line that is not empty, its carriage returns removed: its first line as
+// the dispatcher reads it (commentRows).
+func firstNonEmpty(body string) string {
+	for l := range strings.SplitSeq(strings.ReplaceAll(body, "\r", ""), "\n") {
+		if l != "" {
+			return l
+		}
+	}
+	return ""
+}
+
+// targets are the sessions a comment to that address on that issue goes to: "(record)" is a note for the
+// record, "(decisions)" one that holds the issue's technical decisions.
 func (c *cycle) targets(to, issue string) []string {
 	switch {
 	case to == "@"+c.login:
@@ -340,6 +363,8 @@ func (c *cycle) targets(to, issue string) []string {
 		_, n, _ := strings.Cut(to, "#")
 		return c.openOf(kind, n)
 	case to == "(record)":
+		return c.openOf("dev", issue)
+	case to == "(decisions)":
 		return append(append(c.openOf("dev", issue), c.openOf("review", issue)...), c.openOf("qa", issue)...)
 	case to == "":
 		// Written on GitHub by the user, without a header: to whoever waits on the user for that issue (asked
