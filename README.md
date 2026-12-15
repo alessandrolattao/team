@@ -67,7 +67,7 @@ The team works from several machines of a LAN at once, the machines of a cluster
 - **Takeover.** An issue stays In progress while a machine works on it, gone or not: no machine takes over another's issues by itself. When one stays there too long (a machine switched off), tell the tech lead to take it over: it releases the issue (`**tech lead** releases #<n>`), which is Todo again, and the scheduler places it again, from its pushed branch.
 - **The board** shows the agents of every machine that is not gone, with their state and stage as their machine announces them, and the machines themselves in its CLUSTER box: state and load are the same on every tech lead's board, the issues each board's own repository's.
 - **One GitHub account.** Every machine uses yours, and its hourly API allowance: the daemon reads little (new comments, the queue and the members list each minute, the default branch's CI every 5 minutes).
-- **The main checkout** is per machine, so tests that need the running stack run on several machines at once. When the repository's tests share cloud resources (an `sst dev` stage), give each machine its own, in the repository's setup.
+- **The main checkout** is per machine, so tests that need the running stack run on several machines at once. When the repository's tests share cloud resources (an `sst dev` stage), give each machine its own, in the repository's setup. Whatever runs in the main checkout (a dev server, a watch) is started by a session that holds it (`team checkout-scheduler checkout-request`), never from a terminal outside the scheduler: a request moves the checkout to another branch under whatever runs there.
 
 ### Compatibility
 
