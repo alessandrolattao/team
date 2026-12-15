@@ -44,7 +44,7 @@ for v in $(env | grep -o -E '^CLAUDE[A-Z_]*'); do unset "$v"; done
 unset GH_REPO
 # Nothing of the machine's own: its home, git configuration and time zone stay out.
 export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" GIT_CONFIG_NOSYSTEM=1 TZ=UTC
-export XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data" TMPDIR="$T/tmp" CLAUDE_PLUGIN_ROOT="$W" PATH="$T/up:$T/bin:$PATH" TEAM_BIN_DIR="$T/up" G="$T/gh" CLAUDE_CONFIG_DIR="$T/config" TT="$T" CLAIM_WAIT=0 REST_WAITS="0 0"
+export XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data" TMPDIR="$T/tmp" CLAUDE_PLUGIN_ROOT="$W" PATH="$T/up:$T/bin:$PATH" TEAM_BIN_DIR="$T/up" G="$T/gh" CLAUDE_CONFIG_DIR="$T/config" TT="$T" CLAIM_WAIT=0 REST_WAITS="0 0" AGAIN_WAITS="0 0 0"
 pass=0 fail=0
 ok() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1: wanted [$3] got [$2]"; fi; }
 st() { jq -r ".$2 // \"\"" "$S/$1/status" 2>/dev/null; }
@@ -349,21 +349,47 @@ case "$*" in
 		[ ! -f "$G/boards-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 		cat "$G/boards.json" 2>/dev/null || echo '{"data":{"repository":{"projectsV2":{"nodes":[]}}}}' ;;
 	*"projectV2(number"*) cat "$G/board.json" 2>/dev/null || echo null ;;
-	# One issue as the queue has it, open and assigned to the user: what team start-dev --workable reads.
+	# One issue as the queue has it, open and assigned to the user: what team start-dev --workable reads. With
+	# blocked-on-take-<n>, issue <n> is blocked by #12 as soon as a machine has taken it.
 	*"assignees(first"*)
 		n=$(F=n field "$@")
-		queue | jq -c --argjson n "$n" 'select(.number == $n) | .state = (.state // "OPEN") | .assignees = (.assignees // {nodes: [{login: "tester"}]})' ;;
+		b=false
+		[ ! -f "$G/blocked-on-take-$n" ] || ! grep -q "takes #$n\$" "$G/comments/$n".* 2>/dev/null || b=true
+		queue | jq -c --argjson n "$n" --argjson b "$b" 'select(.number == $n) | .state = (.state // "OPEN") | .assignees = (.assignees // {nodes: [{login: "tester"}]})
+			| if $b then .blockedBy = {nodes: [{number: 12, state: "OPEN", repository: {nameWithOwner: "test/repo"}}]} else . end' ;;
 	# An issue's node id: I_<its number>.
 	*"issue(number"*) echo "I_$(F=i field "$@")" ;;
 	# A "blocked by" relationship added or taken away: the mutation and the two issues, in blocks.
 	*BlockedBy*) printf '%s\n' "$*" | grep -o -e '[a-zA-Z]*BlockedBy(' -e '[ib]=I_[0-9]*' | tr -d '(' | paste -sd' ' >>"$G/blocks"; echo '{}' ;;
 	*) queue ;;
 	esac ;;
-"issue develop 44 --list") echo "44-new-thing	https://x" ;;
-"issue develop 66 --list") echo "66-older	https://x" ;;
-"issue develop 80 --list") echo "80-fork-thing	https://x" ;;
-# Any other issue's linked branch: the one in develop-<n>, none without it.
-"issue develop "*" --list") cat "$G/develop-$3" 2>/dev/null || true ;;
+# An issue's linked branches, and a branch made for it from a base (<n>-made, on origin, then its linked branch).
+# Each call in develop.log. With list-fails-<n> each listing of issue <n> fails, and with make-fails-<n> each
+# branch made for it, with the file's first line, taken off, while it has lines; with make-lands-<n>, GitHub
+# makes the branch all the same.
+"issue develop "*)
+	echo "$*" >>"$G/develop.log"
+	f="$G/make-fails-$3"
+	[ "$4" != --list ] || f="$G/list-fails-$3"
+	if [ -s "$f" ]; then
+		[ "$4" = --list ] || [ ! -f "$G/make-lands-$3" ] || { git -C "$TT/test/repo.git" update-ref "refs/heads/$3-made" "refs/heads/$5"; printf '%s-made\thttps://x\n' "$3" >"$G/develop-$3"; }
+		head -1 "$f" >&2
+		tail -n +2 "$f" >"$f.t"
+		mv "$f.t" "$f"
+		exit 1
+	fi
+	case "$3 $4" in
+	"44 --list") echo "44-new-thing	https://x" ;;
+	"66 --list") echo "66-older	https://x" ;;
+	"80 --list") echo "80-fork-thing	https://x" ;;
+	# Any other issue's linked branch: the one in develop-<n>, none without it.
+	*" --list") cat "$G/develop-$3" 2>/dev/null || true ;;
+	*" --base")
+		git -C "$TT/test/repo.git" update-ref "refs/heads/$3-made" "refs/heads/$5" || exit 1
+		printf '%s-made\thttps://x\n' "$3" >"$G/develop-$3"
+		echo "https://github.com/test/repo/tree/$3-made" ;;
+	*) echo "gh stub: unhandled: $*" >>"$G/unhandled"; exit 1 ;;
+	esac ;;
 # The plugin's own repository, for team report. The REST listing has an issue as soon as it is opened, and a
 # pull request among the issues it lists; the search index behind `gh issue list --label` has not seen it yet.
 "api repos/"*"/issues?labels=flow-report&state=open&per_page=100")
@@ -3191,6 +3217,55 @@ printf '%s\n' "$agents_before" >"$T/agents.json"
 sed -i.t '/"number":79,/d' "$G/queue" && rm -f "$G/queue.t"
 for b in 79-trust 83-lost; do git -C "$ROOT" worktree remove --force "$WT/$b"; done
 rm -f "$G/live-status" "$T/bg-fails-79" "$T/bg-failed-79" "$G/develop-79" "$G/develop-82" "$G/develop-83"
+
+echo "== team start-dev --here: a transient GitHub error after the take is tried again"
+# Issues 85 to 89 in the queue, ready and decided, GitHub's queue following their status (live-status); 85 and 86
+# have their branch on origin, linked; 87 and 88 none yet. Each developer started gets a session of its own.
+cd "$ROOT" || exit 1
+saved_agents=$(cat "$T/agents.json")
+touch "$G/live-status" "$T/bg-unique"
+: >"$G/develop.log"
+for n in 85 86 87 88 89; do
+	decide "$n"
+	echo '{"number":'"$n"',"title":"Flaky","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
+done
+for n in 85 86 89; do
+	git -C "$ROOT" push -q origin "main:refs/heads/$n-flaky"
+	printf '%s-flaky\thttps://x\n' "$n" >"$G/develop-$n"
+done
+wrong='GraphQL: Something went wrong while executing your query on 2026-12-10T17:04:00Z. Please include `BB98:12E037:387F1BE:54C2238:6B1ADBAB` when reporting this issue.'
+# developed <n> <what>: how many gh issue develop calls on issue <n> listed its branches (list) or made one (base).
+developed() { grep -c "^issue develop $1 --$2" "$G/develop.log"; }
+# started_dev <n>: the session of the developer recorded for issue <n>, none when there is none.
+started_dev() { for f in "$S"/*/status; do jq -r --argjson n "$1" 'select(.role == "dev" and .issue == $n) | input_filename' "$f"; done 2>/dev/null | sed 's#/status$##; s#.*/##'; }
+printf '%s\n%s\n' "$wrong" "$wrong" >"$G/list-fails-85"
+out=$(TEAM_MACHINE=$me_host team start-dev 85 --here --workable 2>&1); code=$?
+ok "GraphQL fails twice reading the issue's branch, then answers: the start goes on, read again once the take is confirmed, In progress all the same" "$code $(printf '%s\n' "$out" | grep -c '^started repo · dev #85 ') $(developed 85 list)" "0 1 3"
+ok "and the take stands, never given back" "$(team claim who 85) | $(released 85 | head -1)" "$me_host | "
+ok "its developer recorded, in progress" "$(queued 85) [$(started_dev 85 | wc -l | tr -d ' ')]" "In progress false [1]"
+printf '%s\n' "$wrong" "$wrong" "$wrong" "$wrong" >"$G/list-fails-86"
+out=$(TEAM_MACHINE=$me_host team start-dev 86 --here --workable 2>&1); code=$?
+ok "GraphQL fails 4 times: tried again 3 times, then the start fails, its last line GitHub's error" "$code $(developed 86 list) | $(printf '%s\n' "$out" | tail -1)" "1 4 | $wrong"
+ok "and the take is given back, the reason GitHub's error" "$(released 86 | tr '\n' '|')[$(team claim who 86)]" "**dispatcher · $me_host** releases #86|start failed on $me_host: $wrong|[]"
+ok "Todo again, and no developer of it" "$(queued 86) [$(started_dev 86)]" "Todo true []"
+echo "HTTP 502: Bad Gateway" >"$G/make-fails-87"
+out=$(TEAM_MACHINE=$me_host team start-dev 87 --here 2>&1); code=$?
+ok "making the branch fails with a 5xx and the issue has no linked branch: made again, the start goes on" "$code $(developed 87 base) $(git -C "$WT/87-made" rev-parse --abbrev-ref HEAD 2>/dev/null) [$(released 87)]" "0 2 87-made []"
+echo "HTTP 502: Bad Gateway" >"$G/make-fails-88"
+touch "$G/make-lands-88"
+out=$(TEAM_MACHINE=$me_host team start-dev 88 --here 2>&1); code=$?
+ok "the branch made all the same, its answer a 5xx: never made again, the start goes on with it" "$code $(developed 88 base) $(git -C "$WT/88-made" rev-parse --abbrev-ref HEAD 2>/dev/null) [$(released 88)]" "0 1 88-made []"
+# A blocked by added to issue 89 while its take waits: the check that placed it saw it workable.
+touch "$G/blocked-on-take-89"
+out=$(TEAM_MACHINE=$me_host team start-dev 89 --here --workable 2>&1); code=$?
+ok "an issue blocked while its take waits: not started, its last line what keeps it" "$code | $(printf '%s\n' "$out" | tail -1)" "1 | issue 89 is not started: it is not workable (blocked by #12)"
+ok "the take given back, the reason what keeps it" "$(released 89 | tr '\n' '|')[$(team claim who 89)]" "**dispatcher · $me_host** releases #89|start failed on $me_host: issue 89 is not started: it is not workable (blocked by #12)|[]"
+ok "and no branch, worktree or session of it" "$(developed 89 list) $(grep -c -- '--name repo · dev #89' "$T/claude.log") [$(started_dev 89)] $(test -d "$WT/89-flaky" && echo worktree)" "0 0 [] "
+for n in 85 87 88; do id=$(started_dev "$n"); [ -z "$id" ] || rm -rf "${S:?}/$id"; done
+for b in 85-flaky 87-made 88-made; do git -C "$ROOT" worktree remove --force "$WT/$b"; done
+for n in 85 86 87 88 89; do sed -i.t '/"number":'"$n"',/d' "$G/queue" && rm -f "$G/queue.t"; rm -f "$G/decided-$n" "$G/develop-$n" "$G/list-fails-$n" "$G/make-fails-$n"; done
+rm -f "$G/live-status" "$T/bg-unique" "$G/make-lands-88" "$G/blocked-on-take-89"
+printf '%s\n' "$saved_agents" >"$T/agents.json"
 
 echo "== team issue-status and team project: boards"
 cd "$ROOT" || exit 1

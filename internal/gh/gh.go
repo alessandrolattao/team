@@ -29,18 +29,21 @@ func RunIn(dir string, stdin io.Reader, args ...string) proc.Result {
 	return proc.Cmd{Dir: dir, Stdin: stdin}.Run("gh", args...)
 }
 
-var transient = regexp.MustCompile(`(?m)HTTP 5[0-9]{2}|^error connecting to |^[A-Z][a-z]+ "https?://`)
+var transient = regexp.MustCompile(`(?m)HTTP 5[0-9]{2}|Something went wrong while executing your query|^error connecting to |^[A-Z][a-z]+ "https?://`)
 
-// Transient tells whether gh's error says GitHub answered with a 5xx status ("gh: <message> (HTTP 502)") or
-// could not be reached: a failed name lookup ("error connecting to api.github.com") or a connection that failed
-// or broke ('Post "https://api.github.com/...": dial tcp ...: connection refused').
+// Transient tells whether gh's error says GitHub answered with a 5xx status ("gh: <message> (HTTP 502)"), or
+// with GraphQL's own failure ("GraphQL: Something went wrong while executing your query on <time>. Please
+// include `<id>` when reporting this issue."), or could not be reached: a failed name lookup ("error connecting
+// to api.github.com") or a connection that failed or broke ('Post "https://api.github.com/...": dial tcp ...:
+// connection refused').
 func Transient(stderr string) bool { return transient.MatchString(stderr) }
 
-// waits are the pauses between the tries of a REST call, in seconds: 5 and 15, or REST_WAITS (for the tests).
-func waits() []time.Duration {
-	spec := os.Getenv("REST_WAITS")
+// waits are the pauses between the tries of a call, in seconds: def, or those in the environment variable name
+// (for the tests).
+func waits(name, def string) []time.Duration {
+	spec := os.Getenv(name)
 	if spec == "" {
-		spec = "5 15"
+		spec = def
 	}
 	var out []time.Duration
 	for f := range strings.FieldsSeq(spec) {
@@ -54,11 +57,11 @@ func waits() []time.Duration {
 }
 
 // Rest is `gh api` with those arguments, tried up to 3 times, 5 and 15 seconds apart (REST_WAITS, for the
-// tests), while GitHub answers with a 5xx status or cannot be reached. Its result is the last try's: on a
-// failure, its error and exit status, and no output. A body goes in a file (RestBody), never on stdin, which a
-// second try could not read again.
+// tests), while its error is transient (Transient). Its result is the last try's: on a failure, its error and
+// exit status, and no output. A body goes in a file (RestBody), never on stdin, which a second try could not
+// read again.
 func Rest(dir string, args ...string) proc.Result {
-	left := waits()
+	left := waits("REST_WAITS", "5 15")
 	full := append([]string{"api"}, args...)
 	for {
 		r := Run(dir, full...)
@@ -70,6 +73,26 @@ func Rest(dir string, args ...string) proc.Result {
 		}
 		_ = clock.Sleep(context.Background(), left[0]) // nothing ends it early: a signal ends the command, as it did the script
 		left = left[1:]
+	}
+}
+
+// Again is gh with those arguments, tried again up to 3 times, 10 seconds apart (AGAIN_WAITS, for the tests),
+// while its error is transient (Transient): the calls of a developer's start once its machine took the issue,
+// which would otherwise give the take back for an error the next machine meets too. A call that creates
+// something, which GitHub may have made all the same when its answer failed, is tried again only when undone,
+// asked after each wait, says it did not land; nil for a call that only reads. Its result is the last try's.
+func Again(dir string, undone func() bool, args ...string) proc.Result {
+	left := waits("AGAIN_WAITS", "10 10 10")
+	for {
+		r := Run(dir, args...)
+		if r.OK() || len(left) == 0 || !Transient(r.Stderr) {
+			return r
+		}
+		_ = clock.Sleep(context.Background(), left[0]) // nothing ends it early: a signal ends the command, as for Rest
+		left = left[1:]
+		if undone != nil && !undone() {
+			return r
+		}
 	}
 }
 

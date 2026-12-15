@@ -129,16 +129,29 @@ func queueRowsOf(io run.IO, of string) ([]queueRow, error) {
 // was posted, as gh answers it: GitHub's time, nothing when it has none. A comment that starts so by any other
 // author counts as none.
 func decisions(cwd, full, issue, login string) proc.Result {
+	return decisionsBy(gh.Run, cwd, full, issue, login)
+}
+
+// decisionsBy is decisions read through call: gh.Run, or a call tried again on a transient error.
+func decisionsBy(call func(dir string, args ...string) proc.Result, cwd, full, issue, login string) proc.Result {
 	who, _ := json.Marshal(login)
-	return gh.Run(cwd, "issue", "view", issue, "-R", full, "--json", "comments", "--jq",
+	return call(cwd, "issue", "view", issue, "-R", full, "--json", "comments", "--jq",
 		`[.comments[] | select(.author.login == `+string(who)+` and (.body | startswith("## Technical decisions"))) | .createdAt] | max // empty`)
 }
 
 // workableNow tells whether an issue of that repository (<owner>/<name>) is workable as the queue says it
-// (workable, open and assigned to the team's account), read on GitHub now; why says why not.
-func workableNow(io run.IO, full, issue string) (ok bool, why string) {
+// (workable, open and assigned to the team's account), read on GitHub now; why says why not. taken is for the
+// start of a machine that has just taken the issue, which reads it again since its take waited 30 seconds: the
+// In progress status the take set does not count, why names what keeps it (blocked by #12, label question,
+// ...), and each call is tried again on a transient error (gh.Again), a technical decisions comment that
+// cannot be read included.
+func workableNow(io run.IO, full, issue string, taken bool) (ok bool, why string) {
+	call := gh.Run
+	if taken {
+		call = func(dir string, args ...string) proc.Result { return gh.Again(dir, nil, args...) }
+	}
 	owner, name, _ := strings.Cut(full, "/")
-	user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
+	user := call(io.Cwd, "api", "user", "--jq", ".login")
 	if !user.OK() {
 		return false, "GitHub cannot be read: " + firstLineOf(user)
 	}
@@ -158,7 +171,7 @@ func workableNow(io run.IO, full, issue string) (ok bool, why string) {
     }
   }
 }`
-	res := gh.Run(io.Cwd, "api", "graphql", "-f", "query="+query, "-F", "owner="+owner, "-F", "name="+name, "-F", "n="+issue,
+	res := call(io.Cwd, "api", "graphql", "-f", "query="+query, "-F", "owner="+owner, "-F", "name="+name, "-F", "n="+issue,
 		"--jq", ".data.repository.issue")
 	if !res.OK() {
 		return false, "the issue cannot be read: " + firstLineOf(res)
@@ -171,13 +184,30 @@ func workableNow(io run.IO, full, issue string) (ok bool, why string) {
 	for _, a := range children(node.Get("assignees")) {
 		assigned = assigned || a.String("login") == user.Out()
 	}
-	decided := func(issue string) bool { return decisions(io.Cwd, full, issue, user.Out()).Out() != "" }
 	switch {
 	case node.String("state") != "OPEN":
 		return false, "it is closed"
 	case !assigned:
 		return false, "it is not assigned to " + user.Out()
-	case !rowOf(node, full, decided).Truthy("workable"):
+	}
+	if s, _ := path(node, "status", "name").(string); taken && s == "In progress" {
+		node.Del("status") // its own take set it
+	}
+	var unread proc.Result
+	decided := func(issue string) bool {
+		d := decisionsBy(call, io.Cwd, full, issue, user.Out())
+		if !d.OK() {
+			unread = d
+		}
+		return d.Out() != ""
+	}
+	row := rowOf(node, full, decided)
+	switch {
+	case taken && !unread.OK():
+		return false, "the issue cannot be read: " + firstLineOf(unread)
+	case taken && !row.Truthy("workable"):
+		return false, "it is not workable (" + whyNotWorkable(row, user.Out()) + ")"
+	case !row.Truthy("workable"):
 		return false, "it is not workable (not ready for development, started, blocked, with a question or with no technical decisions from " + user.Out() + ")"
 	}
 	return true, ""

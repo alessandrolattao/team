@@ -36,6 +36,7 @@ echo ok
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("REST_WAITS", "")
+	t.Setenv("AGAIN_WAITS", "")
 	return calls
 }
 
@@ -100,16 +101,113 @@ func TestRestWaits(t *testing.T) {
 	}
 }
 
+// somethingWrong is GraphQL's own failure, as gh prints it.
+const somethingWrong = "GraphQL: Something went wrong while executing your query on 2026-12-10T17:04:00Z. Please include `BB98:12E037:387F1BE:54C2238:6B1ADBAB` when reporting this issue."
+
+func TestAgainTriesAgain(t *testing.T) {
+	ten := 10 * time.Second
+	cases := []struct {
+		name     string
+		failures []string
+		code     int
+		out      string
+		err      string
+		tries    int
+		waits    []time.Duration
+	}{
+		{"GraphQL's failure twice: tried again 10 seconds apart, the third try's answer", []string{somethingWrong, somethingWrong}, 0, "ok\n", "", 3, []time.Duration{ten, ten}},
+		{"a 5xx answer and a connection that fails: tried again too", []string{"HTTP 502: Bad Gateway", "error connecting to api.github.com"}, 0, "ok\n", "", 3, []time.Duration{ten, ten}},
+		{"four failures: tried again 3 times, then the last error, its output kept", []string{somethingWrong, somethingWrong, "gh: HTTP 502", somethingWrong}, 1, "", somethingWrong + "\n", 4, []time.Duration{ten, ten, ten}},
+		{"an error that is not transient: not tried again", []string{"GraphQL: Could not resolve to an Issue with the number of 9. (repository.issue)"}, 1, "", "GraphQL: Could not resolve to an Issue with the number of 9. (repository.issue)\n", 1, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			calls := fakeGH(t, c.failures...)
+			f := clock.NewFake(time.Unix(0, 0))
+			defer clock.Use(f)()
+			r := Again(t.TempDir(), nil, "issue", "develop", "42", "--list")
+			if r.Code != c.code || r.Stdout != c.out || r.Stderr != c.err {
+				t.Errorf("got %d %q %q, want %d %q %q", r.Code, r.Stdout, r.Stderr, c.code, c.out, c.err)
+			}
+			got := callsIn(t, calls)
+			if len(got) != c.tries {
+				t.Errorf("%d tries, want %d", len(got), c.tries)
+			}
+			for _, call := range got {
+				if call != "issue develop 42 --list" {
+					t.Errorf("call %q, want the same every try", call)
+				}
+			}
+			if !slices.Equal(f.Slept(), c.waits) {
+				t.Errorf("waited %v, want %v", f.Slept(), c.waits)
+			}
+		})
+	}
+}
+
+// A call that makes something is tried again only when undone, asked after each wait, says it did not land.
+func TestAgainUndone(t *testing.T) {
+	const bad = "HTTP 502: Bad Gateway"
+	cases := []struct {
+		name     string
+		failures []string
+		undone   []bool
+		code     int
+		tries    int
+	}{
+		{"it did not land: tried again, the second try's answer", []string{bad}, []bool{true}, 0, 2},
+		{"it landed, or it cannot be told: not tried again, the failed try's answer", []string{bad}, []bool{false}, 1, 1},
+		{"it did not land, then it did: tried once again only", []string{bad, bad}, []bool{true, false}, 1, 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			calls := fakeGH(t, c.failures...)
+			f := clock.NewFake(time.Unix(0, 0))
+			defer clock.Use(f)()
+			asked := 0
+			r := Again(t.TempDir(), func() bool {
+				asked++
+				if len(f.Slept()) != asked {
+					t.Errorf("asked after %d waits, want after each one", len(f.Slept()))
+				}
+				return c.undone[asked-1]
+			}, "issue", "develop", "42", "--base", "main")
+			if r.Code != c.code {
+				t.Errorf("exit %d, want %d", r.Code, c.code)
+			}
+			if got := len(callsIn(t, calls)); got != c.tries {
+				t.Errorf("%d tries, want %d", got, c.tries)
+			}
+			if asked != len(c.undone) {
+				t.Errorf("undone asked %d times, want %d", asked, len(c.undone))
+			}
+		})
+	}
+}
+
+func TestAgainWaits(t *testing.T) {
+	fakeGH(t, "gh: HTTP 502", "gh: HTTP 502")
+	t.Setenv("AGAIN_WAITS", "0 0.5 1")
+	f := clock.NewFake(time.Unix(0, 0))
+	defer clock.Use(f)()
+	Again(t.TempDir(), nil, "x")
+	if want := []time.Duration{0, 500 * time.Millisecond}; !slices.Equal(f.Slept(), want) {
+		t.Errorf("waited %v, want %v (AGAIN_WAITS)", f.Slept(), want)
+	}
+}
+
 func TestTransient(t *testing.T) {
 	for stderr, want := range map[string]bool{
 		"gh: Server Error (HTTP 500)":                                        true,
 		"HTTP 502: Bad Gateway":                                              true,
 		"error connecting to api.github.com":                                 true,
 		`Get "https://api.github.com/user": net/http: TLS handshake timeout`: true,
-		"gh: Not Found (HTTP 404)":                                           false,
-		"gh: Validation Failed (HTTP 422)":                                   false,
-		"could not resolve to a Repository":                                  false,
-		"some text\nerror connecting to x":                                   true,
+		somethingWrong: true,
+		"gh: Something went wrong while executing your query. Please include `A784:14C1EC` when reporting this issue.": true,
+		"gh: Not Found (HTTP 404)":          false,
+		"gh: Validation Failed (HTTP 422)":  false,
+		"could not resolve to a Repository": false,
+		"some text\nerror connecting to x":  true,
 	} {
 		if got := Transient(stderr); got != want {
 			t.Errorf("Transient(%q) = %v, want %v", stderr, got, want)

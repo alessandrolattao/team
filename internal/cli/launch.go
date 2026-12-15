@@ -189,10 +189,13 @@ func holdDir(dir string) func() {
 //	team start-dev <issue> [--on <machine>]
 //
 // The machine it is placed on starts it with --here: it takes the issue (team claim), makes its branch and
-// worktree when missing, and starts a background session there with the developer's brief. A start that fails
+// worktree when missing, and starts a background session there with the developer's brief. After the take, a
+// GitHub call of the start that fails with a transient error is tried again (gh.Again). A start that fails
 // after its take with no session started gives the take back, as team claim release does, the reason what
 // failed (start failed on <machine>: ...), then says what failed, last. --workable refuses an issue that is not
-// workable now (the scheduler's own placements).
+// workable now (the scheduler's own placements), and reads it again once the take is confirmed: one no longer
+// workable then (blocked, a question, the label removed while the take waited) is given back, the reason what
+// keeps it, and starts no session.
 //
 //	team start-dev <issue> --here [--workable]
 func startDev(io run.IO, args []string) error {
@@ -240,7 +243,7 @@ func startDev(io run.IO, args []string) error {
 		return nil
 	}
 	if workable {
-		if ok, why := workableNow(io, r.Full, issue); !ok {
+		if ok, why := workableNow(io, r.Full, issue, false); !ok {
 			return io.Fail(1, "issue "+issue+" is not started: "+why)
 		}
 	}
@@ -266,7 +269,7 @@ func startDev(io run.IO, args []string) error {
 	var said strings.Builder
 	held := io
 	held.Err = &said
-	started, err := startTaken(held, r, issue, base, remote)
+	started, err := startTaken(held, r, issue, base, remote, workable)
 	if err != nil && !started {
 		giveBack(io, issue, said.String())
 	}
@@ -285,30 +288,46 @@ func giveBack(io run.IO, issue, failed string) {
 	_ = claim(muted(io), []string{"release", issue, why}) // refused, it has said why on the error output
 }
 
-// startTaken starts the developer of an issue this machine has just taken: its branch and worktree when missing,
-// then its session. Failed, it says why, and whether a session started all the same (found or not).
-func startTaken(io run.IO, r *repo.Repo, issue, base, remote string) (bool, error) {
-	// linked is the issue's first linked branch, "" with none.
-	linked := func(quiet bool) string {
-		res := gh.Run(io.Cwd, "issue", "develop", issue, "--list")
-		if !quiet {
+// startTaken starts the developer of an issue this machine has just taken: with workable, the issue read again
+// first, still workable but for the In progress its take set; its branch and worktree when missing, then its
+// session. Its GitHub calls are tried again on a transient error (gh.Again), the one that makes the branch only
+// when the issue has no linked branch yet. Failed, it says why, and whether a session started all the same
+// (found or not).
+func startTaken(io run.IO, r *repo.Repo, issue, base, remote string, workable bool) (bool, error) {
+	if workable {
+		if ok, why := workableNow(io, r.Full, issue, true); !ok {
+			return false, io.Fail(1, "issue "+issue+" is not started: "+why)
+		}
+	}
+	// linked is the issue's first linked branch, "" with none or when it cannot be read, and GitHub's answer.
+	linked := func() (string, proc.Result) {
+		res := gh.Again(io.Cwd, nil, "issue", "develop", issue, "--list")
+		first, _, _ := strings.Cut(res.Stdout, "\n")
+		if f := strings.Fields(first); res.OK() && len(f) > 0 {
+			return f[0], res
+		}
+		return "", res
+	}
+	branch, res := linked()
+	if !res.OK() {
+		io.ErrRaw(res.Stderr)
+		return false, run.Exit(res.Code)
+	}
+	if branch == "" {
+		// GitHub may make the branch and fail to answer: it is made again only once the issue reads with none.
+		res = gh.Again(io.Cwd, func() bool {
+			var listed proc.Result
+			branch, listed = linked()
+			return listed.OK() && branch == ""
+		}, "issue", "develop", issue, "--base", base)
+		if branch == "" {
+			io.ErrRaw(res.Stderr)
+			if !res.OK() {
+				return false, run.Exit(res.Code)
+			}
+			branch, res = linked()
 			io.ErrRaw(res.Stderr)
 		}
-		first, _, _ := strings.Cut(res.Stdout, "\n")
-		f := strings.Fields(first)
-		if len(f) == 0 {
-			return ""
-		}
-		return f[0]
-	}
-	branch := linked(true)
-	if branch == "" {
-		res := gh.Run(io.Cwd, "issue", "develop", issue, "--base", base)
-		io.ErrRaw(res.Stderr)
-		if !res.OK() {
-			return false, run.Exit(res.Code)
-		}
-		branch = linked(false)
 	}
 	if branch == "" {
 		return false, io.Fail(1, "no linked branch for issue "+issue)
