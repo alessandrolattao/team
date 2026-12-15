@@ -4056,6 +4056,41 @@ rm -f "$S/$TL1/version" "$S/$DEV2/version" "$S/$NEW/version" "$T/config/plugins/
 : >"$T/publish"
 : >"$T/reloads"
 
+echo "== team update: every account of the accounts file, whether or not a session ran on it here"
+# The accounts file names the default account and the sessions' one, each written another way than the sessions
+# write it, and three accounts no session ran on here: one with the plugin, behind 9.9.11, published there; one
+# whose folder does not exist; one with no plugin installed. The sessions run their account's newest version.
+mkdir -p "$XDG_CONFIG_HOME/team" "$T/home/.claude-other/plugins/cache/team/team" "$T/home/.claude-bare"
+ln -s "$T/releases/9.9.9" "$T/home/.claude-other/plugins/cache/team/team/9.9.9"
+jq -n --arg team "$T/config/" '{other: "~/.claude-other", gone: "~/.claude-gone", bare: "~/.claude-bare", test: $team, me: "~/.claude"}' >"$XDG_CONFIG_HOME/team/accounts.json"
+echo "$T/home/.claude-other 9.9.11" >"$T/publish"
+for id in $TL1 $DEV2 $NEW; do
+	date +%s >"$S/$id/alive"
+	echo 9.9.9 >"$S/$id/version"
+done
+: >"$T/claude.log"
+CLAUDE_CODE_SESSION_ID=$TL1 UPDATE_QUIET=0 UPDATE_GONE=1 team update run >"$T/update.out" 2>&1
+ok "the plugin is updated on the default account, the sessions' and the file's, each once" "$(grep -c 'plugin update team@team' "$T/claude.log") | $(grep '^account ' "$T/update.out" | grep -v ': skipped, ' | cut -d: -f1 | sort | tr '\n' '|')" "3 | account $T/config|account $T/home/.claude|account $T/home/.claude-other|"
+ok "the one no session ran on here gets 9.9.11" "$(grep -c "^account $T/home/.claude-other: Plugin \"team\" updated to 9.9.11\$" "$T/update.out") $(ls "$T/home/.claude-other/plugins/cache/team/team" | tr '\n' ' ')" "1 9.9.11 9.9.9 "
+ok "one whose folder does not exist is skipped, with its line" "$(grep -c "^account $T/home/.claude-gone: skipped, its folder does not exist\$" "$T/update.out") $([ -e "$T/home/.claude-gone" ] && echo made || echo none)" "1 none"
+ok "one with no plugin installed is skipped, with its line, and nothing is installed there" "$(grep -c "^account $T/home/.claude-bare: skipped, no team plugin installed (team setup installs it)\$" "$T/update.out") $([ -e "$T/home/.claude-bare/plugins" ] && echo installed || echo none)" "1 none"
+ok "no session restarts" "$(grep -c -e '--resume' -e '^stop ' "$T/claude.log")" "0"
+ok "and the update says it is done" "$(tail -1 "$T/update.out" | cut -c21-)" "update done"
+# The file is not valid: the update goes by the last good one the daemon kept, as the daemon does; with none
+# kept, by none.
+echo '{"other": ' >"$XDG_CONFIG_HOME/team/accounts.json"
+echo '{"other": "~/.claude-other"}' >"$T/state/team/cluster/accounts.good.json"
+: >"$T/claude.log"
+CLAUDE_CODE_SESSION_ID=$TL1 UPDATE_QUIET=0 UPDATE_GONE=1 team update run >"$T/update.out" 2>&1
+ok "an accounts file that is not valid: the last good one the daemon kept" "$(grep -c 'plugin update team@team' "$T/claude.log") | $(grep '^account ' "$T/update.out" | cut -d: -f1 | sort | tr '\n' '|') | $(tail -2 "$T/update.out" | head -1)" "3 | account $T/config|account $T/home/.claude|account $T/home/.claude-other| | nothing to update"
+rm "$T/state/team/cluster/accounts.good.json"
+: >"$T/claude.log"
+CLAUDE_CODE_SESSION_ID=$TL1 UPDATE_QUIET=0 UPDATE_GONE=1 team update run >"$T/update.out" 2>&1
+ok "with none kept, no account of the file" "$(grep -c 'plugin update team@team' "$T/claude.log") | $(grep '^account ' "$T/update.out" | cut -d: -f1 | sort | tr '\n' '|')" "2 | account $T/config|account $T/home/.claude|"
+rm -rf "$T/home/.claude-other" "$T/home/.claude-bare"
+rm -f "$XDG_CONFIG_HOME/team/accounts.json" "$S/$TL1/version" "$S/$DEV2/version" "$S/$NEW/version"
+: >"$T/publish"
+
 echo "== team update: started by an older version, the newest one restarts the sessions"
 # An older version, built from a copy of this checkout whose restart prompt lacks a sentence of the newer one's.
 CACHE="$T/config/plugins/cache/team/team"

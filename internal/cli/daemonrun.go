@@ -183,7 +183,7 @@ func daemonRun(io run.IO) error {
 	_ = fsx.Write(clusterFile("daemon.version"), Version+"\n") // the board shows no version then
 	ctx, stop := signal.NotifyContext(io.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	good := loadGoodAccounts(clusterFile("accounts.good.json"))
+	good := loadGoodAccounts(goodAccountsFile())
 	d := &daemonState{io: io, ctx: ctx, name: machineHost(), born: clock.Now(), log: logFile, agents: map[string][]*ojson.Object{},
 		roots: map[string]string{}, accts: good.m, good: good, paths: readPaths(), cannot: map[string]string{}, untrusted: map[string]string{},
 		placed: map[string]time.Time{}, refused: cluster.Refusals{}, runs: map[string]*oneAtATime{}, announce: make(chan struct{}, 1)}

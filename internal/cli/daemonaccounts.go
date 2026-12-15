@@ -29,6 +29,19 @@ type goodAccounts struct {
 	known bool
 }
 
+// goodAccountsFile is where the daemon keeps the last good accounts file.
+func goodAccountsFile() string { return clusterFile("accounts.good.json") }
+
+// accountsAsDaemon is the accounts file as the daemon goes by it: the file when it is valid, none listed when there
+// is none, else the last good one the daemon kept (none listed when it kept none).
+func accountsAsDaemon() accounts.Map {
+	m, _, err := accounts.Load()
+	if err != nil {
+		return loadGoodAccounts(goodAccountsFile()).m
+	}
+	return m
+}
+
 // loadGoodAccounts is the last good accounts file kept at path: not known when there is none there, or it is not
 // valid.
 func loadGoodAccounts(path string) goodAccounts {

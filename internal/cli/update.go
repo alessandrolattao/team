@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alessandrolattao/team/internal/accounts"
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/ojson"
@@ -328,7 +329,10 @@ func (u *updater) passes(pending []string) {
 }
 
 // update updates the team plugin on this machine and moves the team onto the new version:
-//  1. updates the plugin on every Claude Code account the team's sessions here use; when none of them got a new
+//  1. updates the plugin on every Claude Code account the team uses here: the default one, every account of the
+//     accounts file (the last good one, as the daemon reads it) whether or not a session ran on it here, and
+//     those of the team's sessions here, each once; one of the file whose folder does not exist here, or that has
+//     no team plugin installed (team setup installs it), is skipped with its line. When none of them got a new
 //     version, it restarts nothing and ends ("nothing to update"); otherwise the newest installed plugin's
 //     install.sh --if-needed installs that version's binary, which does the rest;
 //  2. restarts the daemon on the new version, when it runs (a stopped one stays stopped);
@@ -424,7 +428,7 @@ func (u *updater) updatePlugin() bool {
 	io := u.io
 	io.Println(stamp() + " update starts")
 	var noted []string
-	accounts := map[string]bool{"": true}
+	seen := map[string]bool{"": true}
 	for _, folder := range fsx.Glob(filepath.Join(state.SessionsDir(), "*")) {
 		if !fsx.IsDir(folder) {
 			continue
@@ -432,17 +436,18 @@ func (u *updater) updatePlugin() bool {
 		noted = append(noted, filepath.Base(folder)+" "+fsx.Read(filepath.Join(folder, "version")))
 		if b, err := os.ReadFile(filepath.Join(folder, "config")); err == nil {
 			for l := range strings.SplitSeq(strings.TrimSuffix(string(b), "\n"), "\n") {
-				accounts[l] = true
+				seen[l] = true
 			}
 		}
 	}
 	u.startedOn = strings.Join(noted, "\n")
 	u.noted = true
-	list := make([]string, 0, len(accounts))
-	for a := range accounts {
+	list := make([]string, 0, len(seen))
+	for a := range seen {
 		list = append(list, a)
 	}
 	slices.Sort(list)
+	list = u.withFileAccounts(list)
 	before := installed(list)
 	for _, cfg := range list {
 		u.as(cfg, "").Claude("plugin", "marketplace", "update", "team")
@@ -489,6 +494,28 @@ func (u *updater) updatePlugin() bool {
 		io.Println("team " + filepath.Base(latest) + " did not start (" + err.Error() + "): the update goes on with team " + Version)
 	}
 	return false
+}
+
+// withFileAccounts is the list of accounts, sorted, with every account of the accounts file (the last good one, as
+// the daemon reads it) whether or not a session ran on it here, each account once whichever way its folder is
+// written. One of the file whose folder does not exist here, or that has no team plugin installed, is left out,
+// with its line in the log.
+func (u *updater) withFileAccounts(list []string) []string {
+	for _, cfg := range accountsAsDaemon().Configs() {
+		if slices.ContainsFunc(list, func(a string) bool { return accounts.Folder(a) == accounts.Folder(cfg) }) {
+			continue
+		}
+		switch {
+		case !fsx.IsDir(accounts.Folder(cfg)):
+			u.io.Println("account " + homeOf(cfg) + ": skipped, its folder does not exist")
+		case state.NewestPlugin(homeOf(cfg)) == "":
+			u.io.Println("account " + homeOf(cfg) + ": skipped, no team plugin installed (team setup installs it)")
+		default:
+			list = append(list, cfg)
+		}
+	}
+	slices.Sort(list)
+	return list
 }
 
 // daemonStep is step 2: the daemon restarts on this binary, before the sessions: it does not depend on them,
