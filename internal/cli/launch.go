@@ -193,8 +193,9 @@ func holdDir(dir string) func() {
 
 // startDev starts the developer of an issue. The cluster's scheduler places it, ahead of the queue: on the
 // least-loaded machine, or on the one named; the issue need not be workable, and the start is refused only when
-// the issue is closed, has a developer or is taken. When that machine is off or paused (or none is eligible),
-// the start waits, kept by this machine's daemon, and is placed as soon as it can be.
+// the issue is closed, has a developer or is taken. The machine named takes it while paused too. When that
+// machine is gone, unknown or not eligible (or, none named, no machine is), the start waits, kept by this
+// machine's daemon, and is placed as soon as it can be.
 //
 //	team start-dev <issue> [--on <machine>]
 //

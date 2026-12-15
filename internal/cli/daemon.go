@@ -22,7 +22,8 @@ import (
 //	daemon.pid    the daemon's process; daemon.lock, held while it runs, keeps a second one out
 //	daemon.alive  its last cycle (epoch); daemon.version  its binary's version
 //	daemon.log    its log, cut to its last 1000 lines at each start
-//	paused        when the machine is paused: it gets no new issue (team cluster pause); a restart keeps it
+//	paused        when the machine is paused (team cluster pause): it gets no new issue from the scheduler,
+//	              team start-dev --on still starts one there; a restart keeps it
 //	stopped       when the daemon was stopped by hand (team daemon stop), until it is started again by hand
 //	starts.json   the starts asked here (team start-dev) that wait for their machine
 //	peers.json    the last known addresses of the other machines

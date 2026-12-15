@@ -2621,21 +2621,50 @@ ok "the next cycle places it on another machine, which takes it and starts its d
 jq -c 'if .number == 84 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
 rm -f "$G/live-status" "$T/bg-fails-84" "$T/bg-failed-84" "$G/develop-84"
 
-# A machine paused gets no new issue; a start asked for it waits, kept by the machine it was asked on, and is
-# placed once it is on again.
-out=$(as_machine box-a team cluster pause box-c); code=$?
-ok "team cluster pause <machine>: told over the network" "$code | $out" "0 | box-c is paused: it gets no new issue, its sessions finish their work"
-waits 15 eval '[ "$(status_of box-a box-c)" = paused ] && [ "$(status_of box-b box-c)" = paused ]'
-ok "every machine sees it paused, and it stays paused across a restart" "$(status_of box-a box-c) $(status_of box-b box-c) $([ -f "$M/box-c/state/team/cluster/paused" ] && echo kept || echo lost)" "paused paused kept"
-out=$(cd "$ROOT" && as_machine box-a team start-dev 74 --on box-c 2>&1); code=$?
-ok "team start-dev --on a paused machine waits" "$code | $out | $(jq -r '.[] | .repo + "#" + .issue + " on " + .on' "$M/box-a/state/team/cluster/starts.json" 2>/dev/null)" "0 | #74 waits for box-c | test/repo#74 on box-c"
-out=$(as_machine box-c team cluster resume); code=$?
-ok "team cluster resume: this machine is on again" "$code | $out" "0 | box-c is on again: it gets new issues"
-waits 30 eval 'devs box-c | grep -q 74'
-ok "the start waiting is placed on it, ahead of the queue, not workable" "$(devs box-c | tr ' ' '\n' | grep -c '^74$') $(jq -r 'length' "$M/box-a/state/team/cluster/starts.json" 2>/dev/null)" "1 0"
-waits 15 eval 'view "$sched" "[.members[] | select(.machine == \"box-c\") | .issues[]] | join(\" \")" | grep -q "#74"'
+# A machine paused gets no new issue from the scheduler: the queue's placements skip it. A start the user forces
+# on it (team start-dev --on) starts its developer there all the same, while it stays paused.
+# load_of <machine>: its developers, reviewers and QA agents in its presence, as the scheduler sees them.
+load_of() { view "$sched" "[.members[] | select(.machine == \"$1\") | .presence.repos[]? | .sessions[]? | select(.role == \"dev\" or .role == \"review\" or .role == \"qa\")] | length"; }
+waits 30 eval '[ "$(for m in box-a box-b box-c; do load_of "$m"; done | awk "{ n += \$1 } END { print n }")" = 4 ]'
+# The machine paused is one of the two lightest: one developer, the two others one and two (#84's). Of two issues
+# queued while it is paused, the first goes to the other one with one, the second to either of the two with two:
+# on, the paused one would have taken it, the lightest.
+pz=$(for m in box-c box-b box-a; do echo "$(load_of "$m") $m"; done | sort -s -n -k1,1 | head -1 | cut -d' ' -f2)
+by=box-a
+[ "$pz" != box-a ] || by=box-b
+ok "the machine to pause is one of the two lightest: one developer, the two others one and two" "$(load_of "$pz") | $(for m in box-a box-b box-c; do [ "$m" = "$pz" ] || load_of "$m"; done | sort -n | tr '\n' ' ')" "1 | 1 2 "
+out=$(as_machine "$by" team cluster pause "$pz"); code=$?
+ok "team cluster pause <machine>: told over the network" "$code | $out" "0 | $pz is paused: it gets no new issue from the scheduler (team start-dev --on still starts one there), its sessions finish their work"
+# seen_paused: every machine sees it paused.
+seen_paused() { for m in box-a box-b box-c; do [ "$(status_of "$m" "$pz")" = paused ] || return 1; done; }
+waits 15 seen_paused
+ok "every machine sees it paused, and it stays paused across a restart" "$(for m in box-a box-b box-c; do status_of "$m" "$pz"; done | tr '\n' ' ')$([ -f "$M/$pz/state/team/cluster/paused" ] && echo kept || echo lost)" "paused paused paused kept"
+for n in 67 68; do
+	git -C "$ROOT" push -q origin "main:refs/heads/$n-cluster"
+	printf '%s-cluster\thttps://x\n' "$n" >"$G/develop-$n"
+done
+decide 67 68
+# Both in the queue at once, for one round of the scheduler to place them together.
+{
+	cat "$G/queue"
+	printf '%s\n' \
+		'{"number":67,"title":"Paused one","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
+		'{"number":68,"title":"Paused two","labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}'
+} >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
+# have_devs <n>...: each of those issues has a developer on one of the machines.
+have_devs() { for n in "$@"; do for m in box-a box-b box-c; do devs "$m"; done | grep -qw "$n" || return 1; done; }
+waits 60 have_devs 67 68
+ok "the queue's placements skip the paused machine: both issues are placed on, and started by, the two others" "$(dlog "$sched" | sed -n 's/.* scheduler: placed test\/repo#6[78] on \([a-z-]*\)$/\1/p' | grep -cx "$pz") $(devs "$pz" | tr ' ' '\n' | grep -c '^6[78]$') $(for m in box-a box-b box-c; do [ "$m" = "$pz" ] || devs "$m"; done | tr ' ' '\n' | grep -c '^6[78]$')" "0 0 2"
+jq -c 'if .number == 67 or .number == 68 then .status = {"name": "In progress", "category": {"key": "started"}} else . end' "$G/queue" >"$G/queue.t" && mv "$G/queue.t" "$G/queue"
+out=$(cd "$ROOT" && as_machine "$by" team start-dev 74 --on "$pz" 2>&1); code=$?
+waits 30 eval 'devs "$pz" | grep -qw 74'
+ok "team start-dev --on a paused machine starts its developer there at once, ahead of the queue, not workable" "$code | $(printf '%s\n' "$out" | grep -c "^#74 started on $pz: ") $(devs "$pz" | tr ' ' '\n' | grep -c '^74$') $(jq -r '[.[] | select(.issue == "74")] | length' "$M/$by/state/team/cluster/starts.json" 2>/dev/null || echo 0)" "0 | 1 1 0"
+ok "placed there as asked, by the scheduler, and the machine stays paused" "$(dlog "$sched" | grep -c "scheduler: placed test/repo#74 on $pz, as asked\$") $(status_of "$sched" "$pz")" "1 paused"
+out=$(as_machine "$pz" team cluster resume); code=$?
+ok "team cluster resume: this machine is on again" "$code | $out" "0 | $pz is on again: it gets new issues"
+waits 15 eval 'view "$sched" "[.members[] | select(.machine == \"$pz\") | .issues[]] | join(\" \")" | grep -q "#74"'
 out=$(cd "$ROOT" && as_machine box-b team start-dev 74 2>&1); code=$?
-ok "a start of an issue with a developer is refused, wherever it runs" "$code | $out" "1 | #74 already has a developer, on box-c"
+ok "a start of an issue with a developer is refused, wherever it runs" "$code | $out" "1 | #74 already has a developer, on $pz"
 
 # A tech lead of test/repo on a machine that is not the scheduler's, in its checkout at the same path: whichever
 # machine has the lowest peer ID (random keys) and dies next, a tech lead of it stays on, for the scheduler to read
@@ -2682,7 +2711,7 @@ ok "a daemon stops on a signal" "$(for m in box-a box-b box-c; do kill -0 "$(cat
 dump_logs "$failed_before" box-a box-b box-c
 printf '%s\n' "$saved_queue" >"$G/queue"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
-rm -f "$T/bg-unique" "$G"/develop-7*
+rm -f "$T/bg-unique" "$G"/develop-7* "$G"/develop-6[78]
 
 echo "== team daemon: a comment to a session of another machine wakes it at once, nudged"
 # box-d has the developer of #75, box-e the tech lead, each in its clone of test/repo, both live; their minute is 5

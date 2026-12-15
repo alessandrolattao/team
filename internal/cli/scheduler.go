@@ -175,7 +175,7 @@ func (d *daemonState) schedule() {
 // assign sends the assignment to its machine (this one too) and waits for its answer; refused or lost, the
 // issue is tried again at the next cycle, on another machine for a while.
 func (d *daemonState) assign(a cluster.Assignment, requested bool) reply {
-	req := assignment{Repo: a.Issue.Repo, Issue: a.Issue.Number, Requested: requested}
+	req := assignment{Repo: a.Issue.Repo, Issue: a.Issue.Number, Requested: requested, Forced: a.Issue.On != ""}
 	var ans reply
 	if a.Peer == d.me {
 		ans = d.runAssignment(req)
@@ -212,11 +212,11 @@ func (d *daemonState) onAssign(_ context.Context, from peer.ID, raw json.RawMess
 
 // runAssignment starts the developer of an assigned issue on this machine: in the repository's main checkout
 // here (checkoutOf), on the account accounts.Choose gives, one start at a time;
-// refused when that account is not ready here, read again now, and while this machine starts nothing (no good
-// accounts file known). The developer's start (team start-dev --here) checks the issue on GitHub and takes it
-// first.
+// refused while this machine is paused, unless the user forced the issue on it (team start-dev --on), when that
+// account is not ready here, read again now, and while this machine starts nothing (no good accounts file known).
+// The developer's start (team start-dev --here) checks the issue on GitHub and takes it first.
 func (d *daemonState) runAssignment(req assignment) reply {
-	if fsx.IsFile(clusterFile("paused")) {
+	if !req.Forced && fsx.IsFile(clusterFile("paused")) {
 		return reply{Text: d.name + " is paused"}
 	}
 	d.mu.Lock()
@@ -355,12 +355,13 @@ func placeRequested(issue cluster.Issue, held string, machines []cluster.Seen, r
 }
 
 // noTrustOn is what the start of an issue forced on a machine waits for when that is the workspace trust: the
-// machine is on, the account a developer of the issue's repository starts on there is ready, and it has no
-// workspace trust on the repository: ": no workspace trust on <owner>/<name> for the account <folder>". "" when it
-// waits for something else (the machine paused, gone or not known, its account not ready), or not for the trust.
+// machine is on or paused (a paused one takes an issue forced on it), the account a developer of the issue's
+// repository starts on there is ready, and it has no workspace trust on the repository: ": no workspace trust on
+// <owner>/<name> for the account <folder>". "" when it waits for something else (the machine gone or not known,
+// its account not ready), or not for the trust.
 func noTrustOn(issue cluster.Issue, machines []cluster.Seen) string {
 	for _, m := range machines {
-		if m.Machine != issue.On || m.Status != cluster.On || m.Trusts(issue.Repo) {
+		if m.Machine != issue.On || m.Status == cluster.Away || m.Trusts(issue.Repo) {
 			continue
 		}
 		if a := m.AccountFor(issue.Repo); a != nil && a.Folder != "" && a.IsReady() {

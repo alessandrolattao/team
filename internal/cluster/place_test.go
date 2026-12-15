@@ -162,20 +162,32 @@ func TestPlaceAnIssueTakenOverFromAGoneMachine(t *testing.T) {
 	}
 }
 
+// An issue forced on a machine goes there, the busiest one too, and a paused one: the user picked it. It waits
+// while that machine is gone, unknown or not eligible, paused or not (here its account ran out). An issue not
+// forced never goes to the paused machine, even when it is the lightest.
 func TestPlaceForcedOnAMachine(t *testing.T) {
 	paused := machine("paused", "P1", 0, 0, 0)
 	paused.Status = Paused
 	busy := machine("busy", "P2", 99, 99, 9)
 	out := machine("out", "P3", 0, 0, 0)
 	out.Accounts[0].H5 = Window{Outcome: "limit_reached"}
-	ms := []Seen{paused, busy, out, machine("idle", "P4", 0, 0, 0)}
+	pausedOut := out
+	pausedOut.Machine, pausedOut.Peer, pausedOut.Status = "paused-out", "P5", Paused
+	gone := machine("gone", "P6", 0, 0, 0)
+	gone.Status = Away
+	ms := []Seen{paused, busy, out, machine("idle", "P4", 50, 50, 1), pausedOut, gone}
 	forced := []Issue{
 		{Repo: "test/repo", Number: "5", On: "busy"},
 		{Repo: "test/repo", Number: "6", On: "paused"},
 		{Repo: "test/repo", Number: "7", On: "nowhere"},
+		{Repo: "test/repo", Number: "8", On: "gone"},
+		{Repo: "test/repo", Number: "9", On: "out"},
+		{Repo: "test/repo", Number: "10", On: "paused-out"},
+		// Not forced: paused has one developer now (6) and CPU 0, idle one session and CPU 50.
+		{Repo: "test/repo", Number: "11"},
 	}
 	placed, waiting := Place(forced, ms, nil, nil, time.Time{})
-	if got := where(placed); !slices.Equal(got, []string{"5@busy"}) || !slices.Equal(numbers(waiting), []string{"6", "7"}) {
+	if got := where(placed); !slices.Equal(got, []string{"5@busy", "6@paused", "11@idle"}) || !slices.Equal(numbers(waiting), []string{"7", "8", "9", "10"}) {
 		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
 	}
 }

@@ -87,11 +87,12 @@ func noTrustOf(p cluster.Presence, roots map[string]string) []noTrust {
 
 // assignment is what the scheduler asks the machine it places an issue on, on /team/assign/1: start its
 // developer. A start the user asked for (requested) needs the issue open, not taken; any other needs it
-// workable.
+// workable. One the user forced on that machine (forced: team start-dev --on) starts there while it is paused too.
 type assignment struct {
 	Repo      string `json:"repo"`
 	Issue     string `json:"issue"`
 	Requested bool   `json:"requested,omitempty"`
+	Forced    bool   `json:"forced,omitempty"`
 }
 
 // daemonState is the running daemon.
@@ -660,7 +661,7 @@ func (d *daemonState) setPaused(paused bool) reply {
 	text := d.name + " is on again: it gets new issues"
 	var err error
 	if paused {
-		text = d.name + " is paused: it gets no new issue, its sessions finish their work"
+		text = d.name + " is paused: it gets no new issue from the scheduler (team start-dev --on still starts one there), its sessions finish their work"
 		err = fsx.Write(clusterFile("paused"), strconv.FormatInt(clock.Unix(), 10)+"\n")
 	} else if e := os.Remove(clusterFile("paused")); e != nil && !errors.Is(e, os.ErrNotExist) {
 		err = e

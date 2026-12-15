@@ -40,8 +40,9 @@ func noDaemon(err error) string {
 //	                                   developers' issues; here marks this machine, scheduler the one that runs it;
 //	                                   under it, each repository without workspace trust there, with the command
 //	                                   that gives it, run there
-//	team cluster pause [<machine>]     the machine gets no new issue; its sessions finish their work (this
-//	                                   machine when none is named); a restart keeps it paused
+//	team cluster pause [<machine>]     the machine gets no new issue from the scheduler (team start-dev --on still
+//	                                   starts one there); its sessions finish their work (this machine when none
+//	                                   is named); a restart keeps it paused
 //	team cluster resume [<machine>]    it gets new issues again
 //	team cluster remove <machine>      takes it off the members list on GitHub: no machine talks to it any longer
 //	                                   (its daemon adds it back when it starts again)

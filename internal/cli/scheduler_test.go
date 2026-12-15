@@ -215,7 +215,11 @@ func TestPlaceRequestedWithATake(t *testing.T) {
 	notReadyToo := untrusted
 	notReadyToo.Machine, notReadyToo.Peer = "box-e", "P5"
 	notReadyToo.Accounts = []cluster.Account{{Hash: "default", Default: true, Folder: "~/.claude"}}
-	machines := []cluster.Seen{on("box-a", "P1", 0), on("box-b", "P2", 3), untrusted, pausedToo, notReadyToo}
+	paused := on("box-f", "P6", 0)
+	paused.Status = cluster.Paused
+	goneToo := untrusted
+	goneToo.Machine, goneToo.Peer, goneToo.Status = "box-g", "P7", cluster.Away
+	machines := []cluster.Seen{on("box-a", "P1", 0), on("box-b", "P2", 3), untrusted, pausedToo, notReadyToo, paused, goneToo}
 	issue := cluster.Issue{Repo: "acme/a", Number: "7"}
 	for _, c := range []struct {
 		name, held, on string
@@ -230,8 +234,10 @@ func TestPlaceRequestedWithATake(t *testing.T) {
 		{name: "forced on a machine not there", on: "nowhere", said: "#7 waits for nowhere", waits: true},
 		{name: "taken, its machine not there", held: "nowhere", said: "#7 is taken by nowhere"},
 		{name: "forced on a machine without workspace trust", on: "box-c", said: "#7 waits for box-c: no workspace trust on acme/a for the account ~/.claude", waits: true},
-		{name: "forced on a paused machine without it", on: "box-d", said: "#7 waits for box-d", waits: true},
+		{name: "forced on a paused machine", on: "box-f", machine: "box-f"},
+		{name: "forced on a paused machine without it", on: "box-d", said: "#7 waits for box-d: no workspace trust on acme/a for the account ~/.claude", waits: true},
 		{name: "forced on a machine without it, its account not ready", on: "box-e", said: "#7 waits for box-e", waits: true},
+		{name: "forced on a gone machine without it", on: "box-g", said: "#7 waits for box-g", waits: true},
 	} {
 		i := issue
 		i.On = c.on

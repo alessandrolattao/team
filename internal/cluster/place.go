@@ -72,13 +72,14 @@ type Assignment struct {
 //
 //   - An issue a developer already works on, on a machine on or paused, is not placed. A gone machine's issues
 //     stay In progress on GitHub, out of the queue, until the user releases one (a takeover): placed then.
-//   - An issue forced on a machine goes there when it is eligible but for the refusals; it waits while that
-//     machine is paused, gone, unknown or not eligible.
+//   - An issue forced on a machine (team start-dev --on) goes there when that machine is on or paused and
+//     eligible otherwise, whatever the refusals: the user picked it. It waits while that machine is gone, unknown
+//     or not eligible.
 //   - Any other goes to the eligible machine with the fewest developers, reviewers and QA agents (Live), then the
 //     lowest CPU, then the lowest RAM (then the lowest peer ID, so every machine would choose alike); each issue
-//     placed counts as one more developer of its machine for the next ones. Eligible (Eligible): on, its account
-//     for that repository ready there and trusting the repository's checkout there, its checkout there or its
-//     known path one it can host; and the machine has not refused the issue, or lost its take, in the last
+//     placed counts as one more developer of its machine for the next ones. Eligible (Eligible): on, never paused,
+//     its account for that repository ready there and trusting the repository's checkout there, its checkout there
+//     or its known path one it can host; and the machine has not refused the issue, or lost its take, in the last
 //     RefusedFor. With none eligible it waits.
 func Place(issues []Issue, machines []Seen, roots map[string]string, refused Refusals, now time.Time) (placed []Assignment, waiting []Issue) {
 	live := map[string]int{}
@@ -106,16 +107,13 @@ func Place(issues []Issue, machines []Seen, roots map[string]string, refused Ref
 		var best *Seen
 		for k := range machines {
 			m := &machines[k]
-			if !Eligible(*m, i.Repo, root) {
-				continue
-			}
 			if i.On != "" {
-				if m.Machine == i.On {
+				if m.Machine == i.On && Eligible(pausedAsOn(*m), i.Repo, root) {
 					best = m
 				}
 				continue
 			}
-			if refused.Holds(i.Key(), m.Peer, now) {
+			if !Eligible(*m, i.Repo, root) || refused.Holds(i.Key(), m.Peer, now) {
 				continue
 			}
 			if best == nil || lighter(m, best, live) {
@@ -130,6 +128,14 @@ func Place(issues []Issue, machines []Seen, roots map[string]string, refused Ref
 		live[best.Peer]++
 	}
 	return placed, waiting
+}
+
+// pausedAsOn is the machine read as on when it is paused: an issue forced on it goes there all the same.
+func pausedAsOn(m Seen) Seen {
+	if m.Status == Paused {
+		m.Status = On
+	}
+	return m
 }
 
 // Eligible tells whether the machine can take an issue of that repository (<owner>/<name>), whose known path is
