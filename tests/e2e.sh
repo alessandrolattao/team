@@ -213,9 +213,9 @@ case "$*" in
 	[ ! -f "$G/comments-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	J=$(jq -R -s -c '{comments: [split("\n")[] | select(. != "") | split(" ") | {author: {login: .[1]}, body: "## Technical decisions\n- x", createdAt: .[0]}]}' "$G/decided-$3" 2>/dev/null || echo '{"comments":[]}') answer "$@" ;;
 # Pull request 92 of issue 91, whose branch 91-flow is: open with the branch's head as origin has it (no longer once
-# merged: closed-92), its checks in checks-92 (checks-broken, they cannot be read; with none reported, checks-none),
-# conflicting-92 and the branch it merges into, main or the one in base-92 (base-broken, it cannot be read). With
-# fork-92 it comes from a fork, whose branch has the name of ours.
+# merged: closed-92), its checks in checks-92, each with gh's bucket (checks-broken, they cannot be read; with none
+# reported, checks-none), conflicting-92 and the branch it merges into, main or the one in base-92 (base-broken, it
+# cannot be read). With fork-92 it comes from a fork, whose branch has the name of ours.
 "pr view 92 --json headRefOid,headRefName,baseRefName,state,mergeable,closingIssuesReferences,isCrossRepository")
 	m=MERGEABLE s=OPEN x=false
 	[ ! -f "$G/conflicting-92" ] || m=CONFLICTING
@@ -225,10 +225,10 @@ case "$*" in
 	echo "$h" >"$G/head-92"
 	jq -n --arg h "$h" --arg m "$m" --arg s "$s" --arg b "$(cat "$G/base-92" 2>/dev/null || echo main)" --argjson i "$(cat "$G/closes-92" 2>/dev/null || echo '[{"number":91}]')" --argjson x "$x" \
 		'{headRefOid: $h, headRefName: "91-flow", baseRefName: $b, state: $s, mergeable: $m, closingIssuesReferences: $i, isCrossRepository: $x}' ;;
-"pr checks 92 --json state,name")
+"pr checks 92 --json name,state,bucket")
 	[ ! -f "$G/checks-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	[ ! -f "$G/checks-none" ] || { echo "no checks reported on the '91-flow' branch" >&2; exit 1; }
-	cat "$G/checks-92" 2>/dev/null || echo '[{"name":"build","state":"SUCCESS"}]' ;;
+	cat "$G/checks-92" 2>/dev/null || echo '[{"name":"build","state":"SUCCESS","bucket":"pass"}]' ;;
 # GitHub merges the head it is told, when it is the pull request's, the way asked: a merge commit, one commit squashed
 # or the commits rebased on main, by its own clone; the merge commit in merged-92, the way in way-92. With merge-fails
 # it fails to answer, nothing merged; with merge-unmarked the merge lands, gh fails and GitHub has not marked it; with
@@ -1887,10 +1887,18 @@ out=$(merge92); code=$?
 ok "a conflict: refused, catching up the way the repository's instructions say" "$code $(printf '%s' "$out" | grep -c "^NOT MERGED: #92 conflicts with main: bring main into your branch the way the repository's instructions say (a merge when they say nothing") $(way)" "1 1 not-merged"
 ok "refused before it waits for the checks: the stage as it was" "$(st "$FLW" stage)" "in progress"
 rm -f "$G/conflicting-92"
-echo '[{"name":"build","state":"SUCCESS"},{"name":"test","state":"IN_PROGRESS"},{"name":"lint","state":"FAILURE"}]' >"$G/checks-92"
+echo '[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"IN_PROGRESS","bucket":"pending"},{"name":"lint","state":"FAILURE","bucket":"fail"}]' >"$G/checks-92"
 out=$(merge92); code=$?
-ok "checks not green: refused, naming them" "$code | $out | $(way)" "1 | NOT MERGED: checks not green: test: IN_PROGRESS, lint: FAILURE | not-merged"
+ok "a check failed while another is pending: refused at once, naming the one that failed" "$code | $out | $(way)" "1 | NOT MERGED: checks not green: lint: FAILURE | not-merged"
 ok "it was waiting for the checks to merge: the stage says pushing" "$(st "$FLW" stage)" "pushing"
+echo '[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"deploy","state":"CANCELLED","bucket":"cancel"}]' >"$G/checks-92"
+out=$(merge92); code=$?
+ok "a check cancelled: refused, naming it" "$code | $out | $(way)" "1 | NOT MERGED: checks not green: deploy: CANCELLED | not-merged"
+echo '[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"IN_PROGRESS","bucket":"pending"},{"name":"e2e","state":"QUEUED","bucket":"pending"}]' >"$G/checks-92"
+out=$(MERGE_CHECKS_PENDING=0 merge92); code=$?
+ok "checks still pending past the limit of their wait: refused, naming them" "$code | $out | $(way)" "1 | NOT MERGED: checks still pending after 0 minutes: test: IN_PROGRESS, e2e: QUEUED | not-merged"
+out=$(MERGE_CHECKS_PENDING=soon merge92); code=$?
+ok "a limit that is not a number of minutes: refused" "$code | $out | $(way)" "2 | MERGE_CHECKS_PENDING: soon: not a number of minutes | not-merged"
 rm -f "$G/checks-92"
 touch "$G/checks-broken"
 out=$(merge92); code=$?
@@ -1926,8 +1934,9 @@ ok "a deletion GitHub refuses: the branch left, one line says the work is on mai
 rm -f "$G/fail-next"
 git fetch -q origin main && git reset -q --hard origin/main
 flow_work three
-# No check reported yet: it waits for them, and decides on them once they start. Its looks, every 10 seconds for
-# up to 5 minutes, are a Go unit test's (internal/cli/wait_test.go); here 0.2 seconds apart (MERGE_CHECKS_LOOK).
+# No check reported yet: it waits for them, and decides on them once they start; pending ones, it waits for them
+# to end. Its looks, every 10 seconds for up to 5 minutes, then up to 60, are a Go unit test's
+# (internal/cli/wait_test.go); here 0.2 seconds apart (MERGE_CHECKS_LOOK).
 touch "$G/checks-none"
 MERGE_CHECKS_LOOK=0.2 CLAUDE_CODE_SESSION_ID=$FLW team merge 92 >"$T/merge.out" 2>&1 &
 mpid=$!
@@ -1935,10 +1944,26 @@ sleep 0.5
 ok "no checks reported yet: it waits for them to start, not merged" "$(kill -0 "$mpid" 2>/dev/null && echo waiting) $(way) | $(cat "$T/merge.out")" "waiting not-merged | no checks reported on #92 yet: waiting for them to start, up to 5 minutes"
 sleep 0.5
 ok "still none at its next looks: it waits on, and says it once" "$(kill -0 "$mpid" 2>/dev/null && echo waiting) $(way) $(grep -c 'waiting for them to start' "$T/merge.out")" "waiting not-merged 1"
-echo '[{"name":"build","state":"IN_PROGRESS"}]' >"$G/checks-92"
+echo '[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"QUEUED","bucket":"pending"}]' >"$G/checks-92"
 rm -f "$G/checks-none"
+sleep 0.5
+ok "they start, one pending: it waits for it to end, not merged" "$(kill -0 "$mpid" 2>/dev/null && echo waiting) $(way) | $(tail -1 "$T/merge.out")" "waiting not-merged | checks of #92 still pending: waiting for them to end, up to 60 minutes"
+echo '[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"IN_PROGRESS","bucket":"pending"}]' >"$G/checks-92"
+sleep 0.5
+ok "still pending at its next looks: it waits on, and says it once" "$(kill -0 "$mpid" 2>/dev/null && echo waiting) $(way) $(grep -c 'waiting for them to end' "$T/merge.out")" "waiting not-merged 1"
+echo '[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"SUCCESS","bucket":"pass"},{"name":"docs","state":"SKIPPED","bucket":"skipping"}]' >"$G/checks-92"
 wait "$mpid"; code=$?
-ok "they start: refused while they are not green, naming them" "$code $(way) | $(tail -1 "$T/merge.out")" "1 not-merged | NOT MERGED: checks not green: build: IN_PROGRESS"
+ok "they end, passed or skipped: merged" "$code $(way) $(grep -c '^merged #92 to main (merge)$' "$T/merge.out")" "0 merge 1"
+rm -f "$G/checks-92"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work three-a
+echo '[{"name":"build","state":"IN_PROGRESS","bucket":"pending"},{"name":"lint","state":"QUEUED","bucket":"pending"}]' >"$G/checks-92"
+MERGE_CHECKS_LOOK=0.2 CLAUDE_CODE_SESSION_ID=$FLW team merge 92 >"$T/merge.out" 2>&1 &
+mpid=$!
+sleep 0.5
+echo '[{"name":"build","state":"IN_PROGRESS","bucket":"pending"},{"name":"lint","state":"FAILURE","bucket":"fail"}]' >"$G/checks-92"
+wait "$mpid"; code=$?
+ok "one fails while it waits for the pending ones: refused, naming it" "$code $(way) | $(tail -1 "$T/merge.out")" "1 not-merged | NOT MERGED: checks not green: lint: FAILURE"
 rm -f "$G/checks-92"
 touch "$G/checks-none"
 MERGE_CHECKS_LOOK=0.2 CLAUDE_CODE_SESSION_ID=$FLW team merge 92 >"$T/merge.out" 2>&1 &

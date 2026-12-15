@@ -103,3 +103,27 @@ func TestDefaultBranchOf(t *testing.T) {
 		}
 	}
 }
+
+// A pull request's checks as gh pr checks --json name,state,bucket gives them: green when every one passed or
+// was skipped; failed at once on one that failed or was cancelled, naming only those, even with others pending;
+// pending, naming those, while none failed; none when gh reports none; unread, with gh's first line, otherwise.
+func TestChecksOf(t *testing.T) {
+	for _, c := range []struct {
+		name, stdout, stderr, bad string
+		got                       int
+	}{
+		{"every one passed or was skipped", `[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"docs","state":"SKIPPED","bucket":"skipping"},{"name":"lint","state":"NEUTRAL","bucket":"skipping"}]`, "", "", ChecksGreen},
+		{"one pending", `[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"IN_PROGRESS","bucket":"pending"},{"name":"e2e","state":"QUEUED","bucket":"pending"}]`, "", "test: IN_PROGRESS, e2e: QUEUED", ChecksPending},
+		{"one failed, others pending", `[{"name":"test","state":"IN_PROGRESS","bucket":"pending"},{"name":"lint","state":"FAILURE","bucket":"fail"}]`, "", "lint: FAILURE", ChecksFailed},
+		{"one cancelled", `[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"deploy","state":"CANCELLED","bucket":"cancel"}]`, "", "deploy: CANCELLED", ChecksFailed},
+		{"a bucket gh does not name", `[{"name":"build","state":"STALE","bucket":"stale"}]`, "", "build: STALE", ChecksFailed},
+		{"an empty list", `[]`, "", "", ChecksNone},
+		{"none reported", "", "no checks reported on the 'feature' branch\n", "", ChecksNone},
+		{"they cannot be read", "", "HTTP 502: Bad Gateway\nmore\n", "HTTP 502: Bad Gateway", ChecksUnread},
+	} {
+		bad, got := checksOf(c.stdout, c.stderr)
+		if bad != c.bad || got != c.got {
+			t.Errorf("%s: checksOf = %q, %d; want %q, %d", c.name, bad, got, c.bad, c.got)
+		}
+	}
+}

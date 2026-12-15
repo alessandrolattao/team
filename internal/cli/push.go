@@ -313,17 +313,38 @@ func push(io run.IO, args []string) error {
 	return nil
 }
 
-// awaitChecks looks at a pull request's checks (look: repo.ChecksNotGreen) until some are reported, every 10
-// seconds (MERGE_CHECKS_LOOK) for up to minutes, and returns its last answer.
-func awaitChecks(io run.IO, pr string, minutes int, look func() (string, int)) (string, int) {
-	end := state.Now() + int64(minutes)*60
-	for told := false; ; told = true {
+// awaitChecks looks at a pull request's checks (look: repo.ChecksNotGreen) every 10 seconds (MERGE_CHECKS_LOOK)
+// while they say nothing yet: with none reported, for up to start minutes from its first look, for them to
+// start; while some are pending and none failed, for up to pending minutes from the first look that saw them
+// pending, for them to end. Each wait is said once. It returns its last answer.
+func awaitChecks(io run.IO, pr string, start, pending int, look func() (string, int)) (string, int) {
+	startEnd := state.Now() + int64(start)*60
+	var pendingEnd int64
+	toldNone, seenPending := false, false
+	for {
 		bad, got := look()
-		if got != 2 || state.Now() >= end {
+		switch got {
+		case repo.ChecksNone:
+			if state.Now() >= startEnd {
+				return bad, got
+			}
+			if !toldNone {
+				io.Println("no checks reported on #" + pr + " yet: waiting for them to start, up to " + strconv.Itoa(start) + " minutes")
+				toldNone = true
+			}
+		case repo.ChecksPending:
+			if !seenPending {
+				seenPending = true
+				pendingEnd = state.Now() + int64(pending)*60
+				if state.Now() < pendingEnd {
+					io.Println("checks of #" + pr + " still pending: waiting for them to end, up to " + strconv.Itoa(pending) + " minutes")
+				}
+			}
+			if state.Now() >= pendingEnd {
+				return bad, got
+			}
+		default:
 			return bad, got
-		}
-		if !told {
-			io.Println("no checks reported on #" + pr + " yet: waiting for them to start, up to " + strconv.Itoa(minutes) + " minutes")
 		}
 		_ = clock.Sleep(io.Context(), envSeconds("MERGE_CHECKS_LOOK", 10)) // as sleep 10 || true
 	}
@@ -333,10 +354,14 @@ func awaitChecks(io run.IO, pr string, minutes int, look func() (string, int)) (
 // for its current head:
 //   - the code review and the QA its issue's labels ask for passed it, neither recorded before the issue's
 //     latest `## Technical decisions` (checkPasses);
-//   - every check of the pull request is green. Checks take a moment to start: with none reported yet it waits
-//     for them, looking again every 10 seconds for up to 5 minutes (MERGE_CHECKS_WAIT, in minutes), and only a
-//     pull request on which no check starts by then counts as having none, so a merge in its first seconds
-//     never skips them.
+//   - every check of the pull request is green: passed or skipped, as gh pr checks --json name,state,bucket
+//     says by its bucket (pass, skipping). Checks take a moment to start: with none reported yet it waits for
+//     them, looking again every 10 seconds (MERGE_CHECKS_LOOK, in seconds) for up to 5 minutes
+//     (MERGE_CHECKS_WAIT, in minutes), and only a pull request on which no check starts by then counts as
+//     having none, so a merge in its first seconds never skips them. A check that has not ended has not
+//     failed: while some are pending and none failed, it waits for them to end, looking again every 10 seconds
+//     for up to 60 minutes (MERGE_CHECKS_PENDING, in minutes), and refuses naming those still pending by then.
+//     One that failed or was cancelled (fail, cancel) refuses at once, naming it, whatever the others do.
 //
 // An issue without the label pr is refused: it is pushed to the default branch (team push). So is a session with
 // comments written to it that it has not read yet, before anything (stopOnUnread): it reads them in the output,
@@ -452,23 +477,29 @@ func merge(io run.IO, args []string) error {
 	}
 	state.SetStage(me, "pushing")
 	// With no check reported yet, they may not have started: looked at again until some are, for up to 5
-	// minutes.
-	minutes := 5
-	if v := os.Getenv("MERGE_CHECKS_WAIT"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return io.Fail(2, "MERGE_CHECKS_WAIT: "+v+": not a number of minutes")
+	// minutes. Pending ones, none failed, may not have ended: looked at again until they do, for up to 60.
+	start, pending := 5, 60
+	for _, knob := range []struct {
+		name    string
+		minutes *int
+	}{{"MERGE_CHECKS_WAIT", &start}, {"MERGE_CHECKS_PENDING", &pending}} {
+		if v := os.Getenv(knob.name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return io.Fail(2, knob.name+": "+v+": not a number of minutes")
+			}
+			*knob.minutes = n
 		}
-		minutes = n
 	}
-	bad, got := awaitChecks(io, pr, minutes, func() (string, int) { return r.ChecksNotGreen(pr) })
+	bad, got := awaitChecks(io, pr, start, pending, func() (string, int) { return r.ChecksNotGreen(pr) })
 	switch got {
-	case 0:
-		if bad != "" {
-			return refuse("checks not green: " + bad)
-		}
-	case 2:
-		io.Println("no check started on #" + pr + " in " + strconv.Itoa(minutes) + " minutes: it has none")
+	case repo.ChecksGreen:
+	case repo.ChecksFailed:
+		return refuse("checks not green: " + bad)
+	case repo.ChecksPending:
+		return refuse("checks still pending after " + strconv.Itoa(pending) + " minutes: " + bad)
+	case repo.ChecksNone:
+		io.Println("no check started on #" + pr + " in " + strconv.Itoa(start) + " minutes: it has none")
 	default:
 		if bad == "" {
 			bad = "no answer"

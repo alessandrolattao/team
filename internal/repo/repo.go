@@ -541,37 +541,63 @@ func (r *Repo) MergeMethod(asked string) (string, bool) {
 	return "", false
 }
 
-// ChecksNotGreen are the pull request's checks that are not green, as "<name>: <state>, ...", "" when every one
-// is (code 0). With none reported (none started yet, or none at all) code is 2. When they cannot be read, code
-// is 1 and the text says why.
+// What a pull request's checks say, as ChecksNotGreen answers.
+const (
+	ChecksGreen   = 0 // every check passed or was skipped
+	ChecksUnread  = 1 // they could not be read: the text says why
+	ChecksNone    = 2 // none reported: none started yet, or none at all
+	ChecksPending = 3 // some have not ended and none failed: the text names those still pending
+	ChecksFailed  = 4 // one failed or was cancelled: the text names those, whatever the others do
+)
+
+// ChecksNotGreen are the pull request's checks that are not green, as "<name>: <state>, ...", and what they say
+// (ChecksGreen, ChecksPending, ChecksFailed, ChecksNone, ChecksUnread), read with gh pr checks --json
+// name,state,bucket.
 func (r *Repo) ChecksNotGreen(pr string) (string, int) {
+	res := gh.Run(r.IO.Cwd, "pr", "checks", pr, "--json", "name,state,bucket")
+	return checksOf(res.Stdout, res.Stderr)
+}
+
+// checksOf is what gh pr checks --json name,state,bucket answered, by gh's bucket of each check: pass and
+// skipping are green, pending has not ended; fail and cancel, or a bucket gh does not name, fail them all at
+// once, naming only those.
+func checksOf(stdout, stderr string) (string, int) {
 	// gh exits non-zero for pending or failing checks too: only an answer that is not a list, other than "no
 	// checks reported", is a failure to read them.
-	res := gh.Run(r.IO.Cwd, "pr", "checks", pr, "--json", "state,name")
-	v, err := ojson.ParseValue([]byte(res.Stdout))
+	v, err := ojson.ParseValue([]byte(stdout))
 	list, isList := v.([]any)
 	if err != nil || !isList {
-		if strings.Contains(strings.ToLower(res.Stderr), "no checks reported") {
-			return "", 2
+		if strings.Contains(strings.ToLower(stderr), "no checks reported") {
+			return "", ChecksNone
 		}
-		first, _, _ := strings.Cut(res.Stderr, "\n")
-		return first, 1
+		first, _, _ := strings.Cut(stderr, "\n")
+		return first, ChecksUnread
 	}
 	if len(list) == 0 {
-		return "", 2
+		return "", ChecksNone
 	}
-	var bad []string
+	var failed, pending []string
 	for _, e := range list {
 		c, ok := e.(*ojson.Object)
 		if !ok {
 			continue
 		}
-		s := c.String("state")
-		if s != "SUCCESS" && s != "SKIPPED" && s != "NEUTRAL" {
-			bad = append(bad, c.String("name")+": "+s)
+		named := c.String("name") + ": " + c.String("state")
+		switch c.String("bucket") {
+		case "pass", "skipping":
+		case "pending":
+			pending = append(pending, named)
+		default:
+			failed = append(failed, named)
 		}
 	}
-	return strings.Join(bad, ", "), 0
+	switch {
+	case len(failed) > 0:
+		return strings.Join(failed, ", "), ChecksFailed
+	case len(pending) > 0:
+		return strings.Join(pending, ", "), ChecksPending
+	}
+	return "", ChecksGreen
 }
 
 // MergeCommitOf is the commit a pull request was merged as, "" while it is not merged. The one GitHub has; while

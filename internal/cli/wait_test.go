@@ -10,6 +10,7 @@ import (
 
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/repo"
 	"github.com/alessandrolattao/team/internal/run"
 )
 
@@ -270,14 +271,14 @@ func TestMergeChecksWait(t *testing.T) {
 		f := onFake(t)
 		out := &bytes.Buffer{}
 		looks := 0
-		bad, got := awaitChecks(run.IO{Out: out}, "92", 5, func() (string, int) {
+		bad, got := awaitChecks(run.IO{Out: out}, "92", 5, 60, func() (string, int) {
 			looks++
 			if looks < 4 {
-				return "", 2
+				return "", repo.ChecksNone
 			}
-			return "build: IN_PROGRESS", 0
+			return "lint: FAILURE", repo.ChecksFailed
 		})
-		if bad != "build: IN_PROGRESS" || got != 0 {
+		if bad != "lint: FAILURE" || got != repo.ChecksFailed {
 			t.Errorf("got %q %d, want the last look's answer", bad, got)
 		}
 		if got, want := out.String(), "no checks reported on #92 yet: waiting for them to start, up to 5 minutes\n"; got != want {
@@ -292,9 +293,9 @@ func TestMergeChecksWait(t *testing.T) {
 		f := onFake(t)
 		out := &bytes.Buffer{}
 		looks := 0
-		_, got := awaitChecks(run.IO{Out: out}, "92", 5, func() (string, int) { looks++; return "", 2 })
-		if got != 2 || looks != 31 || elapsed(f) != 300 {
-			t.Errorf("got %d after %d looks, %d s on; want 2 after 31 looks, 300 s on", got, looks, elapsed(f))
+		_, got := awaitChecks(run.IO{Out: out}, "92", 5, 60, func() (string, int) { looks++; return "", repo.ChecksNone })
+		if got != repo.ChecksNone || looks != 31 || elapsed(f) != 300 {
+			t.Errorf("got %d after %d looks, %d s on; want none after 31 looks, 300 s on", got, looks, elapsed(f))
 		}
 		if strings.Count(out.String(), "\n") != 1 {
 			t.Errorf("said %q, want one line", out.String())
@@ -304,9 +305,77 @@ func TestMergeChecksWait(t *testing.T) {
 	t.Run("a wait of 0 minutes: one look", func(t *testing.T) {
 		f := onFake(t)
 		looks := 0
-		_, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 0, func() (string, int) { looks++; return "", 2 })
-		if got != 2 || looks != 1 || len(f.Slept()) != 0 {
-			t.Errorf("got %d after %d looks and %v; want 2 after 1 look and no pause", got, looks, f.Slept())
+		_, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 0, 60, func() (string, int) { looks++; return "", repo.ChecksNone })
+		if got != repo.ChecksNone || looks != 1 || len(f.Slept()) != 0 {
+			t.Errorf("got %d after %d looks and %v; want none after 1 look and no pause", got, looks, f.Slept())
+		}
+	})
+
+	t.Run("checks still pending: said once, looked at again every 10 seconds until they end", func(t *testing.T) {
+		f := onFake(t)
+		out := &bytes.Buffer{}
+		looks := 0
+		bad, got := awaitChecks(run.IO{Out: out}, "92", 5, 60, func() (string, int) {
+			looks++
+			if looks < 7 {
+				return "build: IN_PROGRESS", repo.ChecksPending
+			}
+			return "", repo.ChecksGreen
+		})
+		if bad != "" || got != repo.ChecksGreen {
+			t.Errorf("got %q %d, want green", bad, got)
+		}
+		if got, want := out.String(), "checks of #92 still pending: waiting for them to end, up to 60 minutes\n"; got != want {
+			t.Errorf("said %q, want %q", got, want)
+		}
+		if got, want := f.Slept(), pauses(6, 10*time.Second); !slices.Equal(got, want) {
+			t.Errorf("paused %v, want %v", got, want)
+		}
+	})
+
+	t.Run("one fails while others are pending: it stops looking at once", func(t *testing.T) {
+		f := onFake(t)
+		looks := 0
+		bad, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 5, 60, func() (string, int) {
+			looks++
+			if looks < 3 {
+				return "build: IN_PROGRESS, lint: QUEUED", repo.ChecksPending
+			}
+			return "lint: FAILURE", repo.ChecksFailed
+		})
+		if bad != "lint: FAILURE" || got != repo.ChecksFailed || elapsed(f) != 20 {
+			t.Errorf("got %q %d, %d s on; want the failure, 20 s on", bad, got, elapsed(f))
+		}
+	})
+
+	t.Run("still pending after 60 minutes, from the first look that saw them: it stops looking", func(t *testing.T) {
+		f := onFake(t)
+		out := &bytes.Buffer{}
+		looks := 0
+		bad, got := awaitChecks(run.IO{Out: out}, "92", 5, 60, func() (string, int) {
+			looks++
+			if looks < 4 {
+				return "", repo.ChecksNone
+			}
+			return "build: IN_PROGRESS", repo.ChecksPending
+		})
+		if bad != "build: IN_PROGRESS" || got != repo.ChecksPending {
+			t.Errorf("got %q %d, want the pending ones", bad, got)
+		}
+		if looks != 3+361 || elapsed(f) != 30+3600 {
+			t.Errorf("%d looks, %d s on; want 364 looks, %d s on", looks, elapsed(f), 30+3600)
+		}
+		if strings.Count(out.String(), "\n") != 2 {
+			t.Errorf("said %q, want two lines: none reported, then pending", out.String())
+		}
+	})
+
+	t.Run("a wait of 0 minutes for pending checks: one look", func(t *testing.T) {
+		f := onFake(t)
+		looks := 0
+		_, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 5, 0, func() (string, int) { looks++; return "build: QUEUED", repo.ChecksPending })
+		if got != repo.ChecksPending || looks != 1 || len(f.Slept()) != 0 {
+			t.Errorf("got %d after %d looks and %v; want pending after 1 look and no pause", got, looks, f.Slept())
 		}
 	})
 }
