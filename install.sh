@@ -16,8 +16,10 @@
 # it updates.
 # Each time it installs a binary it registers the daemon's user service (team daemon: a systemd user unit,
 # team.service, on Linux; a launch agent, team.daemon, on macOS) with this PATH, and restarts it on the new
-# binary; a daemon stopped by hand (team daemon stop) stays stopped. No firewall rule: the daemon listens on port
-# 47100, TCP and UDP, and finds the LAN's machines with mDNS.
+# binary; a daemon stopped by hand (team daemon stop) stays stopped. A PATH never shortens the service's: a service
+# already registered keeps its own PATH, order included, when it has every entry of this one; otherwise it gets
+# this PATH followed by the entries of its own this one lacks. No firewall rule: the daemon listens on port 47100,
+# TCP and UDP, and finds the LAN's machines with mDNS.
 set -eu
 
 repo=alessandrolattao/team
@@ -51,6 +53,38 @@ older() {
 		set -- "${1#*.}" "${2#*.}"
 	done
 	return 1
+}
+
+# service_path <its PATH>: the PATH the daemon's service gets, given the one it has (empty when it is not
+# registered yet, or has none). Its own, order included, when it has every entry of this PATH: the sessions the
+# daemon starts install with the daemon's PATH, and a shorter one never replaces it. Otherwise this PATH,
+# followed by the service's entries it lacks, in their order. With none: this PATH.
+service_path() {
+	svc=$1
+	new=$PATH
+	[ -n "$svc" ] || {
+		printf '%s' "$new"
+		return
+	}
+	# Each entry in turn, the colon added after the last one ending it too.
+	rest=$new:
+	all=1
+	while [ -n "$rest" ]; do
+		e=${rest%%:*}
+		rest=${rest#*:}
+		case ":$svc:" in *":$e:"*) ;; *) all=0 ;; esac
+	done
+	[ "$all" = 0 ] || {
+		printf '%s' "$svc"
+		return
+	}
+	rest=$svc:
+	while [ -n "$rest" ]; do
+		e=${rest%%:*}
+		rest=${rest#*:}
+		case ":$new:" in *":$e:"*) ;; *) new=$new:$e ;; esac
+	done
+	printf '%s' "$new"
 }
 
 version=""
@@ -133,6 +167,10 @@ linux)
 			exec_start="%h/.local/bin/team daemon"
 		fi
 		unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+		# The unit's PATH until now, its quotes and specifiers undone, as systemd reads it.
+		was=""
+		[ ! -f "$unit_dir/team.service" ] ||
+			was=$(sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$unit_dir/team.service" | head -1 | sed 's/\\\(.\)/\1/g; s/%%/%/g')
 		mkdir -p "$unit_dir"
 		{
 			echo "[Unit]"
@@ -144,7 +182,7 @@ linux)
 			echo "RestartSec=5"
 			# A stop or restart signals the daemon alone: the Claude sessions and processes it started stay up.
 			echo "KillMode=process"
-			echo "Environment=\"PATH=$(unit_value "$PATH")\""
+			echo "Environment=\"PATH=$(unit_value "$(service_path "$was")")\""
 			# The team's state and data folders, where the sessions have them.
 			for v in XDG_STATE_HOME XDG_DATA_HOME; do
 				eval "val=\${$v:-}"
@@ -172,6 +210,10 @@ darwin)
 	# XML's own characters, escaped.
 	plist_value() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 	plist=$HOME/Library/LaunchAgents/team.daemon.plist
+	# The launch agent's PATH until now, its XML characters undone.
+	was=""
+	[ ! -f "$plist" ] ||
+		was=$(sed -n 's#.*<key>PATH</key><string>\([^<]*\)</string>.*#\1#p' "$plist" | head -1 | sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')
 	mkdir -p "$(dirname "$plist")"
 	{
 		echo '<?xml version="1.0" encoding="UTF-8"?>'
@@ -181,7 +223,7 @@ darwin)
 		echo '	<key>Label</key><string>team.daemon</string>'
 		echo "	<key>ProgramArguments</key><array><string>$(plist_value "$dir/team")</string><string>daemon</string></array>"
 		echo '	<key>EnvironmentVariables</key><dict>'
-		echo "		<key>PATH</key><string>$(plist_value "$PATH")</string>"
+		echo "		<key>PATH</key><string>$(plist_value "$(service_path "$was")")</string>"
 		for v in XDG_STATE_HOME XDG_DATA_HOME; do
 			eval "val=\${$v:-}"
 			[ -z "$val" ] || echo "		<key>$v</key><string>$(plist_value "$val")</string>"

@@ -4111,6 +4111,8 @@ out=$(inst "$W/install.sh" --now); code=$?
 ok "an unknown flag: the usage" "$code | $out" "1 | team install: usage: install.sh [<version> | --if-needed]"
 
 echo "== install.sh: the daemon's user service, registered and restarted on each team it installs"
+# Registered here for the first time: the installs above registered it with their own PATH.
+rm -f "$XDG_CONFIG_HOME/systemd/user/team.service" "$HOME/Library/LaunchAgents/team.daemon.plist"
 : >"$T/service.log"
 out=$(inst "$W/install.sh" 0.9.0); code=$?
 case "$(uname -s)" in
@@ -4138,6 +4140,50 @@ rm -f "$XDG_STATE_HOME/team/cluster/stopped"
 : >"$T/service.log"
 out=$(PATH="$T/inst:$PATH" inst "$T/releases/9.9.9/install.sh" --if-needed); code=$?
 ok "no team installed: the service is left as it is" "$code [$out] $(wc -l <"$T/service.log" | tr -d ' ')" "0 [] 0"
+
+echo "== install.sh: the daemon's service never gets a shorter PATH"
+# The systemd unit and the launch agent, on every host: a stub uname tells install.sh the system it is on, and
+# the release serves this host's team under that system's name too, with its checksum.
+real_uname=$(command -v uname)
+for sys in Linux Darwin; do
+	mkdir -p "$T/os/$sys"
+	printf '#!/bin/sh\nif [ "$*" = -s ]; then echo %s; else exec %s "$@"; fi\n' "$sys" "$real_uname" >"$T/os/$sys/uname"
+	chmod +x "$T/os/$sys/uname"
+	f="team_$(echo "$sys" | tr '[:upper:]' '[:lower:]')_$arch"
+	[ -f "$T/dl/v0.9.0/$f" ] || cp "$T/dl/v0.9.0/team_$platform" "$T/dl/v0.9.0/$f"
+done
+(cd "$T/dl/v0.9.0" && sum256 team_* >checksums.txt)
+unit="$XDG_CONFIG_HOME/systemd/user/team.service"
+plist="$HOME/Library/LaunchAgents/team.daemon.plist"
+# inst_on <system> <PATH>: install.sh run on that system with that PATH, into $T/inst: its exit code, then the
+# PATH the daemon's service of that system has, as its file has it.
+inst_on() {
+	PATH=$2 TEAM_BIN_DIR="$T/inst" sh "$W/install.sh" 0.9.0 >/dev/null 2>&1
+	code=$?
+	if [ "$1" = Darwin ]; then
+		got=$(sed -n 's#.*<key>PATH</key><string>\([^<]*\)</string>.*#\1#p' "$plist")
+	else
+		got=$(sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$unit")
+	fi
+	echo "$code | $got"
+}
+for sys in Linux Darwin; do
+	# This host's PATH, install.sh seeing that system; /opt/50%&co as each file writes it: % doubled in the unit,
+	# & escaped in the launch agent.
+	on="$T/os/$sys:$PATH"
+	case "$sys" in
+	Darwin) svc="the launch agent" co='/opt/50%&amp;co' ;;
+	*) svc="the systemd unit" co='/opt/50%%&co' ;;
+	esac
+	rm -f "$unit" "$plist"
+	ok "$svc, none yet: this PATH" "$(inst_on "$sys" "$on:/opt/tools:/opt/50%&co")" "0 | $on:/opt/tools:$co"
+	ok "$svc, with every entry of a shorter PATH: its own left as it is, order included" "$(inst_on "$sys" "/opt/tools:$on")" "0 | $on:/opt/tools:$co"
+	ok "$svc, without an entry of this PATH: this PATH, then the entries of its own it lacks, in their order" "$(inst_on "$sys" "/opt/new:$on")" "0 | /opt/new:$on:/opt/tools:$co"
+done
+for f in "$T/dl/v0.9.0"/team_*; do [ "$f" = "$T/dl/v0.9.0/team_$platform" ] || rm -f "$f"; done
+(cd "$T/dl/v0.9.0" && sum256 "team_$platform" >checksums.txt)
+rm -rf "$T/os"
+rm -f "$unit" "$plist"
 rm -rf "$T/inst" "$T/dl/v9.9.8" "$T/dl/latest"
 rm -f "$T/service-active" "$XDG_STATE_HOME/team/cluster/daemon.version"
 
