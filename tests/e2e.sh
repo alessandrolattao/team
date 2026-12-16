@@ -3402,13 +3402,13 @@ out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
 ok "answered with team comment <n> \"tech lead of <owner/name>\", it is not" "$out" "nothing waits for tech lead"
 
 echo "== team mentions: the plugin's comment on a stuck agent waits until the tech lead writes to the agent"
-# The comments the dispatcher wrote in the agents' name (team dispatch's section), as GitHub lists them, an hour
-# apart from each other in the order they were written: the second one to dev #56 last.
-h=10
-for f in $(ls "$G/comments" | grep -E '^(56|57|58|63|64|65|69)\.' | sort -t. -k2 -n); do
-	jq -n --rawfile b "$G/comments/$f" --arg at "2026-11-25T${h}:00:00Z" --arg n "${f%.*}" --arg id "${f#*.}" \
-		'{user: {login: "tester"}, created_at: $at, issue_url: "https://x/\($n)", html_url: "https://x/\($n)#\($id)", body: $b}'
-	h=$((h + 1))
+# The comments the dispatcher wrote in the agents' name (team dispatch's section), as GitHub lists them: each one
+# dated from its own id, a minute apart per id from 2026-11-25 10:00 UTC, so the one written later is dated later
+# whatever order they are read in (the second one to dev #56 last). Never from an order sort gives them: uutils'
+# sort (Ubuntu 26.04) orders "<issue>.<id>" by the issue under -t. -k2 -n.
+for f in $(ls "$G/comments" | grep -E '^(56|57|58|63|64|65|69)\.'); do
+	jq -n --rawfile b "$G/comments/$f" --arg n "${f%.*}" --argjson id "${f#*.}" \
+		'{user: {login: "tester"}, created_at: (1795600800 + $id * 60 | todate), issue_url: "https://x/\($n)", html_url: "https://x/\($n)#\($id)", body: $b}'
 done | jq -s . >"$T/stuck-told.json"
 cp "$T/stuck-told.json" "$G/mentions.json"
 out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
@@ -3417,9 +3417,10 @@ told_listed() { printf '%s\n' "$out" | grep "^#$1 · $2 · " | grep -c -F "· Wr
 ok "each is listed, in the agent's name, with its cause" \
 	"$(told_listed 56 'dev #56' 'silent for 20m with nothing to wait for.') $(told_listed 57 'review #57' 'the model refused.') $(told_listed 58 'qa #58' 'API error.') $(told_listed 63 'dev #63' 'API error.') $(told_listed 64 'dev #64' 'waits for a permission: Bash.') $(told_listed 65 'dev #65' 'session stopped.') $(told_listed 69 'qa #69' 'session ended.') $(printf '%s\n' "$out" | wc -l | tr -d ' ')" \
 	"2 1 1 1 1 1 1 8"
-# The tech lead writes to each of those agents at 16:30: after each comment but the second one to dev #56.
-jq '. + ([.[] | {n: (.issue_url | sub(".*/"; "")), a: (.body | capture("^\\*\\*(?<a>[^*]+) → ").a)}] | unique
-	| map({user: {login: "tester"}, created_at: "2026-11-25T16:30:00Z", issue_url: "https://x/\(.n)", html_url: "https://x/\(.n)#answer", body: "**tech lead → \(.a)**\n\nCi sei?"}))' \
+# The tech lead writes to each of those agents 30 seconds before the second comment to dev #56: after each other one.
+jq '([.[] | select(.issue_url == "https://x/56") | .created_at | fromdate] | max - 30 | todate) as $at
+	| . + ([.[] | {n: (.issue_url | sub(".*/"; "")), a: (.body | capture("^\\*\\*(?<a>[^*]+) → ").a)}] | unique
+	| map({user: {login: "tester"}, created_at: $at, issue_url: "https://x/\(.n)", html_url: "https://x/\(.n)#answer", body: "**tech lead → \(.a)**\n\nCi sei?"}))' \
 	"$T/stuck-told.json" >"$G/mentions.json"
 out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
 ok "once the tech lead writes to the agent, its comment is not listed; one written after that write is" "$(printf '%s\n' "$out" | sed 's/ · .*//' | tr '\n' ' ')" "#56 "
