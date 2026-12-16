@@ -26,17 +26,19 @@ const (
 	Away   = "gone"
 )
 
-// Presence is what a machine announces every 10 seconds: who it is, its state and load, its Claude accounts,
-// for each repository it works on its live sessions and its checkout, the repositories whose path it cannot
-// host, and those without workspace trust there. A reader ignores what it does not know: the message only ever
-// grows.
+// Presence is what a machine announces every 10 seconds: who it is, its state and load (its GPU's too, when it
+// has one that can be read), its Claude accounts, for each repository it works on its live sessions and its
+// checkout, the repositories whose path it cannot host, and those without workspace trust there. A reader ignores
+// what it does not know: the message only ever grows.
 type Presence struct {
 	Machine    string     `json:"machine"`
 	Peer       string     `json:"peer"`
 	Version    string     `json:"version"`
-	State      string     `json:"state"` // on or paused
-	CPU        float64    `json:"cpu"`   // %
-	RAM        float64    `json:"ram"`   // %
+	State      string     `json:"state"`          // on or paused
+	CPU        float64    `json:"cpu"`            // %
+	RAM        float64    `json:"ram"`            // %
+	GPU        *float64   `json:"gpu,omitempty"`  // %, its GPU's use (GPU); absent when it has none that can be read
+	VRAM       *float64   `json:"vram,omitempty"` // %, its GPU's video memory in use; absent as GPU is
 	Accounts   []Account  `json:"accounts"`
 	Repos      []RepoLoad `json:"repos"`
 	CannotHost []string   `json:"cannot_host,omitempty"` // <owner>/<name>: the repositories whose path it cannot host

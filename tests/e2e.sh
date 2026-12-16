@@ -592,7 +592,14 @@ bootstrap | kickstart) runs ;;
 bootout) rm -f "$TT/service-active" ;;
 esac
 EOF
-chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/clessidra" "$T/bin/systemctl" "$T/bin/launchctl"
+# nvidia-smi fails, as with no NVIDIA driver: no daemon of the checks reads a GPU of this host's (the AMD ones
+# come from the folder each machine's TEAM_DRM names).
+cat >"$T/bin/nvidia-smi" <<'EOF'
+#!/bin/sh
+echo "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver." >&2
+exit 9
+EOF
+chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/clessidra" "$T/bin/systemctl" "$T/bin/launchctl" "$T/bin/nvidia-smi"
 : >"$T/service.log"
 # service_of <team>: the daemon's service as install.sh registers it (a systemd user unit and a launch agent, the
 # one of this platform counts), running that team.
@@ -2450,8 +2457,9 @@ ok "with no daemon running, team agents says so as team cluster does" "$code | $
 echo "== team daemon: three machines on one host, the scheduler places the issues on them"
 # Three daemons, each with its own state and data folders and machine name, its cycle a second long, any free
 # port, the loopback allowed (TEAM_LOOPBACK) and mDNS off: each finds the others at the addresses it is given
-# (TEAM_PEERS), all against the same fake GitHub. An SSH clone of test/repo comes from the local origin. The
-# default account's folder is in the one home of this host, logged in.
+# (TEAM_PEERS), all against the same fake GitHub. Each reads its AMD GPUs in a drm folder of its own (TEAM_DRM),
+# empty but on box-a. An SSH clone of test/repo comes from the local origin. The default account's folder is in
+# the one home of this host, logged in.
 M="$T/m"
 mkdir -p "$T/home/.claude"
 # as_machine <machine> <command...>: the command as on that machine, in its home when it has one ($M/<machine>/home,
@@ -2466,8 +2474,8 @@ as_machine() {
 # start_daemon <machine> [<peers>] [<cycle>]: that machine's daemon, detached, its minute <cycle> seconds long (1
 # by default), what it prints kept in daemon.out beside it.
 start_daemon() {
-	mkdir -p "$M/$1/state" "$M/$1/data"
-	as_machine "$1" env TEAM_PORT=0 TEAM_LOOPBACK=on TEAM_MDNS=off TEAM_PEERS="${2:-}" DAEMON_CYCLE="${3:-1}" \
+	mkdir -p "$M/$1/state" "$M/$1/data" "$M/$1/drm"
+	as_machine "$1" env TEAM_PORT=0 TEAM_LOOPBACK=on TEAM_MDNS=off TEAM_PEERS="${2:-}" DAEMON_CYCLE="${3:-1}" TEAM_DRM="$M/$1/drm" \
 		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/test/repo.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:test/repo.git" \
 		sh -c 'cd / && team daemon >>"$0" 2>&1 </dev/null & echo $!' "$M/$1/daemon.out" >"$M/$1/pid"
 }
@@ -2523,6 +2531,11 @@ trust "$HOME/.claude.json" "$M/box-a/repo"
 trust "$CLAUDE_CONFIG_DIR/.claude.json" "$M/box-a/repo"
 TLA=11111111-0000-0000-0000-00000000000a
 (cd "$M/box-a/repo" && as_machine box-a team role "$TLA" tech-lead >/dev/null)
+# box-a has an AMD GPU, as the amdgpu driver tells of it: 41% busy, 2 GiB of its 8 GiB of video memory in use.
+mkdir -p "$M/box-a/drm/card0/device"
+echo 41 >"$M/box-a/drm/card0/device/gpu_busy_percent"
+echo 2147483648 >"$M/box-a/drm/card0/device/mem_info_vram_used"
+echo 8589934592 >"$M/box-a/drm/card0/device/mem_info_vram_total"
 start_daemon box-a
 waits 20 eval 'dlog box-a | grep -q "on the members list as box-a"'
 gist=$(cut -f2 "$G/gists/list" 2>/dev/null | head -1)
@@ -2548,6 +2561,7 @@ ok "they agree on the scheduler: the machine with the lowest peer ID" "$(view bo
 ok "none of the others runs a repository's cycle: none has a session" "$(ls "$M/box-b/state/team/repos" "$M/box-c/state/team/repos" 2>/dev/null | grep -c test_repo)" "0"
 out=$(as_machine box-b team cluster list); code=$?
 ok "team cluster list: every machine, on, this one marked" "$code | $(printf '%s\n' "$out" | awk '{print $1, $2}' | tr '\n' '|') $(printf '%s\n' "$out" | grep '^box-b ' | grep -c ' here')" "0 | box-a on|box-b on|box-c on| 1"
+ok "team cluster list: box-a's GPU and VRAM after its CPU and RAM, from its presence; only CPU and RAM for box-c, which has no GPU" "$(printf '%s\n' "$out" | grep '^box-a ' | grep -c 'CPU [0-9]*% · RAM [0-9]*% · GPU 41% · VRAM 25%  ') $(printf '%s\n' "$out" | grep '^box-c ' | grep -c 'CPU [0-9]*% · RAM [0-9]*%  ') $(printf '%s\n' "$out" | grep '^box-c ' | grep -c 'GPU')" "1 1 0"
 
 # Three ready issues, in the queue at once: one on each machine, the least loaded first; each machine takes its own
 # and starts its developer, the two without the repository in the checkout at the path box-a announces, which is

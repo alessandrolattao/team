@@ -73,24 +73,27 @@ func TestTechLeadRepos(t *testing.T) {
 	}
 }
 
-// team cluster list: one line per machine, its columns aligned; the load only for a machine heard, since when
-// as a time today, as a date before.
+// team cluster list: one line per machine, its columns aligned; the load only for a machine heard, its GPU and
+// VRAM after its CPU and RAM when its presence carries them; since when as a time today, as a date before.
 func TestClusterLines(t *testing.T) {
 	now := time.Date(2026, 5, 10, 15, 0, 0, 0, time.Local)
+	gpu, vram, idle := 12.5, 30.4, 0.0
 	ms := []listed{
 		{Machine: "box-a", Status: cluster.On, Since: now.Add(-time.Hour).Unix(), Here: true, Scheduler: true,
 			Issues: []string{"repo#12", "repo#13"}, Presence: &cluster.Presence{CPU: 41.4, RAM: 62}},
-		{Machine: "nuc", Status: cluster.Away, Since: now.Add(-48 * time.Hour).Unix(), Presence: &cluster.Presence{CPU: 9}},
-		{Machine: "laptop-long", Status: cluster.Paused, Since: now.Add(-time.Minute).Unix(), Presence: &cluster.Presence{CPU: 3, RAM: 20.6},
+		{Machine: "nuc", Status: cluster.Away, Since: now.Add(-48 * time.Hour).Unix(), Presence: &cluster.Presence{CPU: 9, GPU: &gpu, VRAM: &vram}},
+		{Machine: "laptop-long", Status: cluster.Paused, Since: now.Add(-time.Minute).Unix(), Presence: &cluster.Presence{CPU: 3, RAM: 20.6, GPU: &gpu, VRAM: &vram},
 			NoTrust: []noTrust{{Repo: "acme/repo", Command: "cd /src/repo && claude"}, {Repo: "acme/other", Command: "cd /src/other && claude"}}},
+		{Machine: "rig", Status: cluster.On, Since: now.Add(-time.Hour).Unix(), Presence: &cluster.Presence{CPU: 7, RAM: 15, GPU: &idle, VRAM: &idle}},
 	}
 	got := clusterLines(ms, now)
 	want := []string{
-		"box-a        on since 14:00      CPU 41% · RAM 62%  repo#12 repo#13  here · scheduler",
-		"nuc          gone since May 8                       -",
-		"laptop-long  paused since 14:59  CPU 3% · RAM 21%   -",
+		"box-a        on since 14:00      CPU 41% · RAM 62%                      repo#12 repo#13  here · scheduler",
+		"nuc          gone since May 8                                           -",
+		"laptop-long  paused since 14:59  CPU 3% · RAM 21% · GPU 12% · VRAM 30%  -",
 		"  no trust on acme/repo: cd /src/repo && claude",
 		"  no trust on acme/other: cd /src/other && claude",
+		"rig          on since 14:00      CPU 7% · RAM 15% · GPU 0% · VRAM 0%    -",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("clusterLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

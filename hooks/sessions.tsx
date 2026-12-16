@@ -131,7 +131,7 @@ const CLUSTER_FRESH_S = 60
 const board = atom(
   { plugin: 'team', key: 'board' } as const,
   { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, cwdGone: '', updated: 0 },
-  { shape: 'board-9' },
+  { shape: 'board-10' },
 )
 
 // A developer's pane, refreshed with the board's rhythm.
@@ -600,11 +600,11 @@ function summaryRows(items: Item[], columns: number): Row[] | null {
 
 // What the CLUSTER box says of a machine: its status and since when, in its look (on green, paused yellow, gone
 // red), and its lines, each the list of its parts, always in this order, a line with nothing to show left out:
-// that status, here and scheduler; its CPU and RAM, none for a gone machine; this repository's issues on it,
-// being finished on a paused one, kept by a gone one; its checkout, its holder or free and who is queued, none
-// for a gone machine or one with no session of the repository; and, when it has no workspace trust on this
-// repository, that it gets none of its issues for that and where to look, team cluster list, which alone gives the
-// command: a short line a narrow box keeps readable.
+// that status, here and scheduler; its CPU and RAM, then its GPU and VRAM when its presence carries them, none
+// for a gone machine; this repository's issues on it, being finished on a paused one, kept by a gone one; its
+// checkout, its holder or free and who is queued, none for a gone machine or one with no session of the
+// repository; and, when it has no workspace trust on this repository, that it gets none of its issues for that and
+// where to look, team cluster list, which alone gives the command: a short line a narrow box keeps readable.
 type ClusterEntry = { name: string; status: string; look: Look; lines: string[][] }
 
 const STATUS_LOOKS: Record<string, Look> = { on: 'ok', paused: 'warn', gone: 'alert' }
@@ -622,7 +622,11 @@ function clusterEntries(cluster: BoardCluster, now: number): ClusterEntry[] {
     }
     const lines = [head]
     if (machine.status !== 'gone' && machine.cpu !== null && machine.ram !== null) {
-      lines.push([`CPU ${Math.round(machine.cpu)}%`, `RAM ${Math.round(machine.ram)}%`])
+      const load = [`CPU ${Math.round(machine.cpu)}%`, `RAM ${Math.round(machine.ram)}%`]
+      if (machine.gpu !== null && machine.vram !== null) {
+        load.push(`GPU ${Math.round(machine.gpu)}%`, `VRAM ${Math.round(machine.vram)}%`)
+      }
+      lines.push(load)
     }
     if (machine.issues.length > 0) {
       lines.push([`${ISSUES_ON[machine.status] ?? ''}${machine.issues.join(' ')}`])
@@ -735,6 +739,8 @@ type ClusterFile = {
     presence?: {
       cpu?: number
       ram?: number
+      gpu?: number
+      vram?: number
       repos?: {
         repo?: string
         sessions?: { role?: string; issue?: string; state?: string; stage?: string; since?: number }[]
@@ -778,6 +784,8 @@ async function clusterOf($: EngineInterface, root: string, repo: string, now: nu
       scheduler: member.scheduler === true,
       cpu: member.presence ? (member.presence.cpu ?? 0) : null,
       ram: member.presence ? (member.presence.ram ?? 0) : null,
+      gpu: member.presence?.gpu ?? null,
+      vram: member.presence?.vram ?? null,
       issues: numbers.map(issue => `#${issue}`),
       checkout: load ? { holder: load.checkout?.holder ?? '', queue: load.checkout?.queue ?? [] } : null,
       trust: (member.no_trust ?? []).find(entry => (entry.repo ?? '').toLowerCase() === repo.toLowerCase())?.command ?? '',

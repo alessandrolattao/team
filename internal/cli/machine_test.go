@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/alessandrolattao/team/internal/accounts"
@@ -109,6 +111,37 @@ func TestPresenceOfCannotHost(t *testing.T) {
 	p := presenceOf("box-a", nil, nil, nil, []string{"acme/widgets", "Solo/Away"}, []string{"acme/gadgets", "acme/widgets", "solo/away"})
 	if !slices.Equal(p.CannotHost, []string{"acme/widgets", "Solo/Away"}) || !slices.Equal(p.Untrusted, []string{"acme/gadgets"}) {
 		t.Errorf("cannot_host %v, untrusted %v", p.CannotHost, p.Untrusted)
+	}
+}
+
+// The presence carries the machine's GPU use and VRAM when it has a GPU that can be read, and neither field at
+// all when it has none: a reader then shows no GPU, as for a machine on an older plugin.
+func TestPresenceOfGPU(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no nvidia-smi
+	drm := t.TempDir()
+	t.Setenv("TEAM_DRM", drm)
+	encoded := func() string {
+		b, err := json.Marshal(presenceOf("box-a", nil, nil, nil, nil, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got := encoded(); strings.Contains(got, `"gpu"`) || strings.Contains(got, `"vram"`) {
+		t.Errorf("no GPU: %s", got)
+	}
+	dev := filepath.Join(drm, "card0", "device")
+	if err := os.MkdirAll(dev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"gpu_busy_percent": "0\n", "mem_info_vram_used": "1073741824\n", "mem_info_vram_total": "4294967296\n"} {
+		if err := os.WriteFile(filepath.Join(dev, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := encoded(); !strings.Contains(got, `"gpu":0,"vram":25,`) {
+		t.Errorf("an AMD card, idle: %s", got)
 	}
 }
 

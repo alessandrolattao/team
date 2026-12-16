@@ -43,6 +43,10 @@ export type BoardMachine = {
   // CPU and RAM in use, in %; null for a machine never heard.
   cpu: number | null
   ram: number | null
+  // Its GPU's use and video memory in use, in %; null for a machine whose presence carries none (no GPU that can
+  // be read, an older plugin, never heard).
+  gpu: number | null
+  vram: number | null
   // This repository's issues on it, "#42", in their order.
   issues: string[]
   // This repository's main checkout there, its holder ('' when free) and who waits for it, as their addresses

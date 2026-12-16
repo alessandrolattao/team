@@ -36,10 +36,11 @@ func noDaemon(err error) string {
 // clusterCmd is the cluster of the team's machines: one daemon per machine (team daemon), for every
 // repository. From any machine of the cluster:
 //
-//	team cluster list                  each machine: on, paused or gone (and since when), its CPU and RAM, its
-//	                                   developers' issues; here marks this machine, scheduler the one that runs it;
-//	                                   under it, each repository without workspace trust there, with the command
-//	                                   that gives it, run there
+//	team cluster list                  each machine: on, paused or gone (and since when), its CPU and RAM (and
+//	                                   its GPU and VRAM, when it has a GPU that can be read), its developers'
+//	                                   issues; here marks this machine, scheduler the one that runs it; under it,
+//	                                   each repository without workspace trust there, with the command that gives
+//	                                   it, run there
 //	team cluster pause [<machine>]     the machine gets no new issue from the scheduler (team start-dev --on still
 //	                                   starts one there); its sessions finish their work (this machine when none
 //	                                   is named); a restart keeps it paused
@@ -104,19 +105,26 @@ func machineStatus(m listed, now time.Time) string {
 	return m.Status + " since " + at.Format("Jan 2")
 }
 
-// clusterLines are the lines of team cluster list, one per machine, its columns aligned, and under it one per
-// repository without workspace trust there, with the command that gives it, run there:
+// percent is a load in %, rounded to a whole number: "41%".
+func percent(f float64) string { return strconv.FormatFloat(f, 'f', 0, 64) + "%" }
+
+// clusterLines are the lines of team cluster list, one per machine, its columns aligned (its load: its CPU and
+// RAM, then its GPU and VRAM when its presence carries them), and under it one per repository without workspace
+// trust there, with the command that gives it, run there:
 //
-//	box-1a2b     on                 CPU 41% · RAM 62%  team#283  here · scheduler
-//	nuc-9f30     gone since 14:05                      team#281
+//	box-1a2b     on                 CPU 41% · RAM 62% · GPU 12% · VRAM 30%  team#283  here · scheduler
+//	nuc-9f30     gone since 14:05                                           team#281
 //	  no trust on acme/team: [ -d /src/team ] || git clone git@github.com:acme/team.git /src/team; cd /src/team && claude
 func clusterLines(ms []listed, now time.Time) []string {
 	rows := make([][]string, 0, len(ms))
 	for _, m := range ms {
 		status := machineStatus(m, now)
 		load := ""
-		if m.Presence != nil && m.Status != cluster.Away {
-			load = "CPU " + strconv.FormatFloat(m.Presence.CPU, 'f', 0, 64) + "% · RAM " + strconv.FormatFloat(m.Presence.RAM, 'f', 0, 64) + "%"
+		if p := m.Presence; p != nil && m.Status != cluster.Away {
+			load = "CPU " + percent(p.CPU) + " · RAM " + percent(p.RAM)
+			if p.GPU != nil && p.VRAM != nil {
+				load += " · GPU " + percent(*p.GPU) + " · VRAM " + percent(*p.VRAM)
+			}
 		}
 		var marks []string
 		if m.Here {
