@@ -2240,6 +2240,19 @@ rm -f "$T/bg-stdin"
 rm -rf "$RV"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 
+echo "== a tech lead resumed without its record registers again, with the command the hooks module runs"
+# Its folder gone (revive.sh removes those of the sessions stopped before a restart), the user resumes it by hand:
+# the hooks module finds in its transcript that it was started as the tech lead and runs team role from the
+# folder the session runs in (hooks/stuck.test.tsx). A state folder of its own: no other tech lead here.
+AG="$T/again"
+TLG=11111111-0000-0000-0000-0000000000a7
+mkdir -p "$AG"
+out=$(cd "$ROOT" && XDG_STATE_HOME="$AG" team role "$TLG" tech-lead); code=$?
+ok "registered again under its own id, on the main checkout, the repository's tech lead" \
+	"$code | $out | $(jq -r '[.role, .repo, .state] | join(" ")' "$AG/team/sessions/$TLG/status") | $(cat "$AG/team/sessions/$TLG/cwd")" \
+	"0 | repo · tech lead | tech-lead test/repo working | $ROOT"
+rm -rf "$AG"
+
 echo "== team start-dev --here: the developer of an issue the scheduler placed on this machine"
 cd "$ROOT" || exit 1
 git -C "$ROOT" branch -q 44-new-thing

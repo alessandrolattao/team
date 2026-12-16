@@ -13,7 +13,11 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //   - a turn that starts means working; one that ends on an error, or a session silent for 20 minutes
 //     while it should be working, means stuck. A done session is left as it is: done is final. A wait
 //     recorded during a turn (`resume_to`: the one a woken session waited in, or one team comment wrote)
-//     shows from when the turn ends, unless a `team` command set a state after it.
+//     shows from when the turn ends, unless a `team` command set a state after it. The error a turn ended on
+//     is read in the session's transcript, Claude Code's record of it: the usage limit, which the dispatcher
+//     does not tell the tech lead of, or an API error, which it does (readError).
+//   - a session started as a repository's tech lead that starts or resumes with no record of the plugin
+//     registers again (registerAgain), read from Claude Code's records of it, never from its conversation.
 //   - it writes `alive` every minute (the heartbeat the `team` commands and team hook revive read) and `idle`, when
 //     the last turn ended, empty during a turn.
 //   - it writes `version`, the plugin version it loaded at session start, once the session's folder has a
@@ -91,6 +95,26 @@ const LIMIT_WAKE = 'The usage limit has reset: go on where you stopped.'
 // A session stopped on the usage limit with no reset found for the stop is woken this long after it: the
 // longest the 5-hour window lasts.
 const LIMIT_LONGEST_S = 5 * 60 * 60
+// The stuck detail of a turn that ended on an error, until the error is read in the session's transcript
+// (readError), then the usage limit or an API error: the dispatcher tells the tech lead of an API error, not of
+// the other two.
+const ERROR_UNREAD = 'API error or usage limit'
+const USAGE_LIMIT = 'usage limit'
+const API_ERROR = 'API error'
+// An API error entry of the transcript stamped this close to the failure is the failure's own.
+const ERROR_ENTRY_S = 60
+// With no such entry this long after the failure, the cause is an API error.
+const ERROR_ENTRY_WAIT_S = 120
+// The bytes read at each end of a transcript for its records: the newest entries at its end, the first ones at
+// its start. The engine reads at most 4 MiB at once.
+const TRANSCRIPT_PART_BYTES = 256 * 1024
+// The name the plugin gives a repository's tech lead (team role, /rename): "<repository> · tech lead".
+const TECH_LEAD_NAME = /^[^·]+ · tech lead$/
+// The tech lead's skill, as Claude Code records its invocation in the transcript: a user entry whose content is
+// the command's record, `<command-message>team:tech-lead</command-message>` then this.
+const TECH_LEAD_SKILL = '<command-name>/team:tech-lead</command-name>'
+// team role gets this long to register a tech lead again.
+const ROLE_MS = 30000
 // A tech lead the user comes back to after this long hears that its inbox holds messages.
 const INBOX_PAUSE_S = 15 * 60
 const EXPECT_MS = 15000
@@ -1478,6 +1502,11 @@ async function tick($: EngineInterface): Promise<void> {
         status = await readStatus($, folder)
       }
     }
+    // A turn that ended on an error Claude Code has not recorded yet in the transcript: read again (readError).
+    if (status.state === 'stuck' && status.detail === ERROR_UNREAD) {
+      await readError($, folder)
+      status = await readStatus($, folder)
+    }
     if (role === 'tech-lead') {
       if (tickNumber % BOARD_EVERY_TICKS === 0 && status.repo) {
         await refreshBoard($, status.repo)
@@ -2086,8 +2115,96 @@ async function limitWake($: EngineInterface, folder: string, now: number): Promi
 
 async function failedTurn($: EngineInterface, reason: string): Promise<void> {
   const folder = await folderOf($)
-  if ((await readText($, `${folder}/role`)) !== '') {
-    await setState($, folder, 'stuck', reason === 'refusal' ? 'the model refused' : 'API error or usage limit')
+  if ((await readText($, `${folder}/role`)) === '') {
+    return
+  }
+  if (reason === 'refusal') {
+    await setState($, folder, 'stuck', 'the model refused')
+    return
+  }
+  await setState($, folder, 'stuck', ERROR_UNREAD)
+  await readError($, folder)
+}
+
+// An entry of the session's transcript, as Claude Code writes it, one JSON object per line: what is read of it.
+type TranscriptEntry = {
+  type?: string
+  timestamp?: string
+  isApiErrorMessage?: boolean
+  error?: string
+  customTitle?: string
+  message?: { role?: string; content?: unknown }
+}
+
+// The entries of a part of the session's transcript, its first bytes or its last ones (`atEnd`), in the order
+// written: the lines there that are whole JSON objects. None when the session keeps no transcript here or it
+// cannot be read.
+async function transcriptPart($: EngineInterface, atEnd: boolean): Promise<TranscriptEntry[]> {
+  try {
+    const { transcriptPath } = await $.session.info()
+    if (transcriptPath === '') {
+      return []
+    }
+    const { size } = await $.fs.stat(transcriptPath)
+    const offset = atEnd ? Math.max(0, size - TRANSCRIPT_PART_BYTES) : 0
+    const text = await $.fs.read(transcriptPath, { offset, length: Math.min(TRANSCRIPT_PART_BYTES, size - offset) })
+    const entries: TranscriptEntry[] = []
+    for (const line of text.split('\n')) {
+      try {
+        const entry: unknown = JSON.parse(line)
+        if (typeof entry === 'object' && entry !== null && !Array.isArray(entry)) {
+          entries.push(entry as TranscriptEntry)
+        }
+      } catch {
+        // A line the part cuts, or an empty one.
+      }
+    }
+    return entries
+  } catch {
+    return []
+  }
+}
+
+// Tells apart the error a turn ended on (ERROR_UNREAD) from Claude Code's own record of it, the last assistant
+// entry of the transcript: an API error (`isApiErrorMessage`) stamped within ERROR_ENTRY_S of the failure (the
+// stuck state's since) is the failure's, `rate_limit` the usage limit, any other an API error. Not written yet,
+// it is read again at the next tick; still none ERROR_ENTRY_WAIT_S after the failure, it is an API error.
+async function readError($: EngineInterface, folder: string): Promise<void> {
+  const status = await readStatus($, folder)
+  if (status.state !== 'stuck' || status.detail !== ERROR_UNREAD) {
+    return
+  }
+  const failed = status.since ?? 0
+  const last = (await transcriptPart($, true)).filter(entry => entry.type === 'assistant').pop()
+  const stamped = Math.floor(Date.parse(last?.timestamp ?? '') / 1000)
+  if (last?.isApiErrorMessage === true && Math.abs(stamped - failed) <= ERROR_ENTRY_S) {
+    await setState($, folder, 'stuck', last.error === 'rate_limit' ? USAGE_LIMIT : API_ERROR)
+    return
+  }
+  if (Math.floor((await $.clock.now()) / 1000) - failed >= ERROR_ENTRY_WAIT_S) {
+    await setState($, folder, 'stuck', API_ERROR)
+  }
+}
+
+// A session started as a repository's tech lead that starts or resumes with no record of the plugin (its folder
+// gone) registers again, as team role <id> tech-lead does at the skill's start, so the scheduler reads its
+// repository's queue again at once. Whether it was started as one is read from what Claude Code recorded of it,
+// never from the conversation: the last name it was given is the one the plugin gives a tech lead, or the
+// tech lead's skill was invoked in it.
+async function registerAgain($: EngineInterface, cwd: string): Promise<void> {
+  const end = await transcriptPart($, true)
+  const title = end.filter(entry => entry.type === 'custom-title').pop()?.customTitle ?? ''
+  const isSkill = (entries: TranscriptEntry[]) =>
+    entries.some(entry => {
+      const content = entry.message?.content
+      return entry.type === 'user' && typeof content === 'string' && content.startsWith('<command-message>') && content.includes(TECH_LEAD_SKILL)
+    })
+  if (!TECH_LEAD_NAME.test(title) && !isSkill(end) && !isSkill(await transcriptPart($, false))) {
+    return
+  }
+  const ran = await $.process.run(['team', 'role', await $.session.id(), 'tech-lead'], { cwd, timeoutMs: ROLE_MS })
+  if (ran.exitCode !== 0) {
+    $.ui.log(`team: register the tech lead again: ${(ran.stderr || ran.stdout).trim()}`)
   }
 }
 
@@ -2116,6 +2233,9 @@ export const register: Register = on => {
     // reload to it, the session is told to read its role's rules again.
     await versionOf($)
     const folder = await folderOf($)
+    if (!isReload && (await readText($, `${folder}/role`)) === '') {
+      await registerAgain($, e.cwd).catch(err => $.ui.log(`team: register the tech lead again: ${String(err)}`))
+    }
     const role = await readText($, `${folder}/role`)
     if (role !== '') {
       await noteVersion($, folder)
