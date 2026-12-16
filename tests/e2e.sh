@@ -240,10 +240,12 @@ case "$*" in
 # GitHub merges the head it is told, when it is the pull request's, the way asked: a merge commit, one commit squashed
 # or the commits rebased on main, by its own clone; the merge commit in merged-92, the way in way-92. With merge-fails
 # it fails to answer, nothing merged; with merge-unmarked the merge lands, gh fails and GitHub has not marked it; with
-# merge-queued it is only queued.
+# merge-queued it is only queued; with merge-blocked the base branch's policy refuses it, as a ruleset that asks for
+# review threads to be resolved does while one is open.
 "pr merge 92 --"*" --match-head-commit "*)
 	[ ! -f "$G/merge-fails" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	[ "$6" = "$(git -C "$TT/test/repo.git" rev-parse refs/heads/91-flow)" ] || { echo "head moved" >&2; exit 1; }
+	[ ! -f "$G/merge-blocked" ] || { echo "Pull request test/repo#92 is not mergeable: the base branch policy prohibits the merge." >&2; exit 1; }
 	[ ! -f "$G/merge-queued" ] || exit 0
 	b=$(cat "$G/base-92" 2>/dev/null || echo main)
 	l() { git -C "$TT/landed" -c user.email=t@t -c user.name=t "$@"; }
@@ -322,6 +324,12 @@ case "$*" in
 		echo "gh: Could not resolve to an Organization with the login of 'test'." >&2
 		exit 1 ;;
 	*setIssueFieldValue*) echo "$*" >>"$G/field-sets"; echo '{}' ;;
+	# The review threads of pull request 92, through the caller's --jq filter: the nodes in threads-92, none
+	# without it; with threads-broken, they cannot be read.
+	*reviewThreads*)
+		[ ! -f "$G/threads-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+		J=$(jq -c '{data: {repository: {pullRequest: {reviewThreads: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: .}}}}}' "$G/threads-92" 2>/dev/null ||
+			echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}') answer "$@" ;;
 	*planningStatuses*) echo '[{"id":"S_TODO","name":"Todo"},{"id":"S_PROG","name":"In progress"},{"id":"S_REV","name":"In review"}]' ;;
 	# The status set, in status-last and in status-<n> for its issue.
 	*setIssueStatus*)
@@ -2098,6 +2106,26 @@ touch "$G/merge-fails"
 out=$(merge92); code=$?
 ok "nothing merged: it fails with gh's error, the branch where it was" "$code | $out | $(branch91)" "1 | HTTP 502: Bad Gateway | 1"
 rm -f "$G/merge-fails"
+# A ruleset that asks for review threads to be resolved: GitHub refuses the merge while one is open.
+touch "$G/merge-blocked"
+thread() { printf '{"isResolved":%s,"comments":{"nodes":[{"url":"https://github.com/test/repo/pull/92#discussion_r%s"}]}}' "$1" "$2"; }
+printf '[%s,%s,%s]\n' "$(thread false 101)" "$(thread true 102)" "$(thread false 103)" >"$G/threads-92"
+out=$(merge92); code=$?
+ok "refused with two review threads not resolved: it names both, the link of each one's first comment" "$code | $out | $(way) $(branch91)" "1 | NOT MERGED: 2 review threads are not resolved
+https://github.com/test/repo/pull/92#discussion_r101
+https://github.com/test/repo/pull/92#discussion_r103 | not-merged 1"
+printf '[%s]\n' "$(thread false 104)" >"$G/threads-92"
+out=$(merge92); code=$?
+ok "one: named the same way" "$code | $out" "1 | NOT MERGED: 1 review thread is not resolved
+https://github.com/test/repo/pull/92#discussion_r104"
+printf '[%s,%s]\n' "$(thread true 101)" "$(thread true 103)" >"$G/threads-92"
+out=$(merge92); code=$?
+ok "refused with every review thread resolved: GitHub's words, as before" "$code | $out | $(way) $(branch91)" "1 | Pull request test/repo#92 is not mergeable: the base branch policy prohibits the merge. | not-merged 1"
+printf '[%s]\n' "$(thread false 101)" >"$G/threads-92"
+touch "$G/threads-broken"
+out=$(merge92); code=$?
+ok "review threads that cannot be read: GitHub's words" "$code | $out | $(way)" "1 | Pull request test/repo#92 is not mergeable: the base branch policy prohibits the merge. | not-merged"
+rm -f "$G/merge-blocked" "$G/threads-92" "$G/threads-broken"
 touch "$G/merge-queued"
 out=$(merge92); code=$?
 ok "gh answers and the pull request is not merged: said, the branch where it was" "$code $(printf '%s' "$out" | grep -c '^NOT MERGED: gh pr merge answered, but GitHub has not merged #92') $(branch91)" "1 1 1"

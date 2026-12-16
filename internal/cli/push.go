@@ -369,12 +369,14 @@ func awaitChecks(io run.IO, pr string, start, pending int, look func() (string, 
 // The method is the one the repository's own instructions ask for (--rebase, --squash); without one, a merge
 // commit when the repository allows it, else the method it allows.
 // When gh pr merge fails, the merge may have landed all the same (GitHub failing to answer during an incident):
-// its merge commit says so (repo.MergeCommitOf), and it goes on as after a merge. With none it fails, with gh's
-// error. Once merged, the pull request's branch is deleted on the remote, through GitHub's API
-// (repo.DeleteBranch), only when the pull request comes from this repository (isCrossRepository false): a
-// fork's branch is the fork's, and a branch of ours with its name is not the one merged. When the deletion
-// fails, one line says the work is on the branch it merged into at the merge commit, and how to delete the
-// branch.
+// its merge commit says so (repo.MergeCommitOf), and it goes on as after a merge. With none, GitHub refused it:
+// when the pull request has review threads that are not resolved (repo.OpenThreads), as a ruleset that asks for
+// their resolution refuses, it refuses naming them, how many and the link of each one's first comment, one per
+// line; otherwise it fails, with gh's error. Once merged, the pull request's branch is deleted on the remote,
+// through GitHub's API (repo.DeleteBranch), only when the pull request comes from this repository
+// (isCrossRepository false): a fork's branch is the fork's, and a branch of ours with its name is not the one
+// merged. When the deletion fails, one line says the work is on the branch it merged into at the merge commit,
+// and how to delete the branch.
 // The session's status keeps the pull request merged: team done tells the tech lead, team main-ci says how its
 // run went. Its stage is pushing while it waits for the checks and merges, CI once merged. Then run team main-ci <pr> --wait in the background: it follows the CI and deploy of the merge
 // commit.
@@ -508,8 +510,17 @@ func merge(io run.IO, args []string) error {
 	}
 
 	// Only the head that was reviewed and checked: a push in between makes GitHub refuse the merge.
-	failed := proc.Cmd{Dir: io.Cwd, Env: gh.Env(nil), Stdout: io.Out, Stderr: io.Err}.Run("gh", "pr", "merge", pr, "--"+method, "--match-head-commit", head).Code
+	merging := proc.Cmd{Dir: io.Cwd, Env: gh.Env(nil), Stdout: io.Out}.Run("gh", "pr", "merge", pr, "--"+method, "--match-head-commit", head)
+	failed := merging.Code
 	sha, read := r.MergeCommitOf(pr, base, head)
+	if sha == "" && failed != 0 {
+		// GitHub refused it: review threads not resolved are named, as checks not green are; any other refusal
+		// in GitHub's words.
+		if open, ok := r.OpenThreads(pr); ok && len(open) > 0 {
+			return refuse(threadsNotResolved(open))
+		}
+	}
+	io.ErrRaw(merging.Stderr)
 	if sha == "" {
 		if failed != 0 {
 			return run.Exit(failed)
@@ -559,4 +570,19 @@ func merge(io run.IO, args []string) error {
 	}
 	io.Println("next: team main-ci " + pr + " --wait, in the background")
 	return run.Status(code)
+}
+
+// threadsNotResolved is why team merge refuses a pull request whose review threads are not all resolved: how
+// many, then the link of each one's first comment, one per line.
+func threadsNotResolved(open []string) string {
+	why := strconv.Itoa(len(open)) + " review threads are not resolved"
+	if len(open) == 1 {
+		why = "1 review thread is not resolved"
+	}
+	for _, link := range open {
+		if link != "" {
+			why += "\n" + link
+		}
+	}
+	return why
 }

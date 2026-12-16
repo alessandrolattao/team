@@ -651,6 +651,25 @@ func (r *Repo) MergeCommitOf(pr, base, head string) (string, bool) {
 	return sha, true
 }
 
+// OpenThreads are the pull request's review threads that are not resolved, one per thread: the link of its first
+// comment, "" for one with none. Read with GitHub's GraphQL API (reviewThreads { isResolved }), every page. ok is
+// false when they cannot be read.
+func (r *Repo) OpenThreads(pr string) ([]string, bool) {
+	owner, name, _ := strings.Cut(r.Full, "/")
+	const query = `query($o: String!, $n: String!, $p: Int!, $endCursor: String) { repository(owner: $o, name: $n) {
+	pullRequest(number: $p) { reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor }
+		nodes { isResolved comments(first: 1) { nodes { url } } } } } } }`
+	res := gh.Run(r.IO.Cwd, "api", "graphql", "--paginate", "-f", "query="+query, "-F", "o="+owner, "-F", "n="+name, "-F", "p="+pr,
+		"--jq", `.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not) | .comments.nodes[0].url // ""`)
+	if !res.OK() {
+		return nil, false
+	}
+	if res.Stdout == "" {
+		return nil, true
+	}
+	return strings.Split(strings.TrimSuffix(res.Stdout, "\n"), "\n"), true
+}
+
 // URI is the text percent-encoded as jq's @uri does: every byte but A-Z, a-z, 0-9, -, _, . and ~.
 func URI(s string) string {
 	var b strings.Builder
