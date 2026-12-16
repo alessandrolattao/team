@@ -131,7 +131,7 @@ const CLUSTER_FRESH_S = 60
 const board = atom(
   { plugin: 'team', key: 'board' } as const,
   { repo: '', rows: [], summary: null, cluster: { running: false, machines: [] }, cwdGone: '', updated: 0 },
-  { shape: 'board-10' },
+  { shape: 'board-11' },
 )
 
 // A developer's pane, refreshed with the board's rhythm.
@@ -747,7 +747,7 @@ type ClusterFile = {
       vram?: number
       repos?: {
         repo?: string
-        sessions?: { role?: string; issue?: string; state?: string; stage?: string; since?: number }[]
+        sessions?: { role?: string; issue?: string; state?: string; stage?: string; since?: number; detail?: string }[]
         checkout?: { holder?: string; queue?: string[] }
       }[]
     }
@@ -808,6 +808,7 @@ async function clusterOf($: EngineInterface, root: string, repo: string, now: nu
         role,
         state: session.state ?? 'working',
         stage: session.stage ?? '',
+        detail: session.state === 'stuck' ? (session.detail ?? '') : '',
         since: session.since ?? 0,
         machine: name,
       })
@@ -845,6 +846,7 @@ async function refreshBoard($: EngineInterface, repo: string): Promise<void> {
       role: status.role,
       state: status.state ?? 'working',
       stage: status.stage ?? '',
+      detail: status.state === 'stuck' ? (status.detail ?? '') : '',
       since: status.since ?? 0,
       machine: here,
     })
@@ -2254,13 +2256,16 @@ export const register: Register = on => {
     const bottom = summaryRows(items, columns)
     const machines = clusterRows(data.cluster, columns, now)
     // The agents' columns, aligned across the groups: each name on the background of its state, then its stage,
-    // how long it has been in its state and its machine.
+    // how long it has been in its state and its machine; a stuck one's row ends with what it is stuck on.
     const ages = new Map(data.rows.map(row => [row.id, row.since > 0 ? age(row.since, now) : '']))
     const nameWidth = Math.max(0, ...data.rows.map(row => [...row.label].length))
     const stageWidth = Math.max(0, ...data.rows.map(row => row.stage.length))
     const ageWidth = Math.max(0, ...[...ages.values()].map(text => text.length))
     const restOf = (row: BoardRow) =>
-      `${' '.repeat(nameWidth - [...row.label].length)}  ${[...(stageWidth > 0 ? [row.stage.padEnd(stageWidth)] : []), (ages.get(row.id) ?? '').padStart(ageWidth), row.machine].join('  ')}`.trimEnd()
+      [
+        `${' '.repeat(nameWidth - [...row.label].length)}  ${[...(stageWidth > 0 ? [row.stage.padEnd(stageWidth)] : []), (ages.get(row.id) ?? '').padStart(ageWidth), row.machine].join('  ')}`.trimEnd(),
+        ...(row.detail !== '' ? [row.detail] : []),
+      ].join('  ')
     const version = await versionOf($)
     const newer = await read($, latest)
     const footer = version === '' ? 'team' : `team ${version}`

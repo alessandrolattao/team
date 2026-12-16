@@ -25,12 +25,12 @@ const ago = (minutes: number) => NOW - minutes * 60
 const BOARD: Board = {
   repo: 'acme/widgets',
   rows: [
-    { id: 'a', label: 'tech lead', role: 'tech-lead', state: 'you', stage: '', since: ago(4), machine: 'fedora-1a2b' },
-    { id: 'b', label: 'dev #283', role: 'dev', state: 'working', stage: 'in progress', since: ago(18), machine: 'fedora-1a2b' },
-    { id: 'c', label: 'dev #284', role: 'dev', state: 'others', stage: 'testing', since: ago(3), machine: 'ryzen-7c1e' },
-    { id: 'd', label: 'dev #286', role: 'dev', state: 'working', stage: 'testing', since: ago(31), machine: 'ryzen-7c1e' },
-    { id: 'e', label: 'review #280', role: 'review', state: 'working', stage: 'code review', since: ago(6), machine: 'ryzen-7c1e' },
-    { id: 'f', label: 'qa #279', role: 'qa', state: 'stuck', stage: 'QA', since: ago(22), machine: 'thinkpad-x1' },
+    { id: 'a', label: 'tech lead', role: 'tech-lead', state: 'you', stage: '', detail: '', since: ago(4), machine: 'fedora-1a2b' },
+    { id: 'b', label: 'dev #283', role: 'dev', state: 'working', stage: 'in progress', detail: '', since: ago(18), machine: 'fedora-1a2b' },
+    { id: 'c', label: 'dev #284', role: 'dev', state: 'others', stage: 'testing', detail: '', since: ago(3), machine: 'ryzen-7c1e' },
+    { id: 'd', label: 'dev #286', role: 'dev', state: 'working', stage: 'testing', detail: '', since: ago(31), machine: 'ryzen-7c1e' },
+    { id: 'e', label: 'review #280', role: 'review', state: 'working', stage: 'code review', detail: '', since: ago(6), machine: 'ryzen-7c1e' },
+    { id: 'f', label: 'qa #279', role: 'qa', state: 'stuck', stage: 'QA', detail: 'session ended', since: ago(22), machine: 'thinkpad-x1' },
   ],
   summary: { developers: '3 at work', queue: '1 ready · 3 backlog · next #285', ci: 'no runs', usage5h: { text: '93% · runs out 12:45', alt: '93% · resets 14:00', tone: 'alert' }, usage7d: { text: '11% · lasts', alt: '', tone: 'ok' } },
   cluster: {
@@ -52,7 +52,7 @@ function stored(on: On, newer = '', data: Board = BOARD): void {
   on('state.get', (_$, e) => ({
     value:
       e.key === 'board'
-        ? { value: { shape: 'board-10', value: data }, version: 1 }
+        ? { value: { shape: 'board-11', value: data }, version: 1 }
         : { value: e.key === 'model' ? 'claude-fable-5-2' : e.key === 'effort' ? 'xhigh' : newer, version: 1 },
   }))
 }
@@ -92,7 +92,7 @@ function dialog(lines: string[], title: string): string[] {
   return rows
 }
 
-test('one line per agent, grouped by state: its name on the color of its state, its stage, how long it has been in its state, its machine', async ($, on) => {
+test('one line per agent, grouped by state: its name on the color of its state, its stage, how long it has been in its state, its machine, what a stuck one is stuck on', async ($, on) => {
   stored(on)
   on('clock.now', () => ({ value: NOW * 1000 }))
   on('fs.read', () => ({ value: '{"name":"team","version":"9.9.9"}' }))
@@ -118,7 +118,7 @@ test('one line per agent, grouped by state: its name on the color of its state, 
   expect(after('dev #286')).toBe(' dev #286      testing      31m  ryzen-7c1e')
   expect(after('review #280')).toBe(' review #280   code review   6m  ryzen-7c1e')
   expect(after('dev #284')).toBe(' dev #284      testing       3m  ryzen-7c1e')
-  expect(after('qa #279')).toBe(' qa #279       QA           22m  thinkpad-x1')
+  expect(after('qa #279')).toBe(' qa #279       QA           22m  thinkpad-x1  session ended')
   // The groups in their order, the agents in theirs.
   const order = ['WAITING ON YOU (1)', ' tech lead ', 'WORKING (3)', ' dev #283 ', ' dev #286 ', ' review #280 ', 'WAITING ON OTHERS (1)', ' dev #284 ', 'STUCK (1)', ' qa #279 ']
   expect(order.map(line => lines.indexOf(line))).toEqual([...order.map(line => lines.indexOf(line))].sort((a, b) => a - b))
@@ -307,11 +307,12 @@ test("a tech lead's board before the dispatcher wrote a summary says so, with no
 })
 
 // The cluster as the daemon writes it, cluster.json: the machines of the sketch, written at <updated>, this
-// repository's sessions on each, a tech lead on another machine too, a session of another repository, a GPU on
+// repository's sessions on each (a stuck one with what it is stuck on), a tech lead on another machine too, a
+// session of another repository, a GPU on
 // three of them (one gone, one an Intel GPU without video memory), and a machine without workspace trust on this
 // repository and another one.
 function clusterFile(updated: number): string {
-  const session = (role: string, issue: string, state: string, stage: string, minutes: number) => ({ role, issue, state, stage, since: ago(minutes) })
+  const session = (role: string, issue: string, state: string, stage: string, minutes: number, detail?: string) => ({ role, issue, state, stage, since: ago(minutes), detail })
   return JSON.stringify({
     updated,
     here: 'fedora-1a2b',
@@ -341,7 +342,7 @@ function clusterFile(updated: number): string {
       },
       {
         machine: 'thinkpad-x1', peer: 'p3', status: 'paused', since: ago(5),
-        presence: { cpu: 12, ram: 40, gpu: 7.4, repos: [{ repo: 'acme/widgets', sessions: [session('qa', '279', 'stuck', 'QA', 22)], checkout: { holder: 'qa #279' } }] },
+        presence: { cpu: 12, ram: 40, gpu: 7.4, repos: [{ repo: 'acme/widgets', sessions: [session('qa', '279', 'stuck', 'QA', 22, 'session ended')], checkout: { holder: 'qa #279' } }] },
       },
       // No workspace trust on this repository, nor on another one: the command for this one only.
       {
@@ -415,7 +416,7 @@ test("a tech lead's board reads the cluster the daemon wrote: the machines, and 
   }
   expect(after('dev #283')).toBe(' dev #283      in progress  18m  fedora-1a2b')
   expect(after('review #280')).toBe(' review #280   code review   6m  ryzen-7c1e')
-  expect(after('qa #279')).toBe(' qa #279       QA           22m  thinkpad-x1')
+  expect(after('qa #279')).toBe(' qa #279       QA           22m  thinkpad-x1  session ended')
   expect(after('tech lead')).toBe(' tech lead                   9m  fedora-1a2b')
   // No agent of the gone machine, nor of another repository.
   expect(lines.some(line => /#281|#9\b/.test(line) && !line.includes('║'))).toBe(false)
@@ -447,6 +448,21 @@ test("a tech lead's board reads the cluster the daemon wrote: the machines, and 
     '            see team cluster list',
     'zed-0001    gone',
   ])
+})
+
+// What a stuck agent of this machine is stuck on comes from its own folder; the detail of an agent in any other
+// state is not shown.
+test("a stuck agent of this machine: its row ends with what it is stuck on, from its folder; another one's detail is not shown", async ($, on) => {
+  const lines = await refreshed($, on, {
+    'cluster/cluster.json': clusterFile(NOW - 10),
+    'sessions/dev-283/status': JSON.stringify({ role: 'dev', repo: 'acme/widgets', issue: 283, state: 'stuck', stage: 'in progress', since: ago(18), detail: 'silent for 20m with nothing to wait for' }),
+  })
+  const after = (label: string) => {
+    const i = lines.indexOf(` ${label} `)
+    return `${lines[i]}${lines[i + 1]}`
+  }
+  expect(after('dev #283')).toBe(' dev #283      in progress  18m  fedora-1a2b  silent for 20m with nothing to wait for')
+  expect(after('tech lead')).toBe(' tech lead                   9m  fedora-1a2b')
 })
 
 test('a cluster.json older than a minute: the daemon does not run, so CLUSTER says so, and no agent of another machine is shown', async ($, on) => {

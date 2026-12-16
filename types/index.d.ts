@@ -10,6 +10,8 @@ export type BoardRow = {
   // The step of its issue's work, for a developer, a reviewer or a QA agent: in progress, testing, code review,
   // QA, pushing, CI; '' for the others.
   stage: string
+  // What a stuck one is stuck on ("silent for 20m with nothing to wait for", "session ended"); '' for the others.
+  detail: string
   // Since when it is in its state, in epoch seconds; 0 when not known.
   since: number
   // The machine it runs on, as the cluster names it; '' when the cluster is not known.
