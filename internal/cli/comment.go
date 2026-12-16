@@ -246,9 +246,9 @@ func comment(io run.IO, args []string) error {
 		}
 	}
 	// The sessions folder is this machine's: whether a developer of the issue runs on another machine is what the
-	// cluster's presence says (team agents), whatever the issue's take, released or not. With no daemon answering
-	// here, no other machine is known.
-	if ans, err := askDaemon(request{Op: "list"}, nudgeAsk); err == nil {
+	// cluster's presence says (team agents), whatever the issue's take, released or not. A daemon that restarts
+	// here is waited for; with none answering, no other machine is known.
+	if ans, err := askDaemon(io, request{Op: "list"}, nudgeAsk); err == nil {
 		if on := developerOn(r.Full, n, ans.Machines); on != "" {
 			io.Println("NOT READ HERE: no developer session of #" + n + " on this machine; its developer runs on " + on + ", whose daemon delivers it there.")
 			return nil

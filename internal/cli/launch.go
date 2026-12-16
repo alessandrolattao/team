@@ -244,7 +244,7 @@ func startDev(io run.IO, args []string) error {
 		if _, ok := fsx.Digits(issue); !ok {
 			return io.Fail(2, prog+": "+issue+": not an issue number")
 		}
-		ans, err := askDaemon(request{Op: "start", Repo: r.Full, Issue: issue, On: on}, assignWait+2*time.Minute)
+		ans, err := askDaemon(io, request{Op: "start", Repo: r.Full, Issue: issue, On: on}, assignWait+2*time.Minute)
 		if err != nil {
 			return io.Fail(1, noDaemon(err))
 		}

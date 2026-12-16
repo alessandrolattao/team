@@ -12,20 +12,75 @@ import (
 	"github.com/alessandrolattao/team/internal/run"
 )
 
-// askDaemon sends a request to this machine's daemon on its socket and reads its answer, within the time given.
-func askDaemon(req request, within time.Duration) (reply, error) {
-	var ans reply
-	c, err := net.DialTimeout("unix", clusterFile("daemon.sock"), 5*time.Second)
+// askDaemon sends a request to this machine's daemon on its socket and reads its answer, within the time given,
+// waiting for the daemon when it restarts (waitDaemon): team agents, team cluster list, pause and resume, team
+// start-dev, team comment's lookup of a developer on another machine.
+func askDaemon(io run.IO, req request, within time.Duration) (reply, error) {
+	c, err := waitDaemon(io, dialDaemon, daemonRestarting)
 	if err != nil {
-		return ans, err
+		return reply{}, err
 	}
+	return askOn(c, req, within)
+}
+
+// tellDaemon sends a request to this machine's daemon on its socket, best effort: it does not wait for a restart,
+// and the answer, read within the time given, is not used (a comment's nudge, team cluster remove's request to read
+// the members again).
+func tellDaemon(req request, within time.Duration) error {
+	c, err := dialDaemon()
+	if err != nil {
+		return err
+	}
+	_, err = askOn(c, req, within)
+	return err
+}
+
+// dialDaemon connects to this machine's daemon on its socket.
+func dialDaemon() (net.Conn, error) {
+	return net.DialTimeout("unix", clusterFile("daemon.sock"), 5*time.Second)
+}
+
+// askOn sends a request on a connection to the daemon and reads its answer, within the time given; it closes the
+// connection.
+func askOn(c net.Conn, req request, within time.Duration) (reply, error) {
+	var ans reply
 	defer func() { _ = c.Close() }()           // answered, or the error says why not
 	_ = c.SetDeadline(clock.Now().Add(within)) // a socket without deadlines still answers
 	if err := json.NewEncoder(c).Encode(req); err != nil {
 		return ans, err
 	}
-	err = json.NewDecoder(c).Decode(&ans)
+	err := json.NewDecoder(c).Decode(&ans)
 	return ans, err
+}
+
+// restartWait is how long a command waits for the daemon that restarts on this machine: RESTART_WAIT, in
+// seconds, for the tests.
+func restartWait() time.Duration { return envSeconds("RESTART_WAIT", 60) }
+
+// restartLook is how often a command waiting for the daemon's restart tries its socket again.
+const restartLook = time.Second
+
+// waitDaemon connects to the daemon with dial. When its socket does not answer and the daemon restarts on this
+// machine (restarting: one stops, or the service starts it again), it says so once on the error output and tries
+// again every restartLook, for up to restartWait; then, or when the command is told to stop, it gives the last
+// error, as dial gave it.
+func waitDaemon(io run.IO, dial func() (net.Conn, error), restarting func() bool) (net.Conn, error) {
+	c, err := dial()
+	if err == nil || !restarting() {
+		return c, err
+	}
+	wait := restartWait()
+	io.Errln("the daemon is restarting on this machine: waiting for it (up to " + strconv.Itoa(int(wait/time.Second)) + " seconds)")
+	until := clock.Now().Add(wait)
+	for clock.Now().Before(until) {
+		if clock.Sleep(io.Context(), restartLook) != nil {
+			return nil, err
+		}
+		if c, err = dial(); err == nil {
+			return c, nil
+		}
+	}
+	return nil, err
 }
 
 // noDaemon is the line that says the daemon does not answer on this machine.
@@ -56,7 +111,7 @@ func clusterCmd(io run.IO, args []string) error {
 	}
 	switch action {
 	case "list":
-		ans, err := askDaemon(request{Op: "list"}, 30*time.Second)
+		ans, err := askDaemon(io, request{Op: "list"}, 30*time.Second)
 		if err != nil {
 			return io.Fail(1, noDaemon(err))
 		}
@@ -64,7 +119,7 @@ func clusterCmd(io run.IO, args []string) error {
 			io.Println(l)
 		}
 	case "pause", "resume":
-		ans, err := askDaemon(request{Op: action, Machine: arg(args, 1)}, time.Minute)
+		ans, err := askDaemon(io, request{Op: action, Machine: arg(args, 1)}, time.Minute)
 		if err != nil {
 			return io.Fail(1, noDaemon(err))
 		}
@@ -85,7 +140,7 @@ func clusterCmd(io run.IO, args []string) error {
 			return io.Fail(1, machine+" is not on the members list")
 		}
 		// The daemon here reads the list again now; the others within a minute.
-		_, _ = askDaemon(request{Op: "members"}, 30*time.Second) // a daemon that does not run reads it when it starts
+		_ = tellDaemon(request{Op: "members"}, 30*time.Second) // a daemon that does not run reads it when it starts
 		io.Println(machine + " is off the members list: the machines stop talking to it within a minute")
 	default:
 		return io.Fail(2, "usage: team cluster list | pause [<machine>] | resume [<machine>] | remove <machine>")

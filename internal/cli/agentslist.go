@@ -41,7 +41,7 @@ var boardRoles = map[string]int{"tech-lead": 0, "dev": 1, "review": 2, "qa": 3, 
 //	  acme/api  dev #57    stuck    in progress  session ended  2h
 //	box-b  gone since 14:30
 func agentsList(io run.IO, _ []string) error {
-	ans, err := askDaemon(request{Op: "list"}, 30*time.Second)
+	ans, err := askDaemon(io, request{Op: "list"}, 30*time.Second)
 	if err != nil {
 		return io.Fail(1, noDaemon(err))
 	}

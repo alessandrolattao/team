@@ -46,7 +46,7 @@ func (n nudgeOf) valid() bool { return repo.IsRepoName(n.Repo) && issueNumber.Ma
 // repository wakes (their addresses: "tech lead", "dev #42"). It never fails nor waits for those machines: with
 // no daemon here, or none that answers, the minute's cycle of each machine wakes them.
 func nudge(full, issue string, addresses ...string) {
-	_, _ = askDaemon(request{Op: "nudge", Repo: full, Issue: issue, To: addresses}, nudgeAsk) // the cycle wakes them all the same
+	_ = tellDaemon(request{Op: "nudge", Repo: full, Issue: issue, To: addresses}, nudgeAsk) // the cycle wakes them all the same
 }
 
 // nudgeTargets are the machines on or paused whose presence lists one of those addresses of the repository, each

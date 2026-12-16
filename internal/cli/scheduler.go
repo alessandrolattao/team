@@ -134,7 +134,7 @@ func pushableRepos(repos []string, can func(full string) (pushable, known bool))
 	return kept, left
 }
 
-// schedule is one round of the scheduler.
+// schedule is one round of the scheduler. Told to stop, it reads no other repository's queue and places nothing.
 func (d *daemonState) schedule() {
 	machines := d.node.Table.All()
 	repos, left := pushableRepos(techLeadRepos(machines), repo.Pushable)
@@ -146,6 +146,9 @@ func (d *daemonState) schedule() {
 	}
 	rows := map[string][]queueRow{}
 	for _, full := range repos {
+		if d.ctx.Err() != nil {
+			return // told to stop: no other queue is read, nothing is placed
+		}
 		r, err := queueRowsOf(quiet(d.io, nil), full)
 		if err != nil {
 			d.say("scheduler: the queue of " + full + " cannot be read")
@@ -161,6 +164,9 @@ func (d *daemonState) schedule() {
 		if !ok || clock.Now().Sub(at) >= placedFor {
 			fresh = append(fresh, i)
 		}
+	}
+	if d.ctx.Err() != nil {
+		return // told to stop: the next round places them
 	}
 	placed, _ := cluster.Place(fresh, machines, d.knownRoots(), d.refusals(), clock.Now())
 	for _, a := range placed {

@@ -125,8 +125,13 @@ case "$*" in
 		jq -n -c --arg s "$src" '{hosts: {"github.com": [{state: "success", active: true, host: "github.com", login: "tester", tokenSource: $s, scopes: "gist, read:org, repo", gitProtocol: "ssh"}]}}'
 	fi ;;
 # The cluster's members list: the user's secret gists, in gists/ (gists/list: "<created_at>\t<id>\t<description>"
-# per gist; gists/<id>: its members.json). One write at a time, as GitHub does them.
+# per gist; gists/<id>: its members.json). One write at a time, as GitHub does them. With slow-<machine>, each read
+# of the list by that machine (TEAM_MACHINE) takes the seconds it holds, counted first in slow-<machine>.reads.
 "api --paginate gists?per_page=100 --jq "*)
+	if [ -n "${TEAM_MACHINE:-}" ] && [ -f "$G/slow-$TEAM_MACHINE" ]; then
+		echo read >>"$G/slow-$TEAM_MACHINE.reads"
+		sleep "$(cat "$G/slow-$TEAM_MACHINE")"
+	fi
 	J=$(jq -R -s -c 'split("\n") | map(select(. != "") | split("\t") | {created_at: .[0], id: .[1], description: .[2]})' "$G/gists/list" 2>/dev/null || echo '[]') answer "$@" ;;
 "api gists/"*" --jq "*)
 	f="$G/gists/${2#gists/}"
@@ -568,7 +573,9 @@ EOF
 # The service managers, for team daemon and install.sh: each call in service.log. A service started (enable --now,
 # restart, bootstrap, kickstart) is active (service-active) and runs the team its unit or launch agent names,
 # whose version it records as the daemon does (cluster/daemon.version), only later with service-slow; stopped,
-# it is not active. With systemd-quiet, systemd's user manager does not answer.
+# it is not active. With service-activating, it starts it again, none running: systemd's activating (the seconds
+# of RestartSec), launchd's launch agent loaded but not running. With systemd-quiet, systemd's user manager does
+# not answer.
 cat >"$T/bin/systemctl" <<'EOF'
 #!/bin/sh
 echo "systemctl $*" >>"$TT/service.log"
@@ -582,6 +589,8 @@ runs() {
 case "$*" in
 "--user daemon-reload") [ ! -f "$TT/systemd-quiet" ] ;;
 "--user is-active --quiet team.service") [ -f "$TT/service-active" ] ;;
+"--user is-active team.service")
+	if [ -f "$TT/service-active" ]; then echo active; elif [ -f "$TT/service-activating" ]; then echo activating; exit 3; else echo inactive; exit 3; fi ;;
 "--user enable --now team.service" | "--user restart team.service") runs ;;
 "--user disable --now team.service") rm -f "$TT/service-active" ;;
 esac
@@ -597,7 +606,8 @@ runs() {
 	"$bin" version >"$XDG_STATE_HOME/team/cluster/daemon.version" 2>/dev/null || true
 }
 case "$1" in
-print) [ -f "$TT/service-active" ] && echo "	state = running" ;;
+print)
+	if [ -f "$TT/service-active" ]; then echo "	state = running"; elif [ -f "$TT/service-activating" ]; then echo "	state = spawn scheduled"; else exit 113; fi ;;
 bootstrap | kickstart) runs ;;
 bootout) rm -f "$TT/service-active" ;;
 esac
@@ -2574,6 +2584,14 @@ out=$(team cluster list 2>&1); code=$?
 ok "with no daemon running, team cluster says so and how to start it" "$code | $(printf '%s' "$out" | grep -c 'team daemon start starts it')" "1 | 1"
 out=$(team agents 2>&1); code=$?
 ok "with no daemon running, team agents says so as team cluster does" "$code | $(printf '%s' "$out" | grep -c '^the daemon does not answer on this machine (.*): team daemon status says how it stands, team daemon start starts it$')" "1 | 1"
+# The service starts the daemon again, none running yet (systemd's RestartSec, launchd's respawn): starting. A
+# command that reaches the daemon says once that it waits for it (RESTART_WAIT: 2 seconds here, 60 by default),
+# then, none come, fails as with none.
+touch "$T/service-activating"
+ok "the service starts it again, none running yet: starting" "$(team daemon status)" "starting"
+out=$(RESTART_WAIT=2 team agents 2>&1); code=$?
+ok "team agents meanwhile says once that it waits for the daemon, then fails as with none" "$code | $(printf '%s\n' "$out" | grep -c '^the daemon is restarting on this machine: waiting for it (up to 2 seconds)$') $(printf '%s\n' "$out" | grep -c '^the daemon does not answer on this machine (.*): team daemon status says how it stands, team daemon start starts it$')" "1 | 1 1"
+rm -f "$T/service-activating"
 
 echo "== team daemon: three machines on one host, the scheduler places the issues on them"
 # Three daemons, each with its own state and data folders and machine name, its cycle a second long, any free
@@ -2662,7 +2680,7 @@ waits 20 eval 'dlog box-a | grep -q "on the members list as box-a"'
 gist=$(cut -f2 "$G/gists/list" 2>/dev/null | head -1)
 ok "the first machine puts itself on the members list, a secret gist" "$(jq -r '[.[].machine] | join(" ")' "$G/gists/$gist" 2>/dev/null) $(grep -c 'gists -X POST -f description=team cluster -F public=false ' "$G/rest.log")" "box-a 1"
 ok "with its peer ID, the public part of its key, which only it can read" "$(jq -r '.[0].peer' "$G/gists/$gist" | cut -c1-4) $(ls -l "$M/box-a/state/team/cluster/key" | cut -c1-10)" "12D3 -rw-------"
-# The socket comes after the members list (d.listen after d.start): waited for, as the board below.
+# The socket comes right after the daemon's lock, before its members list: waited for, as the board below.
 waits 20 test -S "$M/box-a/state/team/cluster/daemon.sock"
 ok "the socket the commands reach it on is the user's alone" "$(ls -l "$M/box-a/state/team/cluster/daemon.sock" | cut -c1-10)" "srw-------"
 waits 20 test -f "$M/box-a/state/team/repos/test_repo/board.json"
@@ -2690,6 +2708,35 @@ out=$(as_machine box-b team cluster list); code=$?
 ok "team cluster list: every machine, on, this one marked" "$code | $(printf '%s\n' "$out" | awk '{print $1, $2}' | tr '\n' '|') $(printf '%s\n' "$out" | grep '^box-b ' | grep -c ' here')" "0 | box-a on|box-b on|box-c on| 1"
 ok "team cluster list: box-a's GPU and VRAM after its CPU and RAM, from its presence; only CPU and RAM for box-c, which has no GPU" "$(printf '%s\n' "$out" | grep '^box-a ' | grep -c 'CPU [0-9]*% · RAM [0-9]*% · GPU 41% · VRAM 25%  ') $(printf '%s\n' "$out" | grep '^box-c ' | grep -c 'CPU [0-9]*% · RAM [0-9]*%  ') $(printf '%s\n' "$out" | grep '^box-c ' | grep -c 'GPU')" "1 1 0"
 ok "team cluster list: box-b's Intel GPU after its CPU and RAM, busy all the time, and no VRAM, as it has no video memory of its own" "$(printf '%s\n' "$out" | grep '^box-b ' | grep -c 'CPU [0-9]*% · RAM [0-9]*% · GPU 100%  ') $(printf '%s\n' "$out" | grep '^box-b ' | grep -c 'VRAM')" "1 0"
+
+# A restart of the daemon of a machine that does not schedule (rs), as an update does it: a SIGTERM during its cycle,
+# while its read of the members list takes 3 seconds (slow-<machine>).
+rs=box-c
+[ "$sched" != box-c ] || rs=box-b
+rsc="$M/$rs/state/team/cluster"
+echo 3 >"$G/slow-$rs"
+waits 20 test -s "$G/slow-$rs.reads"
+rpid=$(cat "$rsc/daemon.pid")
+kill -TERM "$rpid"
+out=$(as_machine "$rs" team agents 2>&1); code=$?
+ok "a daemon told to stop answers until it ends: team agents during its stop lists the three machines" "$code $(kill -0 "$rpid" 2>/dev/null && echo alive) $(printf '%s\n' "$out" | grep -c '^box-[abc] ')" "0 alive 3"
+# A daemon of an older version closes its socket at the signal: its process lives on, without it.
+rm -f "$rsc/daemon.sock"
+ok "team daemon status: stopping, while the daemon's process lives without its socket" "$(as_machine "$rs" team daemon status) $(kill -0 "$rpid" 2>/dev/null && echo alive)" "stopping (pid $rpid, team dev) alive"
+# team agents meanwhile, in the background: it waits for the daemon started again.
+as_machine "$rs" team agents >"$T/restart.out" 2>"$T/restart.err" &
+ag=$!
+waits 10 eval '! kill -0 "$rpid" 2>/dev/null'
+ok "the daemon ends within seconds of the signal" "$(kill -0 "$rpid" 2>/dev/null && echo alive || echo ended)" "ended"
+rm -f "$G/slow-$rs" "$G/slow-$rs.reads"
+start_daemon "$rs" "$a"
+wait "$ag"
+code=$?
+ok "team agents during a restart: said once that it waits, then the answer of the daemon started again" "$code | $(cat "$T/restart.err") | $(grep -c '^box-[abc] ' "$T/restart.out")" "0 | the daemon is restarting on this machine: waiting for it (up to 60 seconds) | 3"
+# Its first answer comes before it has heard the two others: they show as its previous daemon last wrote them.
+ok "the daemon started again shows the two other machines on, as before its restart, never gone" "$(grep '^box-[abc] ' "$T/restart.out" | grep -v "^$rs " | awk '{print $1, $2}' | tr '\n' ' ')" "$(for m in box-a box-b box-c; do [ "$m" = "$rs" ] || printf '%s on ' "$m"; done)"
+waits 90 all_hear
+ok "after the restart, each machine hears the two others again" "$(all_hear && echo yes || echo no)" "yes"
 
 # Three ready issues, in the queue at once: one on each machine, the least loaded first; each machine takes its own
 # and starts its developer, the two without the repository in the checkout at the path box-a announces, which is

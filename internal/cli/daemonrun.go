@@ -119,6 +119,7 @@ type daemonState struct {
 	blocked   string                     // why this machine starts nothing (no good accounts file known), "" when it may
 	states    []accountState             // how the accounts stand here, at the last cycle
 	paths     map[string]cluster.Kept    // each repository's path, the last one announced, a tech lead's first
+	before    map[string]listed          // the machines as the previous daemon last wrote them, by peer ID (readBefore)
 	cannot    map[string]string          // the repositories whose path this machine cannot host, and why
 	untrusted map[string]string          // the repositories without workspace trust here, and why
 	mem       *memsync.Syncer            // the accounts' memory sync
@@ -160,6 +161,13 @@ func daemonRun(io run.IO) error {
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return io.Fail(1, "the daemon already runs on this machine (pid "+fsx.Read(clusterFile("daemon.pid"))+")")
 	}
+	// The socket first: a command that connects while the daemon starts waits for its answer, given once it has
+	// started. It closes last, as the process ends (its defer runs after every other one but the lock's), so a
+	// daemon that stops answers until it ends.
+	sock, sockErr := openSocket()
+	if sockErr == nil {
+		defer func() { _ = sock.Close() }() // the process ends either way
+	}
 	logPath := clusterFile("daemon.log")
 	if fsx.IsFile(logPath) {
 		keepLast(logPath, 1000)
@@ -186,8 +194,9 @@ func daemonRun(io run.IO) error {
 	defer stop()
 	good := loadGoodAccounts(goodAccountsFile())
 	d := &daemonState{io: io, ctx: ctx, name: machineHost(), born: clock.Now(), log: logFile, agents: map[string][]*ojson.Object{},
-		roots: map[string]string{}, accts: good.m, good: good, paths: readPaths(), cannot: map[string]string{}, untrusted: map[string]string{},
-		placed: map[string]time.Time{}, refused: cluster.Refusals{}, runs: map[string]*oneAtATime{}, announce: make(chan struct{}, 1)}
+		roots: map[string]string{}, accts: good.m, good: good, paths: readPaths(), before: readBefore(), cannot: map[string]string{},
+		untrusted: map[string]string{}, placed: map[string]time.Time{}, refused: cluster.Refusals{}, runs: map[string]*oneAtATime{},
+		announce: make(chan struct{}, 1)}
 	if !good.known {
 		d.blocked = notReadYet
 	}
@@ -198,11 +207,10 @@ func daemonRun(io run.IO) error {
 	defer func() { _ = d.node.Host.Close() }() // the process ends either way
 	defer func() { _ = d.mem.Close() }()       // the process ends either way
 	d.stopDispatchers()
-	sock, err := d.listen()
-	if err != nil {
-		d.say("the commands cannot reach the daemon: " + err.Error())
+	if sockErr != nil {
+		d.say("the commands cannot reach the daemon: " + sockErr.Error())
 	} else {
-		defer func() { _ = sock.Close() }() // the process ends either way
+		go d.serveOn(sock)
 	}
 	d.refreshAccounts()
 	d.checkPaths()
@@ -397,19 +405,36 @@ func (d *daemonState) presenceLoop() {
 	}
 }
 
-// machines are the members as this machine sees them: each known one with its last presence and the repositories
-// without workspace trust there, and the ones on the list never heard, gone; the scheduler's machine marked.
+// machines are the members as this machine sees them (listMachines); in the daemon's first two presence intervals
+// (justStarted), the ones it has not heard yet as the previous daemon last wrote them.
 func (d *daemonState) machines() []listed {
 	seen := d.node.Table.All()
-	sched, _ := cluster.SchedulerOf(seen)
 	d.mu.Lock()
 	roots := cluster.Roots(d.paths)
+	members := d.members
 	d.mu.Unlock()
+	var before map[string]listed
+	if d.justStarted() {
+		before = d.before
+	}
+	return listMachines(seen, members, before, d.me, roots)
+}
+
+// justStarted tells whether the daemon has run for less than two presence intervals: the machines it has not heard
+// yet may only be the ones its own restart has not heard again.
+func (d *daemonState) justStarted() bool { return clock.Now().Sub(d.born) < 2*cluster.Every }
+
+// listMachines are the members as this machine (me) sees them: each one heard with its last presence and the
+// repositories without workspace trust there (roots: the known paths), and the ones on the members list never
+// heard, gone, unless before has them not gone (the previous daemon's, in the first presence intervals): those
+// as it wrote them, their status, since and presence, their sessions included. Sorted by machine, the scheduler's
+// machine marked: the lowest peer ID among those on or paused, as cluster.SchedulerOf picks it.
+func listMachines(seen []cluster.Seen, members []cluster.Member, before map[string]listed, me string, roots map[string]string) []listed {
 	var out []listed
 	for _, s := range seen {
 		p := s.Presence
-		l := listed{Machine: s.Machine, Peer: s.Peer, Status: s.Status, Since: s.Since.Unix(), Here: s.Peer == d.me,
-			Scheduler: s.Peer == sched.Peer, Presence: &p, NoTrust: noTrustOf(p, roots)}
+		l := listed{Machine: s.Machine, Peer: s.Peer, Status: s.Status, Since: s.Since.Unix(), Here: s.Peer == me,
+			Presence: &p, NoTrust: noTrustOf(p, roots)}
 		for _, r := range p.Repos {
 			_, short, _ := strings.Cut(r.Repo, "/")
 			for _, x := range r.Sessions {
@@ -420,15 +445,45 @@ func (d *daemonState) machines() []listed {
 		}
 		out = append(out, l)
 	}
-	d.mu.Lock()
-	members := d.members
-	d.mu.Unlock()
 	for _, m := range members {
-		if !slices.ContainsFunc(out, func(l listed) bool { return l.Peer == m.Peer }) {
-			out = append(out, listed{Machine: m.Machine, Peer: m.Peer, Status: cluster.Away})
+		if slices.ContainsFunc(out, func(l listed) bool { return l.Peer == m.Peer }) {
+			continue
+		}
+		l := listed{Machine: m.Machine, Peer: m.Peer, Status: cluster.Away}
+		if b, ok := before[m.Peer]; ok && b.Status != cluster.Away {
+			l = b
+			l.Here = m.Peer == me
+		}
+		out = append(out, l)
+	}
+	sched := ""
+	for _, l := range out {
+		if (l.Status == cluster.On || l.Status == cluster.Paused) && (sched == "" || l.Peer < sched) {
+			sched = l.Peer
 		}
 	}
+	for i := range out {
+		out[i].Scheduler = out[i].Peer == sched
+	}
 	slices.SortFunc(out, func(a, b listed) int { return strings.Compare(a.Machine, b.Machine) })
+	return out
+}
+
+// readBefore are the machines as the previous daemon last wrote them in cluster.json, by peer ID: read at the
+// start, before this daemon writes it.
+func readBefore() map[string]listed {
+	var doc struct {
+		Members []listed `json:"members"`
+	}
+	if b, err := os.ReadFile(clusterFile("cluster.json")); err == nil {
+		_ = json.Unmarshal(b, &doc) // an unreadable file keeps none
+	}
+	out := map[string]listed{}
+	for _, m := range doc.Members {
+		if m.Peer != "" {
+			out[m.Peer] = m
+		}
+	}
 	return out
 }
 
@@ -458,30 +513,43 @@ func (d *daemonState) writeCluster() {
 
 // cycles is the daemon's minute (DAEMON_CYCLE, in seconds, for the tests): the members list, every
 // repository's cycle here, the starts waiting (handed to the scheduler beside it), and the scheduler when this
-// machine runs it, once it has heard the others.
+// machine runs it, once it has heard the others. A signal stops it at the next step (cycleSteps).
 func (d *daemonState) cycles() error {
 	path := self()
+	alive := func() { _ = fsx.Write(clusterFile("daemon.alive"), strconv.FormatInt(clock.Unix(), 10)+"\n") } // the next cycle writes it again
 	for {
-		alive := func() { _ = fsx.Write(clusterFile("daemon.alive"), strconv.FormatInt(clock.Unix(), 10)+"\n") } // the next cycle writes it again
 		alive()
 		// A newer binary at its own path (an update installed it): the service starts it again.
 		if disk := proc.Run("", path, "version").Out(); disk != "" && state.Newer(disk, Version) {
 			d.say("now on team " + disk + ": the service starts it")
 			return nil
 		}
-		d.refreshMembers()
-		d.refreshAccounts()
-		d.checkPaths()
-		d.checkTrust()
-		d.repoCycles()
-		alive()
-		d.handStarts(d.sendStarts)
-		if s, ok := cluster.SchedulerOf(d.node.Table.All()); ok && s.Peer == d.me && d.heardOthers() {
-			d.schedule()
+		if !cycleSteps(d.ctx, d.refreshMembers, d.refreshAccounts, d.checkPaths, d.checkTrust, d.repoCycles, alive,
+			func() { d.handStarts(d.sendStarts) }, d.scheduleHere) {
+			return nil
 		}
 		if clock.Sleep(d.ctx, envSeconds("DAEMON_CYCLE", 60)) != nil {
 			return nil
 		}
+	}
+}
+
+// cycleSteps runs the steps of a cycle in their order until the daemon is told to stop (ctx ends): the step under
+// way runs to its end, and no other starts. False when it stopped them.
+func cycleSteps(ctx context.Context, steps ...func()) bool {
+	for _, step := range steps {
+		if ctx.Err() != nil {
+			return false
+		}
+		step()
+	}
+	return ctx.Err() == nil
+}
+
+// scheduleHere runs the scheduler when this machine runs it, once it has heard the others.
+func (d *daemonState) scheduleHere() {
+	if s, ok := cluster.SchedulerOf(d.node.Table.All()); ok && s.Peer == d.me && d.heardOthers() {
+		d.schedule()
 	}
 }
 
@@ -506,7 +574,8 @@ func (d *daemonState) handStarts(send func()) bool {
 // repoCycles runs today's cycle (team dispatch) of each repository with a session here, in its main checkout
 // and on its account, once the reading a nudge asked for ends (oneAtATime), and keeps writing the files the board
 // reads of it (dispatcher.alive, dispatcher.version). While this machine starts nothing (no good accounts file
-// known) it runs none: a cycle starts sessions, and their account is unknown.
+// known) it runs none: a cycle starts sessions, and their account is unknown. Told to stop, it starts no other
+// repository's: the one under way runs to its end, no signal passed to it.
 func (d *daemonState) repoCycles() {
 	d.mu.Lock()
 	repos := localRepos(d.roots, d.accts)
@@ -533,6 +602,9 @@ func (d *daemonState) repoCycles() {
 	}
 	slices.Sort(names)
 	for _, full := range names {
+		if d.ctx.Err() != nil {
+			return // told to stop: the repository under way ended its cycle, the next ones run none
+		}
 		r := repos[full]
 		dir := state.RepoDir(state.Key(full))
 		_ = os.MkdirAll(dir, 0o755) // the writes below tell
@@ -575,9 +647,9 @@ func (l *lineLog) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// listen opens the socket the team commands reach the daemon on (mode 0600): one JSON request and one JSON
-// answer per connection.
-func (d *daemonState) listen() (net.Listener, error) {
+// openSocket opens the socket the team commands reach the daemon on (mode 0600): one JSON request and one JSON
+// answer per connection, once serveOn takes them. Until then a command's connection waits, its answer with it.
+func openSocket() (net.Listener, error) {
 	path := clusterFile("daemon.sock")
 	_ = os.Remove(path) // a socket left by a daemon that died; the lock says none runs
 	l, err := net.Listen("unix", path)
@@ -587,20 +659,19 @@ func (d *daemonState) listen() (net.Listener, error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, errors.Join(err, l.Close())
 	}
-	go func() {
-		<-d.ctx.Done()
-		_ = l.Close() // ends the loop below
-	}()
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go d.serve(c)
-		}
-	}()
 	return l, nil
+}
+
+// serveOn answers the commands on the socket, a signal to stop included, until the socket closes as the process
+// ends.
+func (d *daemonState) serveOn(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go d.serve(c)
+	}
 }
 
 // serve answers one command on the socket.

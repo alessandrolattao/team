@@ -18,7 +18,8 @@ import (
 // The daemon's files, in <team state>/cluster/:
 //
 //	key           the machine's ed25519 key (mode 0600): its public part, the peer ID, is on the members list
-//	daemon.sock   where the team commands reach the daemon (mode 0600): one JSON request, one JSON answer
+//	daemon.sock   where the team commands reach the daemon (mode 0600): one JSON request, one JSON answer; there
+//	              from right after its lock is taken until its process ends
 //	daemon.pid    the daemon's process; daemon.lock, held while it runs, keeps a second one out
 //	daemon.alive  its last cycle (epoch); daemon.version  its binary's version
 //	daemon.log    its log, cut to its last 1000 lines at each start
@@ -67,10 +68,12 @@ func daemonRunning() bool {
 //	team daemon start     starts the service, and keeps it started at login: what a stop by hand stopped too
 //	                      (an empty argument too: /team:daemon with none)
 //	team daemon stop      stops the service, until a start by hand (the tech lead then leaves it stopped)
-//	team daemon status    running, stopped, or stopped (by hand)
+//	team daemon status    running, stopping (its process still there, its socket closed), starting (the
+//	                      service starts it again), stopped, or stopped (by hand)
 //
 // At each cycle it reads the version of the binary at its own path: when an update put a newer one there, it
-// exits ("now on team <version>" in its log) and the service starts the new one.
+// exits ("now on team <version>" in its log) and the service starts the new one. A signal (SIGTERM, SIGINT) stops
+// it at the next step of its cycle (cycleSteps); its socket answers until its process ends.
 func daemon(io run.IO, args []string) error {
 	if len(args) == 0 {
 		return daemonRun(io)
@@ -87,8 +90,13 @@ func daemon(io run.IO, args []string) error {
 	return io.Fail(2, "usage: team daemon [start|stop|status]")
 }
 
-// daemonStatus is how the daemon stands: running (pid, version, last cycle), stopped (by hand), or stopped.
+// daemonStatus is how the daemon stands: stopping (pid, version) while its process lives and its socket does not
+// answer, running (pid, version, last cycle), starting while none runs and the service starts it again, stopped
+// (by hand), or stopped.
 func daemonStatus() string {
+	if pid := daemonPid(); pid != 0 && !socketAnswers() {
+		return "stopping (pid " + strconv.Itoa(pid) + ", team " + fsx.Read(clusterFile("daemon.version")) + ")"
+	}
 	if serviceActive() || daemonRunning() {
 		at, _ := fsx.Number(clusterFile("daemon.alive"))
 		last := "none yet"
@@ -97,11 +105,37 @@ func daemonStatus() string {
 		}
 		return "running (pid " + fsx.Read(clusterFile("daemon.pid")) + ", team " + fsx.Read(clusterFile("daemon.version")) + ", last cycle " + last + ")"
 	}
+	if serviceStarting() {
+		return "starting"
+	}
 	if fsx.IsFile(clusterFile("stopped")) {
 		return "stopped (by hand)"
 	}
 	return "stopped"
 }
+
+// daemonPid is the daemon's process, from daemon.pid, when it lives; 0 when none does.
+func daemonPid() int {
+	if pid, ok := fsx.Number(clusterFile("daemon.pid")); ok && pid > 0 && pidAlive(int(pid)) {
+		return int(pid)
+	}
+	return 0
+}
+
+// socketAnswers tells whether the daemon's socket takes a connection: a daemon that starts opens it first and
+// answers once it has started, one that stops closes it last, as its process ends.
+func socketAnswers() bool {
+	c, err := dialDaemon()
+	if err != nil {
+		return false
+	}
+	_ = c.Close() // a connection that asks nothing: the daemon reads none and closes it
+	return true
+}
+
+// daemonRestarting tells whether the daemon restarts on this machine, its socket not answering: one stops, its
+// process still there, or the service starts it again.
+func daemonRestarting() bool { return daemonPid() != 0 || serviceStarting() }
 
 // service runs the service manager with those arguments, its output and error output in the result.
 func service(name string, args ...string) proc.Result {
@@ -123,6 +157,17 @@ func serviceActive() bool {
 		return r.OK() && strings.Contains(r.Stdout, "state = running")
 	}
 	return service("systemctl", "--user", "is-active", "--quiet", unitName).OK()
+}
+
+// serviceStarting tells whether the service manager starts the daemon's service again, no daemon running: systemd
+// says activating (the seconds of RestartSec after the daemon exits, or a start under way); launchd has the launch
+// agent loaded but not running, which it starts again (KeepAlive).
+func serviceStarting() bool {
+	if runtime.GOOS == "darwin" {
+		r := service("launchctl", "print", launchDomain()+"/"+launchLabel)
+		return r.OK() && !strings.Contains(r.Stdout, "state = running")
+	}
+	return service("systemctl", "--user", "is-active", unitName).Out() == "activating"
 }
 
 // firstLineOf is the first non-empty line of a command's error output, else of its output.
