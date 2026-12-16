@@ -77,3 +77,24 @@ func TestAgentLinesIssuesByNumber(t *testing.T) {
 		t.Errorf("agentLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A stuck session shows what it is stuck on after its stage, a dead one too (its session ended): listed, live or
+// not. A session in another state shows no detail, whatever its machine sent.
+func TestAgentLinesStuckDetail(t *testing.T) {
+	now := time.Date(2026, 12, 10, 15, 0, 0, 0, time.Local)
+	ago := func(d time.Duration) int64 { return now.Add(-d).Unix() }
+	p := cluster.Presence{Repos: []cluster.RepoLoad{{Repo: "acme/api", Sessions: []cluster.Session{
+		{Role: "tech-lead", State: "idle", Since: ago(3 * time.Hour)},
+		{Role: "dev", Issue: "42", State: "working", Stage: "testing", Since: ago(9 * time.Minute), Detail: "at work"},
+		{Role: "dev", Issue: "57", State: "stuck", Stage: "in progress", Since: ago(2 * time.Hour), Detail: "session ended", Dead: true},
+	}}}}
+	want := []string{
+		"box-a  on",
+		"  acme/api  tech lead  idle                                 3h",
+		"  acme/api  dev #42    working  testing                     9m",
+		"  acme/api  dev #57    stuck    in progress  session ended  2h",
+	}
+	if got := agentLines([]listed{{Machine: "box-a", Status: "on", Presence: &p}}, now); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("agentLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

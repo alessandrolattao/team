@@ -150,6 +150,25 @@ func TestPlaceSkipsAnIssueWithADeveloperOnAMachineOnOrPaused(t *testing.T) {
 	}
 }
 
+// A dead session (its session stopped or ended) is listed but is no load: a machine whose only developers are
+// dead is lighter than one with a live one. Nor does a dead developer hold its issue: released from it (a
+// takeover), the issue is placed again, as from a gone machine.
+func TestPlaceDeadSessionsAreNoLoad(t *testing.T) {
+	ended := machine("ended", "P1", 50, 50, 0)
+	ended.Repos[0].Sessions = []Session{
+		{Role: "dev", Issue: "1", State: "stuck", Detail: "session ended", Dead: true},
+		{Role: "qa", Issue: "2", State: "stuck", Detail: "session stopped", Dead: true},
+	}
+	busy := machine("busy", "P2", 10, 10, 1)
+	placed, waiting := Place(issues("5", "1"), []Seen{busy, ended}, nil, nil, time.Time{})
+	if got := where(placed); !slices.Equal(got, []string{"5@ended", "1@busy"}) || len(waiting) != 0 {
+		t.Fatalf("placed %v waiting %v", got, numbers(waiting))
+	}
+	if n := ended.Live(); n != 0 {
+		t.Fatalf("Live() = %d, want 0", n)
+	}
+}
+
 // A gone machine's last presence still lists the developer of an issue the user released from it (a takeover):
 // workable again, the issue is placed on a machine that is on.
 func TestPlaceAnIssueTakenOverFromAGoneMachine(t *testing.T) {

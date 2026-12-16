@@ -30,14 +30,15 @@ var boardRoles = map[string]int{"tech-lead": 0, "dev": 1, "review": 2, "qa": 3, 
 //
 //	team agents
 //
-// Each machine, its name and status as team cluster list writes them, then its live sessions, one per line: its
-// repository, its role and issue (dev #42, review #42, qa #42, tech lead, spike), its state and stage as the
-// board names them, and how long it has been in its state, as the board writes it. A gone machine shows its
-// status and no session.
+// Each machine, its name and status as team cluster list writes them, then its sessions not done, live or not,
+// one per line: its repository, its role and issue (dev #42, review #42, qa #42, tech lead, spike), its state
+// and stage as the board names them, what a stuck one is stuck on, and how long it has been in its state, as the
+// board writes it. A gone machine shows its status and no session.
 //
 //	box-a  on since 13:00
-//	  acme/api  tech lead  idle              3h
-//	  acme/api  dev #42    working  testing  9m
+//	  acme/api  tech lead  idle                                 3h
+//	  acme/api  dev #42    working  testing                     9m
+//	  acme/api  dev #57    stuck    in progress  session ended  2h
 //	box-b  gone since 14:30
 func agentsList(io run.IO, _ []string) error {
 	ans, err := askDaemon(request{Op: "list"}, 30*time.Second)
@@ -50,13 +51,13 @@ func agentsList(io run.IO, _ []string) error {
 	return nil
 }
 
-// agentLines are the lines of team agents: each machine's line, then one line per live session of a machine not
-// gone, sorted by repository, by role as the board lists them, by issue; the sessions' columns aligned across the
-// machines, a column no session fills left out.
+// agentLines are the lines of team agents: each machine's line, then one line per session not done of a machine
+// not gone, sorted by repository, by role as the board lists them, by issue; the sessions' columns aligned across
+// the machines, a column no session fills left out.
 func agentLines(ms []listed, now time.Time) []string {
 	sessions := make([][][]string, len(ms))
 	nameWidth := 0
-	var width [5]int
+	var width [6]int
 	for i, m := range ms {
 		nameWidth = max(nameWidth, len([]rune(m.Machine)))
 		if m.Status == cluster.Away || m.Presence == nil {
@@ -91,8 +92,8 @@ func agentLines(ms []listed, now time.Time) []string {
 	return out
 }
 
-// sessionRows are the live sessions of a machine's presence, its done ones left out, sorted, each as its columns:
-// repository, role and issue, state, stage, how long in its state.
+// sessionRows are the sessions of a machine's presence, its done ones left out, sorted, each as its columns:
+// repository, role and issue, state, stage, what a stuck one is stuck on, how long in its state.
 func sessionRows(p cluster.Presence, now time.Time) [][]string {
 	type live struct {
 		repo string
@@ -126,7 +127,11 @@ func sessionRows(p cluster.Presence, now time.Time) [][]string {
 		if s.Since > 0 {
 			age = boardAge(now.Unix() - s.Since)
 		}
-		rows = append(rows, []string{s.repo, sessionLabel(s.Session), boardState(s.State), s.Stage, age})
+		detail := ""
+		if s.State == "stuck" {
+			detail = s.Detail
+		}
+		rows = append(rows, []string{s.repo, sessionLabel(s.Session), boardState(s.State), s.Stage, detail, age})
 	}
 	return rows
 }

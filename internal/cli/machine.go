@@ -291,10 +291,11 @@ func untrustedOf(repos map[string]*localRepo, known map[string]string, m account
 }
 
 // presenceOf is the presence of this machine: its name, version, state and load (its GPU's too, when it has one
-// that can be read), its accounts (as accountsOf carries them), for each repository with a session here its live
-// sessions, the addresses of its sessions not done, its checkout and that checkout's path, the repositories whose
-// path it cannot host, and those without workspace trust here (untrustedOf) among the others: a path it cannot
-// host is no checkout, so nothing to trust until it is one. agents are the agent lists by account.
+// that can be read), its accounts (as accountsOf carries them), for each repository with a session here its
+// sessions not done (a stuck one with its detail, a dead one marked: no heartbeat, no process in its account's
+// agent list), their addresses, its checkout and that checkout's path, the repositories whose path it cannot
+// host, and those without workspace trust here (untrustedOf) among the others: a path it cannot host is no
+// checkout, so nothing to trust until it is one. agents are the agent lists by account.
 func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*ojson.Object, accts []cluster.Account, cannotHost, untrusted []string) cluster.Presence {
 	cpu, ram := cluster.Load()
 	p := cluster.Presence{Machine: name, Version: Version, State: cluster.On, CPU: cpu, RAM: ram, Accounts: accts,
@@ -327,11 +328,14 @@ func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*o
 					load.Addresses = append(load.Addresses, a)
 				}
 			}
-			if !liveIn(id, agents[fsx.Read(state.File(id, "config"))]) {
-				continue
-			}
+			// Listed live or not: one whose session stopped or ended still holds its issue. Dead, it is no load of
+			// this machine (cluster.Presence.Live).
 			st := state.Status(id)
-			s := cluster.Session{Role: st.String("role"), State: st.String("state"), Stage: st.String("stage")}
+			s := cluster.Session{Role: st.String("role"), State: st.String("state"), Stage: st.String("stage"),
+				Dead: !liveIn(id, agents[fsx.Read(state.File(id, "config"))])}
+			if s.State == "stuck" {
+				s.Detail = st.String("detail")
+			}
 			if since, ok := fsx.Digits(st.String("since")); ok {
 				s.Since = since
 			}

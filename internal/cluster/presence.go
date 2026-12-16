@@ -27,7 +27,7 @@ const (
 )
 
 // Presence is what a machine announces every 10 seconds: who it is, its state and load (its GPU's too, when it
-// has one that can be read), its Claude accounts, for each repository it works on its live sessions and its
+// has one that can be read), its Claude accounts, for each repository it works on its sessions not done and its
 // checkout, the repositories whose path it cannot host, and those without workspace trust there. A reader ignores
 // what it does not know: the message only ever grows.
 type Presence struct {
@@ -82,9 +82,9 @@ type Window struct {
 func (w Window) RunOut() bool { return w.Outcome == "limit_reached" }
 
 // RepoLoad is one repository on a machine: whether a tech lead is registered there and on which account (the
-// one its developers start on there when the accounts file does not list its owner), its live sessions, the
-// addresses of its sessions not done, live or not (where the nudges for the comments written to them go: "tech
-// lead", "dev #42"), its main checkout, and the path of that checkout (absolute).
+// one its developers start on there when the accounts file does not list its owner), its sessions not done, live
+// or not, the addresses of those sessions (where the nudges for the comments written to them go: "tech lead",
+// "dev #42"), its main checkout, and the path of that checkout (absolute).
 type RepoLoad struct {
 	Repo      string    `json:"repo"`
 	TechLead  bool      `json:"tech_lead,omitempty"`
@@ -95,14 +95,18 @@ type RepoLoad struct {
 	Root      string    `json:"root,omitempty"`
 }
 
-// Session is one live session of a repository on a machine: its role, issue, state and stage, and since when it
-// is in its state (epoch seconds, 0 when unknown), as the boards of the other machines show it.
+// Session is one session not done of a repository on a machine: its role, issue, state and stage, since when it
+// is in its state (epoch seconds, 0 when unknown), and, when it is stuck, why ("session ended"), as the boards of
+// the other machines show it; and whether it is dead: no heartbeat and no process behind it, as when its session
+// stopped or ended. A machine of an older version announces its live sessions only, none of them dead.
 type Session struct {
-	Role  string `json:"role"`
-	Issue string `json:"issue,omitempty"`
-	State string `json:"state"`
-	Stage string `json:"stage,omitempty"`
-	Since int64  `json:"since,omitempty"`
+	Role   string `json:"role"`
+	Issue  string `json:"issue,omitempty"`
+	State  string `json:"state"`
+	Stage  string `json:"stage,omitempty"`
+	Since  int64  `json:"since,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Dead   bool   `json:"dead,omitempty"`
 }
 
 // Checkout is a repository's main checkout on a machine: who holds it and who waits for it, as their addresses
@@ -113,11 +117,15 @@ type Checkout struct {
 }
 
 // Live are the machine's live sessions that build and test, every repository's: its developers, reviewers and QA
-// agents (roles dev, review and qa); its tech leads and spikes do not count.
+// agents (roles dev, review and qa); its tech leads and spikes do not count, nor does a dead one, which uses
+// nothing of the machine.
 func (p Presence) Live() int {
 	n := 0
 	for _, r := range p.Repos {
 		for _, s := range r.Sessions {
+			if s.Dead {
+				continue
+			}
 			switch s.Role {
 			case "dev", "review", "qa":
 				n++
@@ -127,14 +135,15 @@ func (p Presence) Live() int {
 	return n
 }
 
-// Developing tells whether a developer of that issue lives on the machine.
+// Developing tells whether a developer of that issue lives on the machine: a dead one does not, so an issue
+// released from it (a takeover, team claim release) is placed again, as when its machine is gone.
 func (p Presence) Developing(repo, issue string) bool {
 	for _, r := range p.Repos {
 		if !strings.EqualFold(r.Repo, repo) {
 			continue
 		}
 		for _, s := range r.Sessions {
-			if s.Role == "dev" && s.Issue == issue {
+			if s.Role == "dev" && s.Issue == issue && !s.Dead {
 				return true
 			}
 		}

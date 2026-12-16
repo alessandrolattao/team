@@ -13,6 +13,9 @@ import (
 	"github.com/alessandrolattao/team/internal/accounts"
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/cluster"
+	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/repo"
+	"github.com/alessandrolattao/team/internal/state"
 )
 
 // The workspace trust is read where Claude Code keeps it: projects["<root>"].hasTrustDialogAccepted, true and on
@@ -186,5 +189,46 @@ func TestNoTrustOf(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("noTrustOf =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// The presence lists every session not done of a repository, live or not: a dead one (no heartbeat, no process in
+// its account's agent list) marked dead, so it is no load; a stuck one with its detail, any other without.
+func TestPresenceOfListsEverySessionNotDone(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	f := clock.NewFake(time.Unix(1_800_000_000, 0))
+	t.Cleanup(clock.Use(f))
+	write := func(id, status string, alive bool) {
+		t.Helper()
+		if err := os.MkdirAll(state.Dir(id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(state.File(id, "status"), []byte(status+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if alive {
+			if err := os.WriteFile(state.File(id, "alive"), []byte("1800000000\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write("live-dev", `{"role":"dev","repo":"acme/api","issue":42,"state":"working","detail":"at work","stage":"testing","since":1799999000}`, true)
+	write("ended-dev", `{"role":"dev","repo":"acme/api","issue":57,"state":"stuck","detail":"session ended","stage":"in progress","since":1799990000}`, false)
+	write("asking-qa", `{"role":"qa","repo":"acme/api","issue":42,"state":"stuck","detail":"waits for a permission: rm x","stage":"QA"}`, false)
+	running, _ := repo.Agents(`[{"id":"q1","sessionId":"asking-qa","status":"waiting","state":"blocked"}]`)
+	repos := map[string]*localRepo{"acme/api": {full: "acme/api", root: "/src/api", sessions: []string{"live-dev", "ended-dev", "asking-qa"}}}
+	p := presenceOf("box-a", repos, map[string][]*ojson.Object{"": running}, nil, nil, nil)
+	got, err := json.Marshal(p.Repos[0].Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"role":"dev","issue":"42","state":"working","stage":"testing","since":1799999000},` +
+		`{"role":"dev","issue":"57","state":"stuck","stage":"in progress","since":1799990000,"detail":"session ended","dead":true},` +
+		`{"role":"qa","issue":"42","state":"stuck","stage":"QA","detail":"waits for a permission: rm x"}]`
+	if string(got) != want {
+		t.Errorf("sessions =\n%s\nwant\n%s", got, want)
+	}
+	if n := p.Live(); n != 2 {
+		t.Errorf("Live() = %d, want 2", n)
 	}
 }
