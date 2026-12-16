@@ -1091,6 +1091,9 @@ ok "once: never overwritten" "$(st "$DEV47" started)" "1795000100"
 team role "$QA47" qa 47 47-late 1795000100 >/dev/null
 team role "$QA47" qa 47 47-late soon >/dev/null 2>&1; code=$?
 ok "a start time is a number of seconds" "$code" "2"
+# Both live, as launched sessions are: their heartbeats.
+date +%s >"$S/$DEV47/alive"
+date +%s >"$S/$QA47/alive"
 {
 	printf '120\t1795000050\ttester\t47\thttps://x/47#c120\ttech lead\t## Technical decisions\t- prima del lancio\n'
 	printf '121\t1795000200\ttester\t47\thttps://x/47#c121\ttech lead\t## Technical decisions\t- dopo il lancio\n'
@@ -1235,6 +1238,76 @@ rm -rf "${S:?}/$NEW61"
 git -C "$ROOT" worktree remove --force "$WT/61-again"
 git -C "$ROOT" branch -q -D 61-again
 git -C "$ROOT" push -q origin --delete 61-again
+
+echo "== team dispatch: the tech lead told of a stuck agent, once per spell, in its name; never of the usage limit"
+saved_agents=$(cat "$T/agents.json" 2>/dev/null || echo '[]')
+# Live agents stuck as the hooks module leaves them, each on an issue of its own: silent with nothing to wait for, a
+# refusal, an API error, the usage limit, and an error it has not read yet in the transcript; one on a permission
+# prompt, through its hook; one dead whose job Claude Code still lists, one dead whose job it no longer lists.
+K56=22222222-0000-0000-0000-000000000056
+K57=66666666-0000-0000-0000-000000000057
+K58=55555555-0000-0000-0000-000000000058
+K59=22222222-0000-0000-0000-000000000059
+K63=22222222-0000-0000-0000-000000000063
+K64=22222222-0000-0000-0000-000000000064
+K65=22222222-0000-0000-0000-000000000065
+K69=55555555-0000-0000-0000-000000000069
+# stuck_as <id> <role> <issue> <detail>: a live agent of that issue, stuck with that detail since now.
+stuck_as() {
+	mkdir -p "$S/$1" && date +%s >"$S/$1/alive"
+	jq -n --arg r "$2" --argjson n "$3" --arg d "$4" --argjson t "$(date +%s)" \
+		'{role: $r, repo: "test/repo", issue: $n, state: "stuck", detail: $d, since: $t}' >"$S/$1/status"
+}
+# moved <id> <state> <detail>: its state and detail set again, its since a minute later, as a change of either moves it.
+moved() {
+	jq --arg s "$2" --arg d "$3" '.state = $s | .detail = $d | .since += 60' "$S/$1/status" >"$S/$1/status.t" && mv "$S/$1/status.t" "$S/$1/status"
+}
+# told <issue>: the comments on that issue, one line each: its first line, then its text.
+told() { for f in "$G/comments/$1".*; do [ ! -f "$f" ] || printf '%s | %s\n' "$(head -1 "$f")" "$(sed -n 3p "$f")"; done; }
+# counts: how many comments each of those issues has.
+counts() { for n in 56 57 58 59 63 64 65 69; do ls "$G/comments" | grep -c "^$n\."; done | tr '\n' ' '; }
+stuck_as "$K56" dev 56 "silent for 20m with nothing to wait for"
+stuck_as "$K57" review 57 "the model refused"
+stuck_as "$K58" qa 58 "API error"
+stuck_as "$K59" dev 59 "usage limit"
+stuck_as "$K63" dev 63 "API error or usage limit"
+(cd "$ROOT" && team role "$K64" dev 64 64-perm >/dev/null && team role "$K65" dev 65 65-stop >/dev/null && team role "$K69" qa 69 69-gone >/dev/null)
+date +%s >"$S/$K64/alive"
+jq -n --arg s "$K64" --arg c "$ROOT" '{session_id: $s, cwd: $c, transcript_path: "", tool_name: "Bash", tool_input: {command: "npm test"}}' | team hook session-blocked ask
+echo 1 >"$S/$K65/alive"
+echo 1 >"$S/$K69/alive"
+cat >"$T/agents.json" <<EOF
+[{"id":"stopjob1","sessionId":"$K65","status":null,"state":"failed"},{"id":"deadjob1","sessionId":"$DEV2","status":null,"state":"blocked"}]
+EOF
+TEAM_MACHINE=box-here team dispatch >/dev/null 2>&1
+by_plugin="Written by the plugin, not by the agent:"
+ok "silent: one comment to the tech lead in the agent's name, which says the plugin wrote it, the machine and the cause" "$(told 56)" "**dev #56 → tech lead** | $by_plugin dev #56 is stuck on box-here, silent for 20m with nothing to wait for."
+ok "a refusal, a reviewer's" "$(told 57)" "**review #57 → tech lead** | $by_plugin review #57 is stuck on box-here, the model refused."
+ok "an API error, a QA agent's" "$(told 58)" "**qa #58 → tech lead** | $by_plugin qa #58 is stuck on box-here, API error."
+ok "a permission prompt" "$(told 64)" "**dev #64 → tech lead** | $by_plugin dev #64 is stuck on box-here, waits for a permission: npm test."
+ok "a dead session whose job Claude Code still lists: session stopped" "$(st "$K65" detail) | $(told 65)" "session stopped | **dev #65 → tech lead** | $by_plugin dev #65 is stuck on box-here, session stopped."
+ok "a dead session whose job it lists no more: session ended" "$(st "$K69" state) $(st "$K69" detail) | $(told 69)" "stuck session ended | **qa #69 → tech lead** | $by_plugin qa #69 is stuck on box-here, session ended."
+ok "the usage limit tells nobody, nor an error not read yet" "$(counts)" "1 1 1 0 0 1 1 1 "
+ok "posted through the REST API, each on its issue" "$(grep -c -E '^api repos/test/repo/issues/(56|57|58|64|65|69)/comments -F body=@' "$G/rest.log")" "6"
+TEAM_MACHINE=box-here team dispatch >/dev/null 2>&1
+ok "once per spell: the next cycle tells none of them again" "$(counts)" "1 1 1 0 0 1 1 1 "
+# The job of the session stopped goes from the list; the error is read: an API error, and the usage limit.
+echo '[{"id":"deadjob1","sessionId":"'"$DEV2"'","status":null,"state":"blocked"}]' >"$T/agents.json"
+moved "$K63" stuck "API error"
+moved "$K59" stuck "usage limit"
+TEAM_MACHINE=box-here team dispatch >/dev/null 2>&1
+ok "a session stopped and told whose job then ends: session ended, in the same spell, no second comment" "$(st "$K65" detail) $(ls "$G/comments" | grep -c '^65\.')" "session ended 1"
+ok "an error read as an API error is told, the usage limit still is not" "$(told 63) | $(ls "$G/comments" | grep -c '^59\.')" "**dev #63 → tech lead** | $by_plugin dev #63 is stuck on box-here, API error. | 0"
+# The silent agent works again, then turns stuck again: a new spell.
+moved "$K56" working "answered by tech lead"
+TEAM_MACHINE=box-here team dispatch >/dev/null 2>&1
+ok "working again, nothing is told" "$(ls "$G/comments" | grep -c '^56\.')" "1"
+moved "$K56" stuck "silent for 20m with nothing to wait for"
+TEAM_MACHINE=box-here team dispatch >/dev/null 2>&1
+ok "stuck again: a new spell, told again" "$(ls "$G/comments" | grep -c '^56\.')" "2"
+# The comments stay for team mentions (its section); the agents go.
+rm -rf "${S:?}/$K56" "${S:?}/$K57" "${S:?}/$K58" "${S:?}/$K59" "${S:?}/$K63" "${S:?}/$K64" "${S:?}/$K65" "${S:?}/$K69"
+printf '%s\n' "$saved_agents" >"$T/agents.json"
 
 echo "== team resume-agents: dead agents come back, stopped ones stay"
 echo true >"$G/issue-open"
@@ -2789,8 +2862,8 @@ XDG_STATE_HOME="$M/box-e/state" XDG_DATA_HOME="$M/box-e/data" TEAM_MACHINE=box-e
 fol=$!
 sleep 1.5
 
-# team agents, on either machine: both machines, each with its live sessions, their state and stage as the board
-# names them, read from the presences; the three machines of the section before, still on the members list and
+# team agents, on either machine: both machines, each with its sessions not done, their state and stage as the
+# board names them, read from the presences; the three machines of the section before, still on the members list and
 # never heard by these two, gone, with no session. The developer waits on the tech lead, testing.
 as_session box-d "$DVD" team stage testing >/dev/null
 as_session box-d "$DVD" team status others "the tech lead" >/dev/null
@@ -2799,7 +2872,7 @@ as_session box-d "$DVD" team status others "the tech lead" >/dev/null
 agents_of() { as_machine "$1" team agents | sed 's/ since [0-9:]*$//' | tr -s ' ' | sed 's/ [0-9][0-9hm]*$//' | tr '\n' '|'; }
 want_agents="box-a gone|box-b gone|box-c gone|box-d on| test/repo dev #75 waiting on others testing|box-e on| test/repo tech lead working|"
 waits 30 eval '[ "$(agents_of box-d)" = "$want_agents" ] && [ "$(agents_of box-e)" = "$want_agents" ]'
-ok "team agents, on either machine: every machine and its live sessions, with their state and stage as the board names them" "$(agents_of box-d) $(agents_of box-e)" "$want_agents $want_agents"
+ok "team agents, on either machine: every machine and its sessions not done, with their state and stage as the board names them" "$(agents_of box-d) $(agents_of box-e)" "$want_agents $want_agents"
 ok "each machine with its status as team cluster list writes it, each session with how long it has been in its state" "$(as_machine box-e team agents | grep -c '^box-d  on since [0-9][0-9]:[0-9][0-9]$') $(as_machine box-e team agents | grep -c '^  test/repo  dev #75    waiting on others  testing   *[0-9][0-9]*m$')" "1 1"
 as_session box-d "$DVD" team stage in progress >/dev/null
 as_session box-d "$DVD" team status working starting >/dev/null
@@ -2846,8 +2919,10 @@ waits 10 eval 'wake_of box-d "$DVD" | grep -q "commento sopra"'
 ok "two comments written 3 seconds apart reach the developer on the other machine within seconds, in order, each once" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}## Technical decisions${tab}$decisions
 tech lead on #75${tab}Le decisioni sono nel commento sopra${tab}$fyi"
 
-# A question left in the developer's chat, which a cycle on box-d (run here by hand) posts to the tech lead.
+# A question left in the developer's chat, which a cycle on box-d (run here by hand) posts to the tech lead. The
+# developer is alive: its heartbeat, as its hooks module writes it.
 : >"$M/box-e/state/team/sessions/$TLE/wake"
+date +%s >"$M/box-d/state/team/sessions/$DVD/alive"
 date +%s >"$M/box-d/state/team/sessions/$DVD/idle"
 printf '%s\n%s\n%s\n%s\n' "$(($(date +%s) - 400))" "Quale porta uso?" 75 "Quale porta uso?" >"$M/box-d/state/team/sessions/$DVD/asked"
 (cd "$M/box-d/repo" && as_machine box-d team dispatch >/dev/null 2>&1)
@@ -2855,6 +2930,17 @@ link=$(link_of_last)
 waits 10 eval 'wake_of box-e "$TLE" | grep -q "own chat"'
 ok "the question left in a chat, posted by the cycle, wakes the tech lead on the other machine within seconds" "$(head -1 "$G/comments/75.${link##*-}") | $(wake_of box-e "$TLE")" "**dev #75 → tech lead** | dev #75 on #75${tab}Asked in its own chat:${tab}$link"
 rm -f "$M/box-d/state/team/sessions/$DVD/idle" "$M/box-d/state/team/sessions/$DVD/asked"*
+
+# A QA agent of #76 on box-d whose session Claude Code ended (no heartbeat, no process, not in its agent list), its
+# record not done: a cycle there marks it stuck, session ended, tells the tech lead, and team agents keeps listing
+# it, with why, on either machine.
+QAD=55555555-0000-0000-0000-000000000d76
+(cd "$M/box-d/repo" && as_machine box-d team role "$QAD" qa 76 76-ended >/dev/null)
+(cd "$M/box-d/repo" && as_machine box-d team dispatch >/dev/null 2>&1)
+waits 30 eval 'as_machine box-e team agents | grep -q "qa #76 .*session ended"'
+ok "a session whose Claude Code job ended, its record not done, stays in team agents: stuck, session ended" "$(for m in box-d box-e; do as_machine "$m" team agents | grep 'qa #76' | tr -s ' ' | sed 's/ [0-9][0-9hm]*$//'; done)" " test/repo qa #76 stuck QA session ended
+ test/repo qa #76 stuck QA session ended"
+ok "and the tech lead is told, from that machine" "$(head -1 "$G/comments/76."*) | $(sed -n 3p "$G/comments/76."*)" "**qa #76 → tech lead** | Written by the plugin, not by the agent: qa #76 is stuck on box-d, session ended."
 
 # box-e's daemon stops: no nudge reaches it, and the cycle of its daemon, started again, wakes its tech lead.
 : >"$M/box-e/state/team/sessions/$TLE/wake"
@@ -3299,6 +3385,30 @@ jq -n --argjson q "$question" --rawfile b "$reply" \
 	'[$q, {user: {login: "tester"}, created_at: "2026-11-24T11:00:00Z", issue_url: "https://x/42", html_url: "https://x/42#51", body: $b}]' >"$G/mentions.json"
 out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
 ok "answered with team comment <n> \"tech lead of <owner/name>\", it is not" "$out" "nothing waits for tech lead"
+
+echo "== team mentions: the plugin's comment on a stuck agent waits until the tech lead writes to the agent"
+# The comments the dispatcher wrote in the agents' name (team dispatch's section), as GitHub lists them, an hour
+# apart from each other in the order they were written: the second one to dev #56 last.
+h=10
+for f in $(ls "$G/comments" | grep -E '^(56|57|58|63|64|65|69)\.' | sort -t. -k2 -n); do
+	jq -n --rawfile b "$G/comments/$f" --arg at "2026-11-25T${h}:00:00Z" --arg n "${f%.*}" --arg id "${f#*.}" \
+		'{user: {login: "tester"}, created_at: $at, issue_url: "https://x/\($n)", html_url: "https://x/\($n)#\($id)", body: $b}'
+	h=$((h + 1))
+done | jq -s . >"$T/stuck-told.json"
+cp "$T/stuck-told.json" "$G/mentions.json"
+out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
+# told_listed <issue> <address> <cause>: how many lines list the plugin's comment in that agent's name, with that cause.
+told_listed() { printf '%s\n' "$out" | grep "^#$1 · $2 · " | grep -c -F "· Written by the plugin, not by the agent: $2 is stuck on box-here, $3 · https://x/$1#"; }
+ok "each is listed, in the agent's name, with its cause" \
+	"$(told_listed 56 'dev #56' 'silent for 20m with nothing to wait for.') $(told_listed 57 'review #57' 'the model refused.') $(told_listed 58 'qa #58' 'API error.') $(told_listed 63 'dev #63' 'API error.') $(told_listed 64 'dev #64' 'waits for a permission: npm test.') $(told_listed 65 'dev #65' 'session stopped.') $(told_listed 69 'qa #69' 'session ended.') $(printf '%s\n' "$out" | wc -l | tr -d ' ')" \
+	"2 1 1 1 1 1 1 8"
+# The tech lead writes to each of those agents at 16:30: after each comment but the second one to dev #56.
+jq '. + ([.[] | {n: (.issue_url | sub(".*/"; "")), a: (.body | capture("^\\*\\*(?<a>[^*]+) → ").a)}] | unique
+	| map({user: {login: "tester"}, created_at: "2026-11-25T16:30:00Z", issue_url: "https://x/\(.n)", html_url: "https://x/\(.n)#answer", body: "**tech lead → \(.a)**\n\nCi sei?"}))' \
+	"$T/stuck-told.json" >"$G/mentions.json"
+out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
+ok "once the tech lead writes to the agent, its comment is not listed; one written after that write is" "$(printf '%s\n' "$out" | sed 's/ · .*//' | tr '\n' ' ')" "#56 "
+rm -f "$G/mentions.json" "$T/stuck-told.json"
 
 echo "== a repository with issues disabled: team mentions and team queue say so, not all clear"
 touch "$G/issues-disabled"

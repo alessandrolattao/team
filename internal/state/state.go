@@ -3,7 +3,8 @@
 //
 //	<team state>/sessions/<id>/   one folder per session: role, cwd, config, alive, idle, status, color, name,
 //	                              asked, blocked, wake, commented, version (what the hooks module and the CLI
-//	                              read and write)
+//	                              read and write), stuck.told (the since of the stuck spell the dispatcher told
+//	                              the tech lead)
 //	<team state>/repos/<key>/     one folder per repository: the checkout lock, the dispatcher's lock and
 //	                              cursor, QA and review records, the board, `seen` (what reached its tech
 //	                              leads: hooks/sessions.tsx, team mentions), and `base` and `remote` (the
@@ -31,8 +32,9 @@
 // started: when a developer, a reviewer or a QA agent was launched (team role): the dispatcher wakes it for no
 // comment written before.
 // state: working (cyan), others (purple: waits on another agent or the checkout), you (yellow: waits on the
-// user), stuck (red: dead, failing or silent), idle (green: a tech lead waiting for work), done (no color, then
-// the session goes away; final: nothing moves a done session to another state).
+// user), stuck (red: dead, failing or silent; the dispatcher tells the tech lead about a stuck developer,
+// reviewer or QA agent once per spell), idle (green: a tech lead waiting for work), done (no color, then the
+// session goes away; final: nothing moves a done session to another state).
 package state
 
 import (

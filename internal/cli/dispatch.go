@@ -69,7 +69,10 @@ type cycle struct {
 //
 //  4. resumes dead developers, reviewers and QA agents, and starts the reviewers and QA agents asked for;
 //
-//  5. writes the board's summary: queue, main CI, how long the plan usage lasts.
+//  5. tells the repository's tech lead about each developer, reviewer and QA agent here still stuck, once per
+//     spell;
+//
+//  6. writes the board's summary: queue, main CI, how long the plan usage lasts.
 //
 // The developers are started by the cluster's scheduler (team daemon), on the machine it places each issue on.
 //
@@ -122,6 +125,7 @@ func dispatch(io run.IO, args []string) error {
 	c.chatQuestions()
 	c.sessions()
 	resumed := c.startAsked()
+	c.tellStuck()
 	c.board(resumed)
 	return nil
 }
@@ -497,7 +501,9 @@ func fieldOf(o *ojson.Object, key string) string {
 }
 
 // sessions turns dead sessions red, or done when their issue is closed; finished ones go away, with a
-// developer's worktree.
+// developer's worktree. A dead session is stuck: its session stopped while Claude Code still lists its job (one
+// that died is resumed, one stopped on purpose stays), its session ended once Claude Code lists it no more, even
+// over another stuck detail, in the same spell (tellStuck).
 func (c *cycle) sessions() {
 	jobs := filepath.Join(configDir(), "jobs")
 	for _, f := range fsx.Glob(filepath.Join(state.SessionsDir(), "*", "status")) {
@@ -557,7 +563,18 @@ func (c *cycle) sessions() {
 			_ = os.RemoveAll(state.Dir(id)) // gone already is fine
 			continue
 		}
-		if dead && now != "stuck" {
+		switch {
+		case !dead:
+		case c.ended(id, job):
+			if now == "stuck" && fieldOf(st, "detail") == sessionEnded {
+				continue
+			}
+			told := now == "stuck" && fsx.IsFile(state.File(id, stuckTold)) && fsx.Read(state.File(id, stuckTold)) == fieldOf(st, "since")
+			state.Set(id, "stuck", sessionEnded)
+			if told {
+				_ = fsx.Write(state.File(id, stuckTold), fieldOf(state.Status(id), "since")+"\n") // told again, at worst
+			}
+		case now != "stuck":
 			state.Set(id, "stuck", "session stopped")
 			if job != "" {
 				redden(filepath.Join(jobs, job, "state.json"))
@@ -565,6 +582,61 @@ func (c *cycle) sessions() {
 		}
 	}
 }
+
+// sessionEnded is the stuck detail of a session Claude Code has ended.
+const sessionEnded = "session ended"
+
+// stuckTold is the file of a session's folder that records the stuck spell told to the tech lead: the since of
+// its stuck state.
+const stuckTold = "stuck.told"
+
+// ended tells whether Claude Code has ended the dead session for good: the agent list, read whole, has no job of
+// it. That list is the one of this cycle's account, in the main checkout and the worktrees: of a session on
+// another account or in another folder it tells nothing.
+func (c *cycle) ended(id, job string) bool {
+	dir := fsx.Read(state.File(id, "cwd"))
+	return job == "" && c.r.ListingRead() && fsx.Read(state.File(id, "config")) == os.Getenv("CLAUDE_CONFIG_DIR") &&
+		(dir == c.r.Root || c.r.IsWorktree(dir))
+}
+
+// tellStuck tells the repository's tech lead about each developer, reviewer and QA agent here that is stuck, once
+// per spell: a comment on its issue in the agent's name, as chatQuestions writes, that says the plugin wrote it,
+// the machine and the cause; the tech lead's comment to the agent answers it (team mentions). A spell is the
+// stuck state from when it was set, its since, which every change of state or detail moves (state.Set, the hooks
+// module's setState); the move to session ended keeps the spell (sessions). Run after the resumes, a dead agent
+// resumed is not stuck any more. The usage limit is not told: the hooks module wakes the session once the limit
+// resets, and every agent of the account stops at once; a turn ended on an error the hooks module has not read
+// yet in the session's transcript waits for that reading.
+func (c *cycle) tellStuck() {
+	for _, kind := range []string{"dev", "review", "qa"} {
+		for _, id := range c.r.SessionsOf(kind, "") {
+			st := state.Status(id)
+			detail, since := st.String("detail"), fieldOf(st, "since")
+			if st.String("state") != "stuck" || detail == usageLimit || detail == errorUnread {
+				continue
+			}
+			told := state.File(id, stuckTold)
+			if fsx.IsFile(told) && fsx.Read(told) == since {
+				continue
+			}
+			address, issue := repo.AddressOfStatus(st), repo.ToString(st.Get("issue"))
+			body := "**" + address + " → tech lead**\n\nWritten by the plugin, not by the agent: " + address + " is stuck on " +
+				machineHost() + ", " + detail + ".\n"
+			if !gh.RestBody(c.io.Cwd, body, "repos/"+c.r.Full+"/issues/"+issue+"/comments").OK() {
+				continue
+			}
+			nudge(c.r.Full, issue, "tech lead")
+			_ = fsx.Write(told, since+"\n") // told again next time
+		}
+	}
+}
+
+// The stuck details the hooks module sets at a turn that ends on an error: the usage limit, an API error, and
+// one it has not told apart yet from the session's transcript.
+const (
+	usageLimit  = "usage limit"
+	errorUnread = "API error or usage limit"
+)
 
 // redden turns the session red in the agent list: its job's state file, color "red".
 func redden(path string) {

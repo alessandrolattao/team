@@ -1,10 +1,13 @@
 package repo
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/run"
 )
 
 // Every form of a remote's URL names its repository, whatever its host and case: origin's names the team's
@@ -125,5 +128,35 @@ func TestChecksOf(t *testing.T) {
 		if bad != c.bad || got != c.got {
 			t.Errorf("%s: checksOf = %q, %d; want %q, %d", c.name, bad, got, c.bad, c.got)
 		}
+	}
+}
+
+// The agent list is read whole only when claude agents answers for both folders: one that fails lists nobody, and
+// a session it does not list is then not known to have ended.
+func TestListingRead(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, c := range []struct {
+		name, script string
+		jobs         int
+		whole        bool
+	}{
+		{"both folders listed", "echo '[{\"id\":\"j1\",\"sessionId\":\"s1\"}]'", 2, true},
+		{"none listed", "echo '[]'", 0, true},
+		{"the second folder fails", "case \"$*\" in *worktrees*) exit 1;; esac; echo '[{\"id\":\"j1\"}]'", 1, false},
+		{"claude fails", "exit 1", 0, false},
+	} {
+		if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+c.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r := &Repo{IO: run.IO{Cwd: bin}, Root: "/src/repo", Worktrees: "/src/repo.worktrees"}
+		if got := len(r.Listing()); got != c.jobs || r.ListingRead() != c.whole {
+			t.Errorf("%s: %d jobs, read whole %v; want %d, %v", c.name, got, r.ListingRead(), c.jobs, c.whole)
+		}
+	}
+	r := &Repo{}
+	r.SetListing(nil)
+	if !r.ListingRead() {
+		t.Error("a listing set is read whole")
 	}
 }

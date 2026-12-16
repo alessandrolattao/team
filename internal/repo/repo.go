@@ -33,6 +33,7 @@ type Repo struct {
 
 	listing     []*ojson.Object
 	listingRead bool
+	listingOK   bool
 }
 
 // Origin is the git remote of the team's repository, in every clone of it: the repository is the one its URL
@@ -103,22 +104,26 @@ func (r *Repo) IsWorktree(dir string) bool {
 // AgentsHere is the agent list (claude agents --json --all) of the sessions started in the main checkout, an
 // older worktree under it included, or in a worktree beside it. --cwd takes one folder, and the CLI matches a
 // session in <main checkout>/.claude/worktrees/<x> by the main checkout but any other by its own cwd: the main
-// checkout's listing has the older worktrees' sessions, and only the second one has those beside it.
-func (r *Repo) AgentsHere() []*ojson.Object {
+// checkout's listing has the older worktrees' sessions, and only the second one has those beside it. ok tells
+// whether both were read: a listing that failed counts as empty, and lists nobody.
+func (r *Repo) AgentsHere() (list []*ojson.Object, ok bool) {
 	var all []*ojson.Object
+	ok = true
 	for _, dir := range []string{r.Root, r.Worktrees} {
 		res := proc.Claude(r.IO.Cwd, "agents", "--json", "--all", "--cwd", dir)
 		text := "[]"
 		if res.OK() {
 			text = res.Stdout
+		} else {
+			ok = false
 		}
-		list, ok := Agents(text)
-		if !ok {
-			return nil
+		list, isList := Agents(text)
+		if !isList {
+			return nil, false
 		}
 		all = append(all, list...)
 	}
-	return all
+	return all, ok
 }
 
 // Agents reads an agent list, and whether it is one.
@@ -146,16 +151,24 @@ func Agents(text string) ([]*ojson.Object, bool) {
 // Listing is the agent list (AgentsHere), read once per command, the first time it is needed.
 func (r *Repo) Listing() []*ojson.Object {
 	if !r.listingRead {
-		r.listing = r.AgentsHere()
+		r.listing, r.listingOK = r.AgentsHere()
 		r.listingRead = true
 	}
 	return r.listing
 }
 
-// SetListing is the agent list to use from now on.
+// ListingRead tells whether the agent list (Listing) was read whole: a session it does not list is not known
+// to Claude Code any more. Read when it was not yet.
+func (r *Repo) ListingRead() bool {
+	r.Listing()
+	return r.listingOK
+}
+
+// SetListing is the agent list to use from now on, read whole.
 func (r *Repo) SetListing(l []*ojson.Object) {
 	r.listing = l
 	r.listingRead = true
+	r.listingOK = true
 }
 
 // BaseBranch is the default branch, asked once.
