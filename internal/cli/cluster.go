@@ -37,7 +37,8 @@ func noDaemon(err error) string {
 // repository. From any machine of the cluster:
 //
 //	team cluster list                  each machine: on, paused or gone (and since when), its CPU and RAM (and
-//	                                   its GPU and VRAM, when it has a GPU that can be read), its developers'
+//	                                   its GPU and VRAM, when it has a GPU that can be read; an Intel GPU, which
+//	                                   has no video memory of its own, its use alone), its developers'
 //	                                   issues; here marks this machine, scheduler the one that runs it; under it,
 //	                                   each repository without workspace trust there, with the command that gives
 //	                                   it, run there
@@ -109,11 +110,12 @@ func machineStatus(m listed, now time.Time) string {
 func percent(f float64) string { return strconv.FormatFloat(f, 'f', 0, 64) + "%" }
 
 // clusterLines are the lines of team cluster list, one per machine, its columns aligned (its load: its CPU and
-// RAM, then its GPU and VRAM when its presence carries them), and under it one per repository without workspace
-// trust there, with the command that gives it, run there:
+// RAM, then its GPU and VRAM when its presence carries them, its GPU alone for a GPU without video memory of its
+// own), and under it one per repository without workspace trust there, with the command that gives it, run there:
 //
 //	box-1a2b     on                 CPU 41% · RAM 62% · GPU 12% · VRAM 30%  team#283  here · scheduler
 //	nuc-9f30     gone since 14:05                                           team#281
+//	thinkpad     on since 14:02     CPU 9% · RAM 40% · GPU 3%               team#284
 //	  no trust on acme/team: [ -d /src/team ] || git clone git@github.com:acme/team.git /src/team; cd /src/team && claude
 func clusterLines(ms []listed, now time.Time) []string {
 	rows := make([][]string, 0, len(ms))
@@ -122,8 +124,11 @@ func clusterLines(ms []listed, now time.Time) []string {
 		load := ""
 		if p := m.Presence; p != nil && m.Status != cluster.Away {
 			load = "CPU " + percent(p.CPU) + " · RAM " + percent(p.RAM)
-			if p.GPU != nil && p.VRAM != nil {
-				load += " · GPU " + percent(*p.GPU) + " · VRAM " + percent(*p.VRAM)
+			if p.GPU != nil {
+				load += " · GPU " + percent(*p.GPU)
+				if p.VRAM != nil {
+					load += " · VRAM " + percent(*p.VRAM)
+				}
 			}
 		}
 		var marks []string

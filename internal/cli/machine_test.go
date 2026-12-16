@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alessandrolattao/team/internal/accounts"
+	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/cluster"
 )
 
@@ -114,8 +116,9 @@ func TestPresenceOfCannotHost(t *testing.T) {
 	}
 }
 
-// The presence carries the machine's GPU use and VRAM when it has a GPU that can be read, and neither field at
-// all when it has none: a reader then shows no GPU, as for a machine on an older plugin.
+// The presence carries the machine's GPU use and VRAM when it has a GPU that can be read, its use alone for an
+// Intel GPU, which has no video memory of its own, and neither field at all when it has none: a reader then shows
+// no GPU, as for a machine on an older plugin.
 func TestPresenceOfGPU(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("PATH", t.TempDir()) // no nvidia-smi
@@ -142,6 +145,28 @@ func TestPresenceOfGPU(t *testing.T) {
 	}
 	if got := encoded(); !strings.Contains(got, `"gpu":0,"vram":25,`) {
 		t.Errorf("an AMD card, idle: %s", got)
+	}
+	// An Intel card alone: its use from the second reading on, and no VRAM, as it has no video memory of its own.
+	f := clock.NewFake(time.Unix(1_800_000_000, 0))
+	t.Cleanup(clock.Use(f))
+	drm = t.TempDir()
+	t.Setenv("TEAM_DRM", drm)
+	gt := filepath.Join(drm, "card0", "gt", "gt0")
+	if err := os.MkdirAll(gt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, idle := range []string{"1000", "8500"} {
+		if err := os.WriteFile(filepath.Join(gt, "rc6_residency_ms"), []byte(idle+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := encoded()
+		switch {
+		case i == 0 && (strings.Contains(got, `"gpu"`) || strings.Contains(got, `"vram"`)):
+			t.Errorf("an Intel card, its first reading: %s", got)
+		case i == 1 && (!strings.Contains(got, `"gpu":25,`) || strings.Contains(got, `"vram"`)):
+			t.Errorf("an Intel card, 7.5 s of 10 in RC6: %s", got)
+		}
+		f.Advance(10 * time.Second)
 	}
 }
 

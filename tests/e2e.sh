@@ -2464,9 +2464,9 @@ ok "with no daemon running, team agents says so as team cluster does" "$code | $
 echo "== team daemon: three machines on one host, the scheduler places the issues on them"
 # Three daemons, each with its own state and data folders and machine name, its cycle a second long, any free
 # port, the loopback allowed (TEAM_LOOPBACK) and mDNS off: each finds the others at the addresses it is given
-# (TEAM_PEERS), all against the same fake GitHub. Each reads its AMD GPUs in a drm folder of its own (TEAM_DRM),
-# empty but on box-a. An SSH clone of test/repo comes from the local origin. The default account's folder is in
-# the one home of this host, logged in.
+# (TEAM_PEERS), all against the same fake GitHub. Each reads its AMD and Intel GPUs in a drm folder of its own
+# (TEAM_DRM): an AMD one on box-a, an Intel one on box-b, none on box-c. An SSH clone of test/repo comes from the
+# local origin. The default account's folder is in the one home of this host, logged in.
 M="$T/m"
 mkdir -p "$T/home/.claude"
 # as_machine <machine> <command...>: the command as on that machine, in its home when it has one ($M/<machine>/home,
@@ -2557,6 +2557,10 @@ ok "team daemon status says it runs" "$(as_machine box-a team daemon status | cu
 out=$(as_machine box-a env TEAM_PORT=0 TEAM_MDNS=off team daemon 2>&1); code=$?
 ok "a second daemon on a machine is refused" "$code | $(printf '%s' "$out" | grep -c '^the daemon already runs on this machine (pid [0-9]*)$')" "1 | 1"
 a=$(addr box-a)
+# box-b has an Intel GPU, as the i915 driver tells of it: its time in RC6, its idle state, standing still, so busy
+# all the time.
+mkdir -p "$M/box-b/drm/card0/gt/gt0"
+echo 123456 >"$M/box-b/drm/card0/gt/gt0/rc6_residency_ms"
 start_daemon box-b "$a"
 waits 20 eval 'dlog box-b | grep -q " listening on "'
 start_daemon box-c "$a,$(addr box-b)"
@@ -2566,9 +2570,12 @@ sched=$(view box-a '.scheduler')
 lowest=$(view box-a '.members | min_by(.peer) | .machine')
 ok "they agree on the scheduler: the machine with the lowest peer ID" "$(view box-b .scheduler) $(view box-c .scheduler) $sched" "$lowest $lowest $lowest"
 ok "none of the others runs a repository's cycle: none has a session" "$(ls "$M/box-b/state/team/repos" "$M/box-c/state/team/repos" 2>/dev/null | grep -c test_repo)" "0"
+# box-b's GPU from its second reading on: waited for.
+waits 30 eval 'as_machine box-b team cluster list | grep "^box-b " | grep -q GPU'
 out=$(as_machine box-b team cluster list); code=$?
 ok "team cluster list: every machine, on, this one marked" "$code | $(printf '%s\n' "$out" | awk '{print $1, $2}' | tr '\n' '|') $(printf '%s\n' "$out" | grep '^box-b ' | grep -c ' here')" "0 | box-a on|box-b on|box-c on| 1"
 ok "team cluster list: box-a's GPU and VRAM after its CPU and RAM, from its presence; only CPU and RAM for box-c, which has no GPU" "$(printf '%s\n' "$out" | grep '^box-a ' | grep -c 'CPU [0-9]*% · RAM [0-9]*% · GPU 41% · VRAM 25%  ') $(printf '%s\n' "$out" | grep '^box-c ' | grep -c 'CPU [0-9]*% · RAM [0-9]*%  ') $(printf '%s\n' "$out" | grep '^box-c ' | grep -c 'GPU')" "1 1 0"
+ok "team cluster list: box-b's Intel GPU after its CPU and RAM, busy all the time, and no VRAM, as it has no video memory of its own" "$(printf '%s\n' "$out" | grep '^box-b ' | grep -c 'CPU [0-9]*% · RAM [0-9]*% · GPU 100%  ') $(printf '%s\n' "$out" | grep '^box-b ' | grep -c 'VRAM')" "1 0"
 
 # Three ready issues, in the queue at once: one on each machine, the least loaded first; each machine takes its own
 # and starts its developer, the two without the repository in the checkout at the path box-a announces, which is

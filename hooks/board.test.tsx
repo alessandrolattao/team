@@ -39,7 +39,7 @@ const BOARD: Board = {
       { name: 'fedora-1a2b', status: 'on', since: ago(300), here: true, scheduler: true, cpu: 41.3, ram: 62, gpu: null, vram: null, issues: ['#283'], checkout: { holder: '', queue: [] }, trust: '' },
       { name: 'nuc-9f30', status: 'gone', since: ago(12), here: false, scheduler: false, cpu: 9, ram: 30, gpu: 50, vram: 50, issues: ['#281'], checkout: { holder: 'dev #281', queue: [] }, trust: '' },
       { name: 'ryzen-7c1e', status: 'on', since: ago(60), here: false, scheduler: false, cpu: 78.4, ram: 85.2, gpu: 63.6, vram: 30.2, issues: ['#280', '#284', '#286'], checkout: { holder: 'dev #286', queue: ['dev #284'] }, trust: '' },
-      { name: 'thinkpad-x1', status: 'paused', since: ago(5), here: false, scheduler: false, cpu: 12, ram: 40, gpu: null, vram: null, issues: ['#279'], checkout: { holder: 'qa #279', queue: [] }, trust: '' },
+      { name: 'thinkpad-x1', status: 'paused', since: ago(5), here: false, scheduler: false, cpu: 12, ram: 40, gpu: 7.4, vram: null, issues: ['#279'], checkout: { holder: 'qa #279', queue: [] }, trust: '' },
     ],
   },
   cwdGone: '',
@@ -148,9 +148,10 @@ test('the CLUSTER box, between the agents and the summary: one entry per machine
   expect(top).toBeGreaterThan(lines.indexOf(' qa #279 '))
   expect(top).toBeLessThan(lines.findIndex(line => /^  ╔═+ SUMMARY ═+╗$/.test(line)))
   // Each machine's parts on fixed lines, in this order: its status and since when (none for on), here and
-  // scheduler; its CPU and RAM, then its GPU and VRAM for a machine with a GPU, none for a gone machine; this
-  // repository's issues on it, being finished on a paused one, kept by a gone one; its checkout, holder and queue,
-  // none for a gone machine. A line longer than the box breaks between its parts.
+  // scheduler; its CPU and RAM, then its GPU and VRAM for a machine with a GPU (its GPU alone for an Intel one,
+  // without video memory of its own), none for a gone machine; this repository's issues on it, being finished on a
+  // paused one, kept by a gone one; its checkout, holder and queue, none for a gone machine. A line longer than the
+  // box breaks between its parts.
   expect(dialog(lines, 'CLUSTER')).toEqual([
     'fedora-1a2b on · here · scheduler',
     '            CPU 41% · RAM 62%',
@@ -165,7 +166,7 @@ test('the CLUSTER box, between the agents and the summary: one entry per machine
     '            checkout dev #286 ·',
     '            queued: dev #284',
     'thinkpad-x1 paused 5m',
-    '            CPU 12% · RAM 40%',
+    '            CPU 12% · RAM 40% · GPU 7%',
     '            finishing #279',
     '            checkout qa #279',
   ])
@@ -307,7 +308,8 @@ test("a tech lead's board before the dispatcher wrote a summary says so, with no
 
 // The cluster as the daemon writes it, cluster.json: the machines of the sketch, written at <updated>, this
 // repository's sessions on each, a tech lead on another machine too, a session of another repository, a GPU on
-// two of them (one gone), and a machine without workspace trust on this repository and another one.
+// three of them (one gone, one an Intel GPU without video memory), and a machine without workspace trust on this
+// repository and another one.
 function clusterFile(updated: number): string {
   const session = (role: string, issue: string, state: string, stage: string, minutes: number) => ({ role, issue, state, stage, since: ago(minutes) })
   return JSON.stringify({
@@ -339,7 +341,7 @@ function clusterFile(updated: number): string {
       },
       {
         machine: 'thinkpad-x1', peer: 'p3', status: 'paused', since: ago(5),
-        presence: { cpu: 12, ram: 40, repos: [{ repo: 'acme/widgets', sessions: [session('qa', '279', 'stuck', 'QA', 22)], checkout: { holder: 'qa #279' } }] },
+        presence: { cpu: 12, ram: 40, gpu: 7.4, repos: [{ repo: 'acme/widgets', sessions: [session('qa', '279', 'stuck', 'QA', 22)], checkout: { holder: 'qa #279' } }] },
       },
       // No workspace trust on this repository, nor on another one: the command for this one only.
       {
@@ -424,7 +426,8 @@ test("a tech lead's board reads the cluster the daemon wrote: the machines, and 
     '            checkout free',
     'nuc-9f30    gone 12m',
     '            keeps #281',
-    // Its GPU and VRAM after its CPU and RAM, from its presence; none for a machine whose presence carries none.
+    // Its GPU and VRAM after its CPU and RAM, from its presence; its GPU alone for an Intel one, whose presence
+    // carries no VRAM; none for a machine whose presence carries none.
     'ryzen-7c1e  on',
     '            CPU 78% · RAM 85% ·',
     '            GPU 64% · VRAM 30%',
@@ -432,7 +435,7 @@ test("a tech lead's board reads the cluster the daemon wrote: the machines, and 
     '            checkout dev #286 ·',
     '            queued: dev #284',
     'thinkpad-x1 paused 5m',
-    '            CPU 12% · RAM 40%',
+    '            CPU 12% · RAM 40% · GPU 7%',
     '            finishing #279',
     '            checkout qa #279',
     // Last, that it has no workspace trust on this repository, and where the command that gives it is: never the

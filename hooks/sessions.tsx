@@ -600,11 +600,12 @@ function summaryRows(items: Item[], columns: number): Row[] | null {
 
 // What the CLUSTER box says of a machine: its status and since when, in its look (on green, paused yellow, gone
 // red), and its lines, each the list of its parts, always in this order, a line with nothing to show left out:
-// that status, here and scheduler; its CPU and RAM, then its GPU and VRAM when its presence carries them, none
-// for a gone machine; this repository's issues on it, being finished on a paused one, kept by a gone one; its
-// checkout, its holder or free and who is queued, none for a gone machine or one with no session of the
-// repository; and, when it has no workspace trust on this repository, that it gets none of its issues for that and
-// where to look, team cluster list, which alone gives the command: a short line a narrow box keeps readable.
+// that status, here and scheduler; its CPU and RAM, then its GPU and VRAM when its presence carries them (its GPU
+// alone for one without video memory of its own, an Intel one), none for a gone machine; this repository's issues
+// on it, being finished on a paused one, kept by a gone one; its checkout, its holder or free and who is queued,
+// none for a gone machine or one with no session of the repository; and, when it has no workspace trust on this
+// repository, that it gets none of its issues for that and where to look, team cluster list, which alone gives the
+// command: a short line a narrow box keeps readable.
 type ClusterEntry = { name: string; status: string; look: Look; lines: string[][] }
 
 const STATUS_LOOKS: Record<string, Look> = { on: 'ok', paused: 'warn', gone: 'alert' }
@@ -623,8 +624,11 @@ function clusterEntries(cluster: BoardCluster, now: number): ClusterEntry[] {
     const lines = [head]
     if (machine.status !== 'gone' && machine.cpu !== null && machine.ram !== null) {
       const load = [`CPU ${Math.round(machine.cpu)}%`, `RAM ${Math.round(machine.ram)}%`]
-      if (machine.gpu !== null && machine.vram !== null) {
-        load.push(`GPU ${Math.round(machine.gpu)}%`, `VRAM ${Math.round(machine.vram)}%`)
+      if (machine.gpu !== null) {
+        load.push(`GPU ${Math.round(machine.gpu)}%`)
+        if (machine.vram !== null) {
+          load.push(`VRAM ${Math.round(machine.vram)}%`)
+        }
       }
       lines.push(load)
     }

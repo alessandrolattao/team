@@ -38,7 +38,7 @@ type Presence struct {
 	CPU        float64    `json:"cpu"`            // %
 	RAM        float64    `json:"ram"`            // %
 	GPU        *float64   `json:"gpu,omitempty"`  // %, its GPU's use (GPU); absent when it has none that can be read
-	VRAM       *float64   `json:"vram,omitempty"` // %, its GPU's video memory in use; absent as GPU is
+	VRAM       *float64   `json:"vram,omitempty"` // %, its GPU's video memory in use; absent as GPU is, and for an Intel GPU
 	Accounts   []Account  `json:"accounts"`
 	Repos      []RepoLoad `json:"repos"`
 	CannotHost []string   `json:"cannot_host,omitempty"` // <owner>/<name>: the repositories whose path it cannot host

@@ -299,9 +299,7 @@ func presenceOf(name string, repos map[string]*localRepo, agents map[string][]*o
 	cpu, ram := cluster.Load()
 	p := cluster.Presence{Machine: name, Version: Version, State: cluster.On, CPU: cpu, RAM: ram, Accounts: accts,
 		Repos: []cluster.RepoLoad{}, CannotHost: cannotHost}
-	if gpu, vram, ok := cluster.GPU(); ok {
-		p.GPU, p.VRAM = &gpu, &vram
-	}
+	p.GPU, p.VRAM = cluster.GPU()
 	for _, full := range untrusted {
 		if p.CanHost(full) {
 			p.Untrusted = append(p.Untrusted, full)

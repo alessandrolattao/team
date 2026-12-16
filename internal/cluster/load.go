@@ -7,9 +7,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/proc"
 	"github.com/shirou/gopsutil/v4/cpu"
@@ -34,10 +38,12 @@ func round1(f float64) float64 { return math.Round(f*10) / 10 }
 const drmFolder = "/sys/class/drm"
 
 // GPU is the machine's GPU use and its video memory in use, in %, rounded to one decimal: of its AMD GPUs
-// (amdGPUs, under TEAM_DRM, for the tests: several daemons on one host, each with a folder of its own; else
-// drmFolder) and its NVIDIA ones (nvidiaGPUs), the one with the most video memory in total. ok is false when the
-// machine has no GPU that can be read.
-func GPU() (gpuPct, vramPct float64, ok bool) {
+// (amdGPUs), its NVIDIA ones (nvidiaGPUs) and its Intel ones (intelGPUs), the one with the most video memory in
+// total, an Intel GPU counting none: a discrete card wins, an Intel GPU alone is the machine's. The drm folder read
+// is TEAM_DRM's, for the tests (several daemons on one host, each with a folder of its own), else drmFolder. gpuPct
+// is nil when the machine has no GPU that can be read; vramPct is nil as gpuPct is, and for a GPU without video
+// memory of its own (an Intel one).
+func GPU() (gpuPct, vramPct *float64) {
 	drm := os.Getenv("TEAM_DRM")
 	if drm == "" {
 		drm = drmFolder
@@ -45,34 +51,49 @@ func GPU() (gpuPct, vramPct float64, ok bool) {
 	return gpuIn(drm)
 }
 
-// gpuIn is GPU with the AMD GPUs read under that drm folder.
-func gpuIn(drm string) (gpuPct, vramPct float64, ok bool) {
+// gpuIn is GPU with the AMD and Intel GPUs read under that drm folder.
+func gpuIn(drm string) (gpuPct, vramPct *float64) {
 	var g gpu
-	for _, c := range append(amdGPUs(drm), nvidiaGPUs()...) {
+	ok := false
+	for _, c := range slices.Concat(amdGPUs(drm), nvidiaGPUs(), intelGPUs(drm)) {
 		if !ok || c.total > g.total {
 			g, ok = c, true
 		}
 	}
 	if !ok {
-		return 0, 0, false
+		return nil, nil
 	}
-	return round1(g.busy), round1(g.used / g.total * 100), true
+	busy := round1(g.busy)
+	if g.total == 0 {
+		return &busy, nil
+	}
+	used := round1(g.used / g.total * 100)
+	return &busy, &used
 }
 
-// gpu is one GPU as read: its use in %, and its video memory in use and in total, in bytes.
+// gpu is one GPU as read: its use in %, and its video memory in use and in total, in bytes; total is 0 for a
+// GPU without video memory of its own (an Intel one).
 type gpu struct {
 	busy, used, total float64
 }
 
-// amdGPUs are the GPUs the kernel's amdgpu driver tells of under drm: each card<N> whose device folder holds
+// cards are the GPUs' folders under drm, card<N>, without the cards' connectors (card<N>-DP-1).
+func cards(drm string) []string {
+	var out []string
+	for _, card := range fsx.Glob(filepath.Join(drm, "card*")) {
+		if _, ok := fsx.Digits(strings.TrimPrefix(filepath.Base(card), "card")); ok {
+			out = append(out, card)
+		}
+	}
+	return out
+}
+
+// amdGPUs are the GPUs the kernel's amdgpu driver tells of under drm: each card whose device folder holds
 // gpu_busy_percent, mem_info_vram_used and mem_info_vram_total (in bytes), read as they are, no tool and no root
-// needed. A card without them (another driver's) is left out, as are the card's connectors (card<N>-DP-1).
+// needed. A card without them (another driver's) is left out.
 func amdGPUs(drm string) []gpu {
 	var out []gpu
-	for _, card := range fsx.Glob(filepath.Join(drm, "card*")) {
-		if _, ok := fsx.Digits(strings.TrimPrefix(filepath.Base(card), "card")); !ok {
-			continue
-		}
+	for _, card := range cards(drm) {
 		dev := filepath.Join(card, "device")
 		busy, ok1 := fsx.Number(filepath.Join(dev, "gpu_busy_percent"))
 		used, ok2 := fsx.Number(filepath.Join(dev, "mem_info_vram_used"))
@@ -80,6 +101,47 @@ func amdGPUs(drm string) []gpu {
 		if ok1 && ok2 && ok3 && total > 0 {
 			out = append(out, gpu{busy: float64(busy), used: float64(used), total: float64(total)})
 		}
+	}
+	return out
+}
+
+// rc6 is the previous reading of each Intel GPU, by its card's folder, kept from one call of intelGPUs to the next
+// as gopsutil keeps the CPU's from one call of Load to the next.
+var rc6 = struct {
+	sync.Mutex
+	prev map[string]rc6Reading
+}{prev: map[string]rc6Reading{}}
+
+// rc6Reading is one reading of an Intel GPU: the time its first GT has spent in RC6, its idle state, since boot, in
+// milliseconds, a u32 as the i915 driver gives it, and when it was read.
+type rc6Reading struct {
+	idle uint32
+	at   time.Time
+}
+
+// intelGPUs are the GPUs the kernel's i915 driver tells of under drm: each card whose gt/gt0/rc6_residency_ms can be
+// read, no tool and no root needed. Its use is the share of the time since the previous call that it spent out of
+// RC6, 100 × (1 − Δidle / Δtime), kept between 0 and 100, Δidle taken as the driver's u32 counts it, across its
+// wrap; a card read for the first time is left out, as one without the file (another driver's). It has no video
+// memory of its own.
+func intelGPUs(drm string) []gpu {
+	rc6.Lock()
+	defer rc6.Unlock()
+	now := clock.Now()
+	var out []gpu
+	for _, card := range cards(drm) {
+		idle, err := strconv.ParseUint(fsx.Read(filepath.Join(card, "gt", "gt0", "rc6_residency_ms")), 10, 32)
+		if err != nil {
+			continue
+		}
+		prev, seen := rc6.prev[card]
+		rc6.prev[card] = rc6Reading{idle: uint32(idle), at: now}
+		elapsed := float64(now.Sub(prev.at)) / float64(time.Millisecond)
+		if !seen || elapsed <= 0 {
+			continue
+		}
+		share := float64(uint32(idle)-prev.idle) / elapsed
+		out = append(out, gpu{busy: 100 * (1 - min(share, 1))})
 	}
 	return out
 }
