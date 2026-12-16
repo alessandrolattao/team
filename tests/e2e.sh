@@ -2776,7 +2776,9 @@ ok "team start-dev --on a paused machine starts its developer there at once, ahe
 ok "placed there as asked, by the scheduler, and the machine stays paused" "$(dlog "$sched" | grep -c "scheduler: placed test/repo#74 on $pz, as asked\$") $(status_of "$sched" "$pz")" "1 paused"
 out=$(as_machine "$pz" team cluster resume); code=$?
 ok "team cluster resume: this machine is on again" "$code | $out" "0 | $pz is on again: it gets new issues"
-waits 15 eval 'view "$sched" "[.members[] | select(.machine == \"$pz\") | .issues[]] | join(\" \")" | grep -q "#74"'
+# The scheduler sees #74's developer live on it: listed at once, it counts as dead until its machine's next cycle
+# reads its account's agent list.
+waits 30 eval '[ "$(view "$sched" "[.members[] | select(.machine == \"$pz\") | .presence.repos[].sessions[] | select(.role == \"dev\" and .issue == \"74\" and (.dead | not))] | length")" = 1 ]'
 out=$(cd "$ROOT" && as_machine box-b team start-dev 74 2>&1); code=$?
 ok "a start of an issue with a developer is refused, wherever it runs" "$code | $out" "1 | #74 already has a developer, on $pz"
 
