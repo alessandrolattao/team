@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/fsx"
@@ -438,8 +437,9 @@ type mention struct {
 }
 
 // mentions are the comments written to this tech lead (`**<who> → tech lead**`) in the last days that it has
-// not answered yet: neither a comment of its own to their author on the same thread after them, nor, for one
-// already shown, after it was shown. A thread closed since is not shown.
+// not answered yet: no comment of its own to their author on the same thread after them, written before or
+// after the plugin showed it the comment. A thread closed since is not shown. Each one it lists has reached the
+// tech lead: it goes in the repository's `seen`, which the hooks module's wakes read.
 //
 //	team mentions [days, 7 by default]
 //
@@ -520,60 +520,20 @@ func mentions(io run.IO, args []string) error {
 		}
 	}
 
-	// When each comment was shown first, and when the first one ever was.
-	var first *int64
-	seenAt := map[string]int64{}
-	for _, l := range fsx.Lines(seenFile) {
-		at, link, ok := strings.Cut(l, "\t")
-		if !ok {
-			continue
-		}
-		link, _, _ = strings.Cut(link, "\t")
-		n, isNumber := fsx.Digits(at)
-		if !isNumber {
-			continue
-		}
-		if first == nil {
-			first = &n
-		}
-		if _, has := seenAt[link]; !has {
-			seenAt[link] = n
-		}
-	}
-	epoch := func(iso string) int64 {
-		t, err := time.Parse("2006-01-02T15:04:05Z", iso)
-		if err != nil {
-			return 0
-		}
-		return t.Unix()
-	}
-
+	// Answered by a comment of its own to their author on the same thread written after it, whether written
+	// before or after the plugin showed it the comment: one read on the issue while busy in a turn counts too.
 	var waiting []*mention
 	for _, c := range all {
 		if !is(c.to, mine) || c.fyi {
 			continue
 		}
-		var writes []*mention
+		answered := false
 		for _, w := range all {
-			if w.thread == c.thread && is(w.from, mine) && c.from != nil && is(w.to, *c.from) {
-				writes = append(writes, w)
+			if w.thread == c.thread && is(w.from, mine) && c.from != nil && is(w.to, *c.from) && w.created > c.created {
+				answered = true
 			}
 		}
-		keep := true
-		if at, ok := seenAt[c.link]; ok {
-			for _, w := range writes {
-				if epoch(w.created) > at {
-					keep = false
-				}
-			}
-		} else if first == nil || epoch(c.created) < *first {
-			for _, w := range writes {
-				if w.created > c.created {
-					keep = false
-				}
-			}
-		}
-		if keep {
+		if !answered {
 			waiting = append(waiting, c)
 		}
 	}

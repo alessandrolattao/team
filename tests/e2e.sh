@@ -3259,9 +3259,10 @@ out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
 ok "one whose issue's state cannot be read is" "$(printf '%s\n' "$out" | grep -c -e 'Posso mergiare?' -e 'Quale branch?')" "2"
 rm -f "$G/closed-42" "$G/state-broken"
 
-echo "== team mentions: a question is answered only by a write after it reached the tech lead"
+echo "== team mentions: a question is answered by a write to its asker after it, before or after it reached the tech lead"
 epoch() { date -u -d "$1" +%s; }
-# The record starts at 09:00; the second question was listed at 10:30 and again at 12:00, the third at 10:40.
+# The second question reached the tech lead at 10:30 and again at 12:00; the third at 10:40, through a wake that
+# came after the tech lead had answered it on its issue at 10:20, busy in a turn.
 {
 	printf '%s\t%s\n' "$(epoch 2026-11-24T09:00:00Z)" "https://x/40#1"
 	printf '%s\t%s\n' "$(epoch 2026-11-24T10:30:00Z)" "https://x/46#21"
@@ -3275,14 +3276,17 @@ cat >"$G/mentions.json" <<'EOF'
  {"user":{"login":"tester"},"created_at":"2026-11-24T08:00:00Z","issue_url":"https://x/47","html_url":"https://x/47#30","body":"**dev #47 → tech lead**\n\nVecchia domanda?"},
  {"user":{"login":"tester"},"created_at":"2026-11-24T08:30:00Z","issue_url":"https://x/47","html_url":"https://x/47#31","body":"**tech lead → dev #47**\n\nRisposta"},
  {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:00Z","issue_url":"https://x/48","html_url":"https://x/48#40","body":"**dev #48 → tech lead**\n\nVista dopo?"},
- {"user":{"login":"tester"},"created_at":"2026-11-24T10:20:00Z","issue_url":"https://x/48","html_url":"https://x/48#41","body":"**tech lead → dev #48**\n\nAltro tema"}]
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:20:00Z","issue_url":"https://x/48","html_url":"https://x/48#41","body":"**tech lead → dev #48**\n\nUsa la users"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T09:00:00Z","issue_url":"https://x/49","html_url":"https://x/49#61","body":"**tech lead → dev #49**\n\nParti dalla migrazione"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:00Z","issue_url":"https://x/49","html_url":"https://x/49#62","body":"**dev #49 → tech lead**\n\nQuale migrazione?"}]
 EOF
 out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
-ok "a question never seen is listed, though the tech lead wrote to its asker after it" "$(printf '%s\n' "$out" | grep -c '^#46 · dev #46 ·.*Prima domanda?')" "1"
+ok "a question never seen, its asker written to after it, is not listed" "$(printf '%s\n' "$out" | grep -c 'Prima domanda?')" "0"
 ok "one seen, then written to, is not" "$(printf '%s\n' "$out" | grep -c 'Seconda domanda?')" "0"
-ok "one written to before it was seen is" "$(printf '%s\n' "$out" | grep -c '^#48 · dev #48 ·.*Vista dopo?')" "1"
-ok "one older than the record keeps the old rule: a later write answers it" "$(printf '%s\n' "$out" | grep -c 'Vecchia domanda?')" "0"
-ok "what it lists is appended to the record" "$(sed -n '5,$p' "$R/seen" | cut -f2 | sort | tr '\n' ' ')" "https://x/46#20 https://x/48#40 "
+ok "one the tech lead answered before its wake reached it is not, once the wake has shown it" "$(printf '%s\n' "$out" | grep -c 'Vista dopo?')" "0"
+ok "nor one older than the record, written to after it" "$(printf '%s\n' "$out" | grep -c 'Vecchia domanda?')" "0"
+ok "a write before the question is no answer: it is listed" "$(printf '%s\n' "$out" | grep -c '^#49 · dev #49 ·.*Quale migrazione?')" "1"
+ok "what it lists is appended to the record" "$(sed -n '5,$p' "$R/seen" | cut -f2 | sort | tr '\n' ' ')" "https://x/49#62 "
 
 echo "== team mentions: another repository's tech lead answered on this repository's issue"
 # Its comment (team comment --repo there) reached the tech lead at 10:30; the answer is the one team comment wrote above.
