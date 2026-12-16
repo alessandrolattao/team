@@ -66,3 +66,25 @@ func TestEnded(t *testing.T) {
 		}
 	}
 }
+
+// The cause a comment gives for a permission is the tool alone, never what it asks: the command line, file path or
+// URL stays in the local detail. With no tool recorded, the permission alone.
+func TestCauseOf(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := os.MkdirAll(state.Dir("a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(state.File("a", "permission"), []byte("Bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ id, detail, want string }{
+		{"a", "waits for a permission: curl -H 'Authorization: Bearer x' https://example.com", "waits for a permission: Bash"},
+		{"b", "waits for a permission: /home/u/.ssh/config", "waits for a permission"},
+		{"a", "silent for 20m with nothing to wait for", "silent for 20m with nothing to wait for"},
+		{"a", "session ended", "session ended"},
+	} {
+		if got := causeOf(c.id, c.detail); got != c.want {
+			t.Errorf("causeOf(%s, %q) = %q, want %q", c.id, c.detail, got, c.want)
+		}
+	}
+}

@@ -1284,7 +1284,7 @@ by_plugin="Written by the plugin, not by the agent:"
 ok "silent: one comment to the tech lead in the agent's name, which says the plugin wrote it, the machine and the cause" "$(told 56)" "**dev #56 → tech lead** | $by_plugin dev #56 is stuck on box-here, silent for 20m with nothing to wait for."
 ok "a refusal, a reviewer's" "$(told 57)" "**review #57 → tech lead** | $by_plugin review #57 is stuck on box-here, the model refused."
 ok "an API error, a QA agent's" "$(told 58)" "**qa #58 → tech lead** | $by_plugin qa #58 is stuck on box-here, API error."
-ok "a permission prompt" "$(told 64)" "**dev #64 → tech lead** | $by_plugin dev #64 is stuck on box-here, waits for a permission: npm test."
+ok "a permission prompt: the tool only, its command line stays in the local detail" "$(told 64) | $(st "$K64" detail) | $(grep -c 'npm test' "$G/comments/64."*)" "**dev #64 → tech lead** | $by_plugin dev #64 is stuck on box-here, waits for a permission: Bash. | waits for a permission: npm test | 0"
 ok "a dead session whose job Claude Code still lists: session stopped" "$(st "$K65" detail) | $(told 65)" "session stopped | **dev #65 → tech lead** | $by_plugin dev #65 is stuck on box-here, session stopped."
 ok "a dead session whose job it lists no more: session ended" "$(st "$K69" state) $(st "$K69" detail) | $(told 69)" "stuck session ended | **qa #69 → tech lead** | $by_plugin qa #69 is stuck on box-here, session ended."
 ok "the usage limit tells nobody, nor an error not read yet" "$(counts)" "1 1 1 0 0 1 1 1 "
@@ -3400,7 +3400,7 @@ out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
 # told_listed <issue> <address> <cause>: how many lines list the plugin's comment in that agent's name, with that cause.
 told_listed() { printf '%s\n' "$out" | grep "^#$1 · $2 · " | grep -c -F "· Written by the plugin, not by the agent: $2 is stuck on box-here, $3 · https://x/$1#"; }
 ok "each is listed, in the agent's name, with its cause" \
-	"$(told_listed 56 'dev #56' 'silent for 20m with nothing to wait for.') $(told_listed 57 'review #57' 'the model refused.') $(told_listed 58 'qa #58' 'API error.') $(told_listed 63 'dev #63' 'API error.') $(told_listed 64 'dev #64' 'waits for a permission: npm test.') $(told_listed 65 'dev #65' 'session stopped.') $(told_listed 69 'qa #69' 'session ended.') $(printf '%s\n' "$out" | wc -l | tr -d ' ')" \
+	"$(told_listed 56 'dev #56' 'silent for 20m with nothing to wait for.') $(told_listed 57 'review #57' 'the model refused.') $(told_listed 58 'qa #58' 'API error.') $(told_listed 63 'dev #63' 'API error.') $(told_listed 64 'dev #64' 'waits for a permission: Bash.') $(told_listed 65 'dev #65' 'session stopped.') $(told_listed 69 'qa #69' 'session ended.') $(printf '%s\n' "$out" | wc -l | tr -d ' ')" \
 	"2 1 1 1 1 1 1 8"
 # The tech lead writes to each of those agents at 16:30: after each comment but the second one to dev #56.
 jq '. + ([.[] | {n: (.issue_url | sub(".*/"; "")), a: (.body | capture("^\\*\\*(?<a>[^*]+) → ").a)}] | unique

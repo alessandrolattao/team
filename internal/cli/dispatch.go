@@ -601,7 +601,7 @@ func (c *cycle) ended(id, job string) bool {
 
 // tellStuck tells the repository's tech lead about each developer, reviewer and QA agent here that is stuck, once
 // per spell: a comment on its issue in the agent's name, as chatQuestions writes, that says the plugin wrote it,
-// the machine and the cause; the tech lead's comment to the agent answers it (team mentions). A spell is the
+// the machine and the cause (causeOf); the tech lead's comment to the agent answers it (team mentions). A spell is the
 // stuck state from when it was set, its since, which every change of state or detail moves (state.Set, the hooks
 // module's setState); the move to session ended keeps the spell (sessions). Run after the resumes, a dead agent
 // resumed is not stuck any more. The usage limit is not told: the hooks module wakes the session once the limit
@@ -621,7 +621,7 @@ func (c *cycle) tellStuck() {
 			}
 			address, issue := repo.AddressOfStatus(st), repo.ToString(st.Get("issue"))
 			body := "**" + address + " → tech lead**\n\nWritten by the plugin, not by the agent: " + address + " is stuck on " +
-				machineHost() + ", " + detail + ".\n"
+				machineHost() + ", " + causeOf(id, detail) + ".\n"
 			if !gh.RestBody(c.io.Cwd, body, "repos/"+c.r.Full+"/issues/"+issue+"/comments").OK() {
 				continue
 			}
@@ -629,6 +629,19 @@ func (c *cycle) tellStuck() {
 			_ = fsx.Write(told, since+"\n") // told again next time
 		}
 	}
+}
+
+// causeOf is the cause a comment to the tech lead gives for a stuck agent: its detail, but for a permission the
+// tool alone (team hook session-blocked records it), never the command line, file path or URL it asks for, which
+// can carry a token or a private path and stays in the detail team agents and the board show.
+func causeOf(id, detail string) string {
+	if !strings.HasPrefix(detail, permissionWait) {
+		return detail
+	}
+	if tool := fsx.Read(state.File(id, "permission")); tool != "" {
+		return permissionWait + tool
+	}
+	return strings.TrimSuffix(permissionWait, ": ")
 }
 
 // The stuck details the hooks module sets at a turn that ends on an error: the usage limit, an API error, and

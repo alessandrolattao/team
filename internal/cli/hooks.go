@@ -484,10 +484,17 @@ func hookSessionBlocked(io run.IO, args []string) error {
 	if err := state.Want(p.sid, "blocked", strconv.FormatInt(clock.Unix(), 10)); err != nil {
 		return io.Fail(1, err.Error())
 	}
+	// The tool alone, for the comment the dispatcher writes to the tech lead (causeOf).
+	if err := state.Want(p.sid, "permission", tool); err != nil {
+		return io.Fail(1, err.Error())
+	}
 	if p.role == "tech-lead" {
 		state.Set(p.sid, "you", "permission: "+what)
 	} else {
-		state.Set(p.sid, "stuck", "waits for a permission: "+what)
+		state.Set(p.sid, "stuck", permissionWait+what)
 	}
 	return nil
 }
+
+// permissionWait starts the stuck detail of an agent stopped on a permission prompt, what it asks after it.
+const permissionWait = "waits for a permission: "

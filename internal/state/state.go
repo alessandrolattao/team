@@ -3,7 +3,8 @@
 //
 //	<team state>/sessions/<id>/   one folder per session: role, cwd, config, alive, idle, status, color, name,
 //	                              asked, blocked, wake, commented, version (what the hooks module and the CLI
-//	                              read and write), stuck.told (the since of the stuck spell the dispatcher told
+//	                              read and write), permission (the tool a permission prompt asks for, team hook
+//	                              session-blocked), stuck.told (the since of the stuck spell the dispatcher told
 //	                              the tech lead)
 //	<team state>/repos/<key>/     one folder per repository: the checkout lock, the dispatcher's lock and
 //	                              cursor, QA and review records, the board, `seen` (what reached its tech
