@@ -77,11 +77,11 @@ func orElse(a, b any) any {
 // Claude Code account as the caller, and returns its full session id. Its model is the account's default
 // (`default`: no model the settings or the caller picked), unless one is given. It starts no subagent: the Agent
 // tool is denied (--disallowedTools Agent), since every agent of the team has a role of its own and only the
-// tech lead starts subagents, when the user asks. Its gh calls work on its repository: its settings
-// (sessionSettings) set GH_REPO, over whatever environment Claude Code's background process holds. All three are
-// saved with the session, so a resume keeps them. When it fails it says why and returns "". started says
-// whether claude --bg started a session: false when it failed, none started; true when it did, the session found
-// or not, since one not found may still be running.
+// tech lead starts subagents, when the user asks. Its gh calls work on its repository, and its commands find the
+// tools this start finds: its settings (sessionSettings) set GH_REPO and this process's PATH, over whatever
+// environment Claude Code's background process holds. All three are saved with the session, so a resume keeps
+// them. When it fails it says why and returns "". started says whether claude --bg started a session: false when
+// it failed, none started; true when it did, the session found or not, since one not found may still be running.
 func launch(io run.IO, repository, dir, name, prompt, model string) (id string, started bool) {
 	if model == "" {
 		model = "default"
@@ -90,7 +90,7 @@ func launch(io run.IO, repository, dir, name, prompt, model string) (id string, 
 	// inherit the caller's identity.
 	var said strings.Builder
 	res := proc.Cmd{Dir: dir, Env: proc.WithoutClaude("CLAUDE_CONFIG_DIR"), Stdout: &said, Stderr: &said}.
-		Claude("--bg", "--model", model, "--disallowedTools", "Agent", "--name", name, "--settings", sessionSettings(repository), prompt)
+		Claude("--bg", "--model", model, "--disallowedTools", "Agent", "--name", name, "--settings", sessionSettings(repository, os.Getenv("PATH")), prompt)
 	out := strings.TrimRight(said.String(), "\n")
 	if !res.OK() {
 		io.Errln(out)
@@ -142,10 +142,11 @@ func launch(io run.IO, repository, dir, name, prompt, model string) (id string, 
 }
 
 // sessionSettings are the settings a session of the repository full starts with (claude --settings, as inline
-// JSON): GH_REPO naming it in their env, which Claude Code writes into the session's environment over the one it
-// inherited and passes to every command the session runs.
-func sessionSettings(full string) string {
-	b, _ := json.Marshal(map[string]any{"env": map[string]string{"GH_REPO": full}}) // strings always marshal
+// JSON): GH_REPO naming it and PATH, the start's own path, in their env, which Claude Code writes into the
+// session's environment over the one it inherited and passes to every command the session runs; the Bash tool
+// adds the plugins' bin folders after that PATH.
+func sessionSettings(full, path string) string {
+	b, _ := json.Marshal(map[string]any{"env": map[string]string{"GH_REPO": full, "PATH": path}}) // strings always marshal
 	return string(b)
 }
 
@@ -522,8 +523,8 @@ func resumeAgents(io run.IO, _ []string) error {
 			told = prompt + " " + queued
 		}
 		// No flags: a background session keeps its own saved options, its settings among them (its repository's
-		// GH_REPO, launch), and any flag passed here (even --name) would start a copy of it under a new id
-		// instead of continuing it. The module renames it anyway.
+		// GH_REPO and its start's PATH, launch), and any flag passed here (even --name) would start a copy of it
+		// under a new id instead of continuing it. The module renames it anyway.
 		res := proc.Cmd{Dir: dir, Env: proc.WithoutClaude("CLAUDE_CONFIG_DIR")}.Claude("--bg", "--resume", id, told)
 		if res.OK() {
 			state.Set(id, "working", "resumed after an interruption")

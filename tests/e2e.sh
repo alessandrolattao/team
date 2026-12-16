@@ -455,6 +455,8 @@ auth)
 	set=$(prev=""; for a in "$@"; do [ "$prev" != --settings ] || printf '%s' "$a"; prev=$a; done)
 	[ -n "$set" ] || set='{}'
 	echo "${GH_REPO:-none} $(printf '%s' "$set" | jq -r '.env.GH_REPO // "none"') $PWD" >>"$TT/bg-gh-repo.log"
+	# And those settings themselves, one line each, {} without any.
+	printf '%s\n' "$set" >>"$TT/bg-settings.log"
 	[ ! -f "$TT/bg-stdin" ] || cat >>"$TT/bg-stdin"
 	n=$(printf '%s' "${7:-}" | sed -n 's/^.* · dev #\([0-9]*\) · .*$/\1/p')
 	if [ -n "$n" ] && [ -f "$TT/bg-fails-$n" ]; then
@@ -1237,12 +1239,14 @@ git -C "$ROOT" push -q origin --delete 61-again
 echo "== team resume-agents: dead agents come back, stopped ones stay"
 echo true >"$G/issue-open"
 : >"$T/claude.log"
+: >"$T/bg-settings.log"
 cat >"$T/agents.json" <<EOF
 [{"id":"deadjob1","sessionId":"$DEV2","status":null,"state":"blocked"}]
 EOF
 (cd "$ROOT" && team resume-agents >/dev/null 2>&1)
 ok "an agent that died between turns, waiting on someone, is resumed" "$(grep -c -- "--bg --resume $DEV2 " "$T/claude.log")" "1"
 ok "with no flag between its id and its prompt, which would start a copy" "$(grep -c -- "^--bg --resume $DEV2 [^-]" "$T/claude.log")" "1"
+ok "and no settings: it keeps those it started with, its GH_REPO and PATH" "$(cat "$T/bg-settings.log")" "{}"
 ok "and works again" "$(st "$DEV2" state) $(st "$DEV2" detail)" "working resumed after an interruption"
 ok "not in the queue for the main checkout, it is not told to take it" "$(grep -c 'You are in the queue for the main checkout' "$T/claude.log")" "0"
 # Dead again, while it waits in the queue for the main checkout.
@@ -2195,9 +2199,12 @@ out=$(team start-dev 45 --here --workable 2>&1); code=$?
 ok "--workable: an issue not workable now is neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^45\.')" "1 | issue 45 is not started: $not_workable | 0"
 rm -f "$G/decided-45"
 sed -i.t '/"number":45,/d' "$G/queue" && rm -f "$G/queue.t"
-team start-dev 44 --here --workable >/dev/null 2>&1
+# Started with a PATH of its own, as the daemon's service has one: Claude Code's background process may hold another.
+: >"$T/bg-settings.log"
+PATH="$T/own-path:$PATH" team start-dev 44 --here --workable >/dev/null 2>&1
 ok "a developer session is launched with its name" "$(grep -c -- '--name repo · dev #44 · in progress · Title 44' "$T/claude.log")" "1"
 ok "on the account's default model, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name repo · dev #44' "$T/claude.log")" "1"
+ok "its settings give it its repository's GH_REPO and the start's own PATH in env" "$(jq -c --arg p "$T/own-path:$PATH" '[(.env | keys), .env.GH_REPO, .env.PATH == $p]' "$T/bg-settings.log")" '[["GH_REPO","PATH"],"test/repo",true]'
 ok "its role is recorded" "$(cat "$S/$NEW/role" 2>/dev/null)" "dev"
 ok "with the time taken just before its launch" "$(st "$NEW" started | grep -c -E '^[0-9]{10}$')" "1"
 ok "in its own worktree" "$(st "$NEW" place)" "worktree 44"
