@@ -1171,6 +1171,8 @@ ok "one in an older worktree under the main checkout by the main checkout, one b
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 
 echo "== team dispatch: done sessions go, dead ones turn red"
+# The spike registered above, dead since (no heartbeat, no process), went at the first cycle: registered again.
+(cd "$ROOT" && team role "$SPK" spike "flaky ci" >/dev/null)
 jq '.state = "done" | .since = 1' "$S/$SPK/status" >"$S/$SPK/status.t" && mv "$S/$SPK/status.t" "$S/$SPK/status"
 mkdir -p "$T/config/jobs/deadjob1"
 echo '{"sessionId":"x","color":"cyan"}' >"$T/config/jobs/deadjob1/state.json"
@@ -1215,6 +1217,27 @@ touch "$G/closed-43" "$G/state-broken"
 team dispatch >/dev/null 2>&1
 ok "a dead developer whose issue cannot be read stays red" "$(grep -c 'deadjob1' "$T/claude.log") $(st "$DEV2" state)" "0 stuck"
 rm -f "$G/closed-42" "$G/closed-43" "$G/closed-45" "$G/state-broken"
+
+echo "== team dispatch: a spike stopped or removed is done and goes at the next cycle; a stopped developer stays stuck"
+# All dead (no heartbeat, no process): a spike stopped on purpose (claude stop), whose job Claude Code still lists;
+# one removed (claude rm), which it lists no more, stuck already as an older plugin left it; a developer stopped on
+# purpose, its issue open.
+SPS=33333333-0000-0000-0000-000000000002
+SPR=33333333-0000-0000-0000-000000000003
+DEV53=22222222-0000-0000-0000-000000000053
+(cd "$ROOT" && team role "$SPS" spike "stopped topic" >/dev/null && team role "$SPR" spike "removed topic" >/dev/null && team role "$DEV53" dev 53 53-stop >/dev/null)
+for id in $SPS $SPR $DEV53; do echo 1 >"$S/$id/alive"; done
+jq '.state = "stuck" | .detail = "session stopped"' "$S/$SPR/status" >"$S/$SPR/status.t" && mv "$S/$SPR/status.t" "$S/$SPR/status"
+: >"$T/claude.log"
+cat >"$T/agents.json" <<EOF
+[{"id":"spsjob01","sessionId":"$SPS","status":null,"state":"stopped"},{"id":"stopjob2","sessionId":"$DEV53","status":null,"state":"stopped"},
+ {"id":"deadjob1","sessionId":"$DEV2","status":null,"state":"blocked"}]
+EOF
+team dispatch >/dev/null 2>&1
+ok "a spike stopped on purpose is done at the next cycle: its job stopped and removed, its folder gone" "$(grep -c -x -e 'stop spsjob01' -e 'rm spsjob01' "$T/claude.log") $([ -d "$S/$SPS" ] && echo yes || echo no)" "2 no"
+ok "a spike removed, stuck from before, goes too" "$([ -d "$S/$SPR" ] && echo yes || echo no)" "no"
+ok "a developer stopped on purpose stays stuck, session stopped, its job kept" "$(st "$DEV53" state) $(st "$DEV53" detail) $(grep -c 'stopjob2' "$T/claude.log")" "stuck session stopped 0"
+rm -rf "${S:?}/$DEV53"
 
 echo "== team dispatch: a developer that ran team done goes after 2 minutes, with its worktree and branch"
 git -C "$ROOT" branch -q 60-done

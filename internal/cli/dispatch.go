@@ -63,9 +63,9 @@ type cycle struct {
 //  2. turns a question an agent left in its own chat, unanswered for 5 minutes, into a comment to the
 //     repository's tech lead;
 //
-//  3. marks dead sessions stuck (red, in the agent list too), or done when they are developers, reviewers or QA
-//     agents whose issue is closed, and removes finished ones with their worktree, unless a live session is in
-//     it;
+//  3. marks dead sessions stuck (red, in the agent list too), or done when they are spikes, or developers,
+//     reviewers or QA agents whose issue is closed, and removes finished ones with their worktree, unless a live
+//     session is in it;
 //
 //  4. resumes dead developers, reviewers and QA agents, and starts the reviewers and QA agents asked for;
 //
@@ -500,10 +500,10 @@ func fieldOf(o *ojson.Object, key string) string {
 	return ojson.Text(orElse(o.Get(key), ""))
 }
 
-// sessions turns dead sessions red, or done when their issue is closed; finished ones go away, with a
-// developer's worktree. A dead session is stuck: its session stopped while Claude Code still lists its job (one
-// that died is resumed, one stopped on purpose stays), its session ended once Claude Code lists it no more, even
-// over another stuck detail, in the same spell (tellStuck).
+// sessions turns dead sessions red, or done when they are spikes or their issue is closed; finished ones go
+// away, with a developer's worktree. A dead session is stuck: its session stopped while Claude Code still lists
+// its job (one that died is resumed, one stopped on purpose stays), its session ended once Claude Code lists it
+// no more, even over another stuck detail, in the same spell (tellStuck).
 func (c *cycle) sessions() {
 	jobs := filepath.Join(configDir(), "jobs")
 	for _, f := range fsx.Glob(filepath.Join(state.SessionsDir(), "*", "status")) {
@@ -526,23 +526,27 @@ func (c *cycle) sessions() {
 		// A dead developer, reviewer or QA agent whose issue is closed is done, even when it died before team
 		// done, and goes at once: no turn of its own is left to end. A live one is left alone: a developer
 		// closes its issue itself, or its pull request's merge does, then follows the run and ends with team
-		// done. An issue whose state cannot be read is not closed.
-		closed := false
+		// done. An issue whose state cannot be read is not closed. A dead spike, stopped (claude stop) or
+		// removed (claude rm), is done too and goes at once: it has no issue and nothing to take over.
+		over := ""
 		if now != "done" && dead {
 			switch fieldOf(st, "role") {
 			case "dev", "review", "qa":
-				if issue := fieldOf(st, "issue"); issue != "" {
-					closed = gh.Run(c.io.Cwd, "issue", "view", issue, "--json", "state", "--jq", ".state").Out() == "CLOSED"
+				if issue := fieldOf(st, "issue"); issue != "" &&
+					gh.Run(c.io.Cwd, "issue", "view", issue, "--json", "state", "--jq", ".state").Out() == "CLOSED" {
+					over = "its issue is closed"
 				}
+			case "spike":
+				over = "its session is over"
 			}
 		}
-		if closed {
-			state.Set(id, "done", "its issue is closed")
+		if over != "" {
+			state.Set(id, "done", over)
 			now = "done"
 		}
 		if now == "done" {
 			since, _ := strconv.ParseInt(ojson.Text(orElse(st.Get("since"), json.Number("0"))), 10, 64)
-			if !closed && c.now-since < 120 {
+			if over == "" && c.now-since < 120 {
 				continue
 			}
 			if job != "" {
