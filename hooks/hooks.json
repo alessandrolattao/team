@@ -17,6 +17,15 @@
             "async": true
           }
         ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "team hook compacted \"${CLAUDE_PLUGIN_ROOT}\""
+          }
+        ]
       }
     ],
     "Stop": [

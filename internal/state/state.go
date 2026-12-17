@@ -5,7 +5,9 @@
 //	                              asked, blocked, wake, commented, version (what the hooks module and the CLI
 //	                              read and write), permission (the tool a permission prompt asks for, team hook
 //	                              session-blocked), stuck.told (the since of the stuck spell the dispatcher told
-//	                              the tech lead)
+//	                              the tech lead), placeholders (each placeholder of the brief a developer,
+//	                              reviewer, QA agent or spike was launched with and its value, a JSON object:
+//	                              team hook compacted names them)
 //	<team state>/repos/<key>/     one folder per repository: the checkout lock, the dispatcher's lock and
 //	                              cursor, QA and review records, the board, `seen` (what reached its tech
 //	                              leads: hooks/sessions.tsx, team mentions), and `base` and `remote` (the

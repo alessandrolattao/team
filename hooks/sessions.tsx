@@ -19,7 +19,8 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //     limit, which the dispatcher does not tell the tech lead of, or an API error, which it does (readError).
 //     An agent's turn that ended on the context limit ("Prompt is too long") is no error: the module compacts
 //     its session, as /compact does, and wakes it to go on (compactContext); a compaction that fails is stuck,
-//     saying why. A tech lead's context is left as it is.
+//     saying why. A tech lead's context is left as it is. After any compaction, this one included, the
+//     SessionStart hook of the compaction (team hook compacted) points the session back to its role file.
 //   - a session started as a repository's tech lead that starts or resumes with no record of the plugin
 //     registers again (registerAgain), read from Claude Code's records of it, never from its conversation.
 //   - it writes `alive` every minute (the heartbeat the `team` commands and team hook revive read) and `idle`, when
@@ -112,7 +113,9 @@ const PROMPT_TOO_LONG = 'Prompt is too long'
 const COMPACTING = 'compacting its context'
 // The stuck detail of an agent whose compaction failed, before its reason.
 const CONTEXT_LIMIT = 'context limit reached: the compaction failed'
-// What an agent is woken with once its session is compacted.
+// What an agent is woken with once its session is compacted. It names no role file: the compaction runs the
+// SessionStart hook with the source compact, as /compact does, and that hook (team hook compacted) points the
+// session back to its role file, so the agent is told once.
 const COMPACTED_WAKE = 'Your context was compacted: go on where you stopped.'
 // An API error entry of the transcript stamped this close to the failure is the failure's own.
 const ERROR_ENTRY_S = 60

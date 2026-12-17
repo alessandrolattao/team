@@ -159,6 +159,7 @@ func hookCommand() *cobra.Command {
 		command("revive", "SessionStart: resumes the tech leads that were running when the machine went down", hookRevive),
 		command("asks", "Stop: a team session ended its turn asking something in its own chat", hookAsks),
 		command("session-blocked ask|go", "PermissionRequest (ask) and PostToolUse (go): a session stopped on a permission prompt", hookSessionBlocked),
+		command("compacted <plugin folder>", "SessionStart (compact): points a team session back to its role file after a compaction", hookCompacted),
 	)
 	return h
 }

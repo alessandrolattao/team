@@ -185,6 +185,7 @@ test('a turn that ends with no stop, as one the user interrupts, keeps no backgr
   expect(statusOf(w)).toMatchObject({ state: 'stuck', detail: 'silent for 22m with nothing to wait for' })
 })
 
+// The wake names no role file: the compaction's SessionStart hook (team hook compacted) points the session back to it.
 test('an agent whose turn ends on "Prompt is too long" is compacted, then woken to go on, once', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const w = world(on, developer(), [reply(NOW_S - 300), ...contextLimit(NOW_S)])

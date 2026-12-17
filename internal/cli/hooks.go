@@ -498,3 +498,50 @@ func hookSessionBlocked(io run.IO, args []string) error {
 
 // permissionWait starts the stuck detail of an agent stopped on a permission prompt, what it asks after it.
 const permissionWait = "waits for a permission: "
+
+// hookCompacted is the SessionStart hook of a compaction, Claude Code's own (automatic, or /compact) and the
+// hooks module's ($.session.compact(), on an agent whose turn ended on the context limit): it points a team
+// session back to its role file in the plugin's folder, the tech lead's skill or the brief the others were
+// launched with, as the reload after an update does, and names each placeholder of that brief with the value its
+// launch filled it with, as the session's folder records them (keepFill). The tech lead's skill has none: its
+// pointer names the file only. A session outside the team gets nothing. What it prints is the hook's
+// additionalContext, a pointer, never the file itself.
+//
+//	team hook compacted <plugin folder>   (hook payload on stdin)
+func hookCompacted(io run.IO, args []string) error {
+	plugin := arg(args, 0)
+	if plugin == "" {
+		return io.Fail(2, "team hook compacted: the plugin's folder")
+	}
+	p, ok := readPayload(io)
+	if !ok {
+		return nil
+	}
+	var file string
+	switch p.role {
+	case "tech-lead":
+		file = filepath.Join(plugin, "skills", "tech-lead", "SKILL.md")
+	case "review":
+		file = filepath.Join(plugin, "briefs", "reviewer.md")
+	case "dev", "qa", "spike":
+		file = filepath.Join(plugin, "briefs", p.role+".md")
+	default:
+		return nil
+	}
+	text := "Your context was compacted: read " + file + " again now, whole, and follow it from here on"
+	if filled, err := ojson.Parse([]byte(fsx.Read(state.File(p.sid, "placeholders")))); err == nil && len(filled.Keys()) > 0 {
+		values := make([]string, 0, len(filled.Keys()))
+		for _, k := range filled.Keys() {
+			values = append(values, "{{"+k+"}} is "+filled.String(k))
+		}
+		text += " (its {{...}} placeholders stand for these values: " + strings.Join(values, "; ") + ")"
+	}
+	text += ". Then go on from where you were."
+	specific := ojson.New()
+	specific.Set("hookEventName", "SessionStart")
+	specific.Set("additionalContext", text)
+	out := ojson.New()
+	out.Set("hookSpecificOutput", specific)
+	io.Println(string(ojson.Marshal(out)))
+	return nil
+}

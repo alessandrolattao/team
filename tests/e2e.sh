@@ -51,6 +51,11 @@ st() { jq -r ".$2 // \"\"" "$S/$1/status" 2>/dev/null; }
 # decide <n>...: each issue's `## Technical decisions`, written by the team's account (tester), which an issue
 # needs to be workable.
 decide() { for n in "$@"; do echo "2026-01-01T00:00:00Z tester" >"$G/decided-$n"; done; }
+# compacted <session>: the additionalContext team hook compacted gives that session, the SessionStart hook of a
+# compaction (hooks/hooks.json, matcher compact), the plugin's folder being this checkout; "" when it gives none.
+compacted() { printf '{"session_id":"%s","source":"compact"}' "$1" | team hook compacted "$W" | jq -r 'select(.hookSpecificOutput.hookEventName == "SessionStart") | .hookSpecificOutput.additionalContext'; }
+# go_on: how the pointer of team hook compacted ends.
+go_on=". Then go on from where you were."
 
 # A fake GitHub. The team commands write through its REST API (gh api with fields, or -X DELETE): each write is
 # logged in rest.log, and fails while fail-next has lines, its first line being the error gh prints for
@@ -1738,6 +1743,7 @@ ok "its role, issue, branch and the head it reads" "$(st "$REV" role) $(st "$REV
 ok "its stage on the board: code review" "$(st "$REV" stage)" "code review"
 ok "with the time taken just before its launch, and no place: it never takes the checkout" "$(st "$REV" started | grep -c -E '^[0-9]{10}$') [$(st "$REV" place)]" "1 []"
 ok "the request is taken" "$(cut -f1 "$R/review/42")" "reviewing"
+ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$REV")" "Your context was compacted: read $W/briefs/reviewer.md again now, whole, and follow it from here on (its {{...}} placeholders stand for these values: {{ISSUE}} is 42; {{REPO}} is test/repo; {{BRANCH}} is 42-feature; {{HEAD}} is $reviewed; {{ROOT}} is $ROOT; {{REMOTE}} is origin; {{BASE}} is main; {{ORIGIN}} is origin)$go_on"
 date +%s >"$S/$REV/alive"
 printf '130\t%s\ttester\t42\thttps://x/42#c130\t-\t**tech lead → review #42**\tleggi anche il README\n' "$(($(date +%s) + 5))" >"$G/repo-comments.tsv"
 (cd "$ROOT" && team dispatch >/dev/null 2>&1)
@@ -2300,6 +2306,17 @@ payload "$TL1" "$ROOT" | team hook session-blocked go
 payload "$DEV" "$ROOT/.claude/worktrees/42-feature" | team hook session-blocked go
 ok "going on: working again" "$(st "$DEV" state)" "working"
 
+echo "== team hook compacted: after a compaction, a team session is pointed back to its role file"
+ok "the SessionStart hook of a compaction runs it, with the plugin's folder" "$(jq -r '.hooks.SessionStart[] | select(.matcher == "compact") | .hooks[] | "\(.type) \(.command) \(.async // false)"' "$W/hooks/hooks.json")" 'command team hook compacted "${CLAUDE_PLUGIN_ROOT}" false'
+ok "a tech lead: its skill, with no placeholder to name" "$(compacted "$TL1")" "Your context was compacted: read $W/skills/tech-lead/SKILL.md again now, whole, and follow it from here on$go_on"
+ok "a developer with no record of its brief's values (one launched before they were recorded): its brief alone" "$([ -f "$S/$DEV/placeholders" ] && echo recorded || echo none) | $(compacted "$DEV")" "none | Your context was compacted: read $W/briefs/dev.md again now, whole, and follow it from here on$go_on"
+out=$(printf '{"session_id":"%s","source":"compact"}' 99999999-0000-0000-0000-000000000377 | team hook compacted "$W" 2>&1); code=$?
+ok "a session that is no team session: nothing" "$code [$out]" "0 []"
+out=$(printf '{"source":"compact"}' | team hook compacted "$W" 2>&1); code=$?
+ok "a payload with no session: nothing" "$code [$out]" "0 []"
+out=$(printf '{"session_id":"%s","source":"compact"}' "$TL1" | team hook compacted 2>&1); code=$?
+ok "without the plugin's folder: a usage error" "$code $out" "2 team hook compacted: the plugin's folder"
+
 echo "== team note --close: the developer closes its issue with what was tried"
 cd "$ROOT/.claude/worktrees/42-feature" || exit 1
 : >"$G/rest.log"
@@ -2440,6 +2457,7 @@ ok "the session starts there" "$(cat "$S/$NEW/cwd" 2>/dev/null)" "$WT/44-new-thi
 ok "nothing of it under the main checkout's tree" "$(find "$ROOT" -path "$ROOT/.git" -prune -o -name '44-new-thing*' -print | wc -l | tr -d ' ')" "0"
 ok "the brief names the issue" "$(grep -c 'You are the developer of issue #44 of test/repo' "$T/claude.log")" "1"
 ok "and that worktree" "$(grep -c "in the worktree \`$WT/44-new-thing\`" "$T/claude.log")" "1"
+ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$NEW")" "Your context was compacted: read $W/briefs/dev.md again now, whole, and follow it from here on (its {{...}} placeholders stand for these values: {{ISSUE}} is 44; {{REPO}} is test/repo; {{BRANCH}} is 44-new-thing; {{WORKTREE}} is $WT/44-new-thing; {{ROOT}} is $ROOT)$go_on"
 team dispatch >/dev/null 2>&1
 ok "the next minute it is not started again" "$(grep -c -- '--name repo · dev #44' "$T/claude.log")" "1"
 CLAUDE_CODE_SESSION_ID=$NEW team stage testing >/dev/null
@@ -2484,6 +2502,7 @@ ok "the request is taken" "$(cut -f1 "$R/qa/42")" "testing"
 ok "its role, issue, branch and its stage on the board" "$(st "$QA" role) $(st "$QA" issue) $(st "$QA" branch) $(st "$QA" stage)" "qa 42 42-feature QA"
 ok "with the time taken just before its launch" "$(st "$QA" started | grep -c -E '^[0-9]{10}$')" "1"
 ok "no place before it takes the lock" "$(st "$QA" place)" ""
+ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$QA")" "Your context was compacted: read $W/briefs/qa.md again now, whole, and follow it from here on (its {{...}} placeholders stand for these values: {{ISSUE}} is 42; {{REPO}} is test/repo; {{BRANCH}} is 42-feature; {{REMOTE}} is origin; {{BASE}} is main; {{ROOT}} is $ROOT)$go_on"
 team dispatch >/dev/null 2>&1
 ok "not started twice" "$(grep -c -- '--name repo · qa #42' "$T/claude.log")" "1"
 
@@ -2495,10 +2514,14 @@ echo '[{"id":"abcd1234","sessionId":"abcd1234-0000-0000-0000-000000000001","stat
 echo "Perché la CI è instabile?" | CLAUDE_CODE_SESSION_ID=$TL1 team spike "flaky ci" 1 >/dev/null 2>&1 &
 spk=$!
 n=0
-while ! grep -q -- '--bg' "$T/claude.log" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.5; n=$((n + 1)); done
+# Launched, its role and what filled its brief recorded: then it only waits for its report.
+while ! [ -f "$S/abcd1234-0000-0000-0000-000000000001/placeholders" ] && [ "$n" -lt 20 ]; do sleep 0.5; n=$((n + 1)); done
 kill "$spk" 2>/dev/null
 spk=""
 ok "a spike runs on the account's default model, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name' "$T/claude.log")" "1"
+report=$(jq -r '.REPORT // ""' "$S/abcd1234-0000-0000-0000-000000000001/placeholders" 2>/dev/null)
+ok "its report is recorded, as its brief was filled" "$(case "$report" in "$T/data/team/spikes/test_repo/"*-flaky-ci.md) echo yes ;; *) echo "no: $report" ;; esac)" "yes"
+ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted abcd1234-0000-0000-0000-000000000001)" "Your context was compacted: read $W/briefs/spike.md again now, whole, and follow it from here on (its {{...}} placeholders stand for these values: {{REPO}} is test/repo; {{TECH_LEAD}} is tech lead; {{BASE}} is main; {{REMOTE}} is origin; {{REPORT}} is $report)$go_on"
 : >"$T/claude.log"
 echo "Quale libreria per le mappe?" | CLAUDE_CODE_SESSION_ID=$TL1 team spike --fable "map library" 1 >/dev/null 2>&1 &
 spk=$!

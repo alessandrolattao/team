@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -155,16 +156,37 @@ func startedOf(a *ojson.Object) any {
 	return orElse(orElse(a.Get("startedAt"), a.Get("createdAt")), json.Number("0"))
 }
 
-// brief is a brief of the plugin with its placeholders filled.
-func brief(file string, fill map[string]string) (string, error) {
+// brief is a brief of the plugin with its placeholders filled, and what filled them: each placeholder the brief
+// names and its value, in the order the brief first names them, which the launch records in the session's folder
+// (keepFill).
+func brief(file string, fill map[string]string) (string, *ojson.Object, error) {
 	text, err := team.Brief(file)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	var named []string
+	for k := range fill {
+		if strings.Contains(text, "{{"+k+"}}") {
+			named = append(named, k)
+		}
+	}
+	sort.Slice(named, func(i, j int) bool {
+		return strings.Index(text, "{{"+named[i]+"}}") < strings.Index(text, "{{"+named[j]+"}}")
+	})
+	filled := ojson.New()
+	for _, k := range named {
+		filled.Set(k, fill[k])
 	}
 	for k, v := range fill {
 		text = strings.ReplaceAll(text, "{{"+k+"}}", v)
 	}
-	return strings.TrimRight(text, "\n"), nil
+	return strings.TrimRight(text, "\n"), filled, nil
+}
+
+// keepFill records in the session's folder, as `placeholders`, what filled the brief it was launched with
+// (brief): team hook compacted names each placeholder with its value after a compaction.
+func keepFill(id string, filled *ojson.Object) error {
+	return state.Want(id, "placeholders", string(ojson.Marshal(filled)))
 }
 
 // titleOf is the issue's title, "" when it cannot be read.
@@ -357,7 +379,7 @@ func startTaken(io run.IO, r *repo.Repo, issue, base, remote string, workable bo
 			return false, run.Exit(res.Code)
 		}
 	}
-	text, err := brief("dev.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "REPO": r.Full, "WORKTREE": worktree, "ROOT": r.Root, "BASE": base})
+	text, filled, err := brief("dev.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "REPO": r.Full, "WORKTREE": worktree, "ROOT": r.Root, "BASE": base})
 	if err != nil {
 		return false, io.Fail(1, err.Error())
 	}
@@ -369,6 +391,9 @@ func startTaken(io run.IO, r *repo.Repo, issue, base, remote string, workable bo
 	}
 	if err := role(muted(inFolder(io, worktree)), []string{id, "dev", issue, branch, started}); err != nil {
 		return true, err
+	}
+	if err := keepFill(id, filled); err != nil {
+		return true, io.Fail(1, err.Error())
 	}
 	io.Println("started " + name + " (" + id + ")")
 	io.Println("branch   " + branch)
@@ -408,7 +433,7 @@ func startReview(io run.IO, args []string) error {
 	if remote == "" || base == "" {
 		remote, base = r.Remote(), r.BaseBranch()
 	}
-	text, err := brief("reviewer.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "HEAD": head, "REPO": r.Full, "ROOT": r.Root, "BASE": base, "REMOTE": remote, "ORIGIN": r.Remote()})
+	text, filled, err := brief("reviewer.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "HEAD": head, "REPO": r.Full, "ROOT": r.Root, "BASE": base, "REMOTE": remote, "ORIGIN": r.Remote()})
 	if err != nil {
 		return io.Fail(1, err.Error())
 	}
@@ -420,6 +445,9 @@ func startReview(io run.IO, args []string) error {
 	}
 	if err := role(muted(inFolder(io, r.Root)), []string{id, "review", issue, branch, started}); err != nil {
 		return err
+	}
+	if err := keepFill(id, filled); err != nil {
+		return io.Fail(1, err.Error())
 	}
 	state.StatusSet(id, func(o *ojson.Object) { o.Set("head", head) })
 	replaceFirstLine(record, "requested\t", "reviewing\t")
@@ -451,7 +479,7 @@ func startQA(io run.IO, args []string) error {
 	if branch == "" {
 		return io.Fail(1, "the QA request of issue "+issue+" names no branch")
 	}
-	text, err := brief("qa.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "REPO": r.Full, "ROOT": r.Root, "BASE": r.BaseBranch(), "REMOTE": remote})
+	text, filled, err := brief("qa.md", map[string]string{"ISSUE": issue, "BRANCH": branch, "REPO": r.Full, "ROOT": r.Root, "BASE": r.BaseBranch(), "REMOTE": remote})
 	if err != nil {
 		return io.Fail(1, err.Error())
 	}
@@ -463,6 +491,9 @@ func startQA(io run.IO, args []string) error {
 	}
 	if err := role(muted(inFolder(io, r.Root)), []string{id, "qa", issue, branch, started}); err != nil {
 		return err
+	}
+	if err := keepFill(id, filled); err != nil {
+		return io.Fail(1, err.Error())
 	}
 	replaceFirstLine(record, "requested\t", "testing\t")
 	io.Println("started " + name + " (" + id + ")")
@@ -638,7 +669,7 @@ func spike(io run.IO, args []string) error {
 		slug = "spike"
 	}
 	report := filepath.Join(dir, clock.Now().Format("20060102T150405")+"-"+slug+".md")
-	text, err := brief("spike.md", map[string]string{"REPO": r.Full, "TECH_LEAD": repo.AddressOf(session()), "REPORT": report, "BASE": base, "REMOTE": remote})
+	text, filled, err := brief("spike.md", map[string]string{"REPO": r.Full, "TECH_LEAD": repo.AddressOf(session()), "REPORT": report, "BASE": base, "REMOTE": remote})
 	if err != nil {
 		return io.Fail(1, err.Error())
 	}
@@ -649,6 +680,9 @@ func spike(io run.IO, args []string) error {
 	}
 	if err := role(muted(inFolder(io, r.Root)), []string{full, "spike", topic}); err != nil {
 		return err
+	}
+	if err := keepFill(full, filled); err != nil {
+		return io.Fail(1, err.Error())
 	}
 	id, _, _ := strings.Cut(full, "-")
 	io.Println("spike " + id + " started as " + name + "; report in " + report)
