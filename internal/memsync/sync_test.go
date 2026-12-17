@@ -264,6 +264,36 @@ func TestSyncAConflictWhileApart(t *testing.T) {
 	}
 }
 
+// An answer that arrives after a write here the index has not seen yet writes nothing over it: the write is kept,
+// and goes like any other change once looked at.
+func TestSyncAnAnswerKeepsAWriteNotScannedYet(t *testing.T) {
+	p := newPair(t)
+	p.write("PA", "user.md", "first\n", 10)
+	p.scan("PA")
+	p.eventually("agreed on both sides", func() bool {
+		ea, eb := p.by["PA"].entry("user.md"), p.by["PB"].entry("user.md")
+		return ea.Agreed["PB"] == ea.Hash && eb.Agreed["PA"] == eb.Hash && ea.Hash != ""
+	})
+	first := p.by["PA"].entry("user.md")
+	p.setOnline(false)
+	p.write("PB", "user.md", "from b\n", 30)
+	p.scan("PB")
+	p.write("PA", "user.md", "here a\n", 20) // not looked at yet
+	p.setOnline(true)
+	// box-a's index still has the file agreed on: box-b keeps its own, and box-a resolves it as box-b's to take.
+	p.by["PA"].send(p.ctx, Peer{ID: "PB", Machine: "box-b", Accounts: []string{"~/.claude"}},
+		File{Account: "~/.claude", Project: project, Name: "user.md", Hash: first.Hash, MTime: first.MTime, Agreed: first.Hash, Data: []byte("first\n")})
+	if got := p.read("PA", "user.md"); got != "here a\n" {
+		t.Fatalf("box-a's write was replaced: %q", got)
+	}
+	p.scan("PA")
+	for _, id := range []string{"PA", "PB"} {
+		p.eventually(id+" resolved", func() bool {
+			return p.read(id, "user.md") == "from b\n" && p.read(id, "user.conflict-box-a.md") == "here a\n"
+		})
+	}
+}
+
 // The name of a conflict's losing version: the first name free, or the one that holds that version already; a
 // conflict file with other content is never written over.
 func TestConflictNameIsFree(t *testing.T) {

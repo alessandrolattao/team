@@ -413,9 +413,9 @@ func (s *Syncer) send(ctx context.Context, p Peer, f File) {
 
 // settle resolves, here, the file this machine sent (f) with the machine's own version (theirs) the way that
 // machine resolved it, and writes the outcome; one already here (the same conflict, which that machine sent too,
-// resolved alike) is agreed as it is; a file changed here otherwise since it was sent is left to the next
-// exchange. It returns what to send that machine so it agrees on the outcome: the file as it now is, and the
-// conflict file.
+// resolved alike) is agreed as it is; a file changed here otherwise since it was sent, or written here since the
+// index last looked at it, is left to the next exchange, nothing written. It returns what to send that machine so
+// it agrees on the outcome: the file as it now is, and the conflict file.
 func (s *Syncer) settle(p Peer, f, theirs File) []sending {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -426,6 +426,9 @@ func (s *Syncer) settle(p Peer, f, theirs File) []sending {
 	e := s.store.Account(f.Account).Files[Key(f.Project, f.Name)]
 	if e == nil {
 		return nil
+	}
+	if now, ok := readVersion(filepath.Join(memoryOf(folder, f.Project), f.Name), s.cfg.Machine); !ok || now.Hash != e.Hash {
+		return nil // written here since the index last looked at it: its own send follows
 	}
 	ours := Version{Hash: f.Hash, MTime: f.MTime, Data: f.Data, Machine: s.cfg.Machine}
 	out := Resolve(f.Name, ours, Version{Hash: theirs.Hash, MTime: theirs.MTime, Data: theirs.Data, Machine: p.Machine}, f.Agreed)
