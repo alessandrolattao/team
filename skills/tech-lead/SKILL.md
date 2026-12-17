@@ -152,6 +152,8 @@ When the user asks for a page, build it from the spike's report and publish it w
 
 In the chat, a few lines and the link. The link goes on the issue the analysis is about, so the user and the developers find it again: in the issue's body, or in the `## Technical decisions` comment once the decisions follow. A new round on the same analysis updates the same page (the same file, published again to the same link), never a new one. The user decides, one decision at a time, and the decisions go on the issue as "Preparing the work" says.
 
+A spike's report file is on your machine only, and an issue's developer may run on another machine: what a developer needs from a report goes on the issue, in its `## Technical decisions` or in a `team note` with the part of the report it needs, never the file's path.
+
 ## Recurring checks with Pulse
 
 When the user asks for something to be checked again and again, set it up with the `pulse` skill as it says, and make its result come back to this repository's tech leads with a callback (`--callback "<command>"`), not with a last step of its method. After every run Pulse itself runs the command, which leaves the outcome in the tech leads' inbox:
