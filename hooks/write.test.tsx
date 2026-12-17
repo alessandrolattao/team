@@ -82,7 +82,9 @@ function engine(on: On, logs: string[] = []): void {
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
 }
 
-test('a reader of a file the module writes finds the old content until the new one replaces it whole, never the file empty or part written', async ($, on) => {
+// A minute of the module's 2-second ticks in a developer session, the 30 to its next heartbeat: seconds of real time,
+// past the kit's default 5000 ms on a busy machine. It gets the time that work takes.
+test('a reader of a file the module writes finds the old content until the new one replaces it whole, never the file empty or part written', { timeoutMs: 20000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   const { files, found, moves } = disk(on)

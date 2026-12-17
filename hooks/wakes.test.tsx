@@ -1474,7 +1474,7 @@ test('a session stopped on the usage limit again after its wake is woken again a
 // Each session runs its own module, so each is a test of its own, on the same times. The clock crosses about 211 of
 // the module's ticks, which a loaded machine runs slower: hence the longer time.
 for (const [who, after] of [['first', 0], ['second', 150000]] as const) {
-  test(`the ${who} of two sessions stopped on the 5-hour limit minutes apart is woken once after the reset`, { timeoutMs: 30000 }, async ($, on) => {
+  test(`the ${who} of two sessions stopped on the 5-hour limit minutes apart is woken once after the reset`, { timeoutMs: 40000 }, async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const { seen, files } = limited(on, 'dev', plan([
       { window: '5h', outcome: 'runs_out', used: 99, resets_at: IN_FIVE_MINUTES },
@@ -1660,7 +1660,8 @@ test('a done session is never woken: the lines that wait for it are dropped, and
   turns(on)
 
   await $.session.start(START)
-  await clock.advance(60000)
+  // Its lines and the limit's reset are all due: a session that is not done is woken once quiet for 5 seconds.
+  await clock.advance(10000)
   expect(seen).toEqual([])
   expect(files.get('wake-read')).toBe('3\n')
   expect(logs).toEqual([])
@@ -1668,8 +1669,9 @@ test('a done session is never woken: the lines that wait for it are dropped, and
   expect(`${status.state} · ${status.detail} · ${status.since}`).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
 })
 
-// Twenty-five minutes of the module's 2-second ticks: seconds of real time, more on a busy machine, past the kit's
-// default 5000 ms there. It gets the time that work takes.
+// Silent since 21 minutes ago, past the 20 a session that is not done turns stuck after, and two minutes of the
+// module's 2-second ticks, past the wait for a failed turn's error: seconds of real time, more on a busy machine,
+// past the kit's default 5000 ms there. It gets the time that work takes.
 test('a done session stays done when a turn of its fails, the user writes to it or it is silent', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
@@ -1689,7 +1691,8 @@ test('a done session stays done when a turn of its fails, the user writes to it 
   type Submit = Parameters<typeof $.prompt.submit>[0]
   await $.prompt.submit({ text: 'ancora una cosa', origin: { kind: 'composer' } } as Submit)
   expect(state()).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
-  await clock.advance(25 * 60 * 1000)
+  files.set('idle', `${NOW / 1000 - 21 * 60}\n`)
+  await clock.advance(124000)
   expect(state()).toBe(`done · pushed 1a2b3c4 to main, its run green · ${DONE.since}`)
 })
 

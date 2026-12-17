@@ -203,9 +203,9 @@ test("the work is unknown until a script has found the repository's remote", asy
   await ui.unmount()
 })
 
-// Six minutes of the module's 2-second ticks: seconds of real time, more on a busy machine, past the kit's
-// default 5000 ms there. It gets the time that work takes.
-test('GitHub is read at most every 5 minutes, and the runs of a push made since show', { timeoutMs: 30000 }, async ($, on) => {
+// Five minutes of the module's 2-second ticks, in a developer session that reads its pane every other tick: seconds
+// of real time, past 15 on a busy machine. It gets the time that work takes.
+test('GitHub is read at most every 5 minutes, and the runs of a push made since show', { timeoutMs: 60000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   const files = seeded(on)
@@ -246,7 +246,8 @@ test('GitHub is read at most every 5 minutes, and the runs of a push made since 
   await ui.unmount()
   await clock.advance(60000)
   expect(asked.length).toBe(1)
-  await clock.advance(5 * 60000)
+  // Past 5 minutes since the first read, 2 seconds after the start.
+  await clock.advance(4 * 60000)
   // The issue query, then the runs of the commit pushed.
   expect(asked.length).toBe(3)
   expect(asked[2]).toBe(`${WORKTREE}: gh run list --repo acme/shop --commit ${PUSHED} --limit 50 --json status,conclusion`)
@@ -274,8 +275,8 @@ test('the runs of another commit than the one pushed do not show', async ($, on)
   await ui.unmount()
 })
 
-// The same six minutes as above, for an issue with the label pr.
-test("an issue with the label pr shows its branch's pull request with its state and checks, and no push", { timeoutMs: 30000 }, async ($, on) => {
+// The same five minutes as above, for an issue with the label pr.
+test("an issue with the label pr shows its branch's pull request with its state and checks, and no push", { timeoutMs: 60000 }, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })
   const files = seeded(on)
@@ -310,7 +311,8 @@ test("an issue with the label pr shows its branch's pull request with its state 
   ])
   await clock.advance(60000)
   expect(asked.length).toBe(2)
-  await clock.advance(5 * 60000)
+  // Past 5 minutes since the first read, 2 seconds after the start.
+  await clock.advance(4 * 60000)
   expect(asked.length).toBe(4)
   await clock.advance(4000)
   ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
