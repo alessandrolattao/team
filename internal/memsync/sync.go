@@ -344,6 +344,36 @@ func readVersion(path, machine string) (Version, bool) {
 	return Version{Hash: HashOf(data), MTime: st.ModTime().UnixNano(), Data: data, Machine: machine}, true
 }
 
+// errBusy is a memory file changed less than Quiet ago, or while it was read: maybe being written, so an exchange
+// leaves it to the next one.
+var errBusy = errors.New("changed less than " + Quiet.String() + " ago: maybe being written, left to the next exchange")
+
+// recent tells whether a file's modification time is less than Quiet away from now, either way, as the file
+// system's clock and this one may differ by a tick: a file maybe being written, as the watch waits Quiet before it
+// looks at one.
+func recent(st os.FileInfo) bool {
+	d := clock.Now().Sub(st.ModTime())
+	return d < Quiet && d > -Quiet
+}
+
+// readSettled is readVersion for an exchange: errBusy, the file left alone, when it changed less than Quiet ago or
+// while it was read.
+func readSettled(path, machine string) (Version, bool, error) {
+	before, errBefore := os.Lstat(path)
+	if errBefore == nil && recent(before) {
+		return Version{}, false, errBusy
+	}
+	v, ok := readVersion(path, machine)
+	after, errAfter := os.Lstat(path)
+	switch {
+	case (errBefore == nil) != (errAfter == nil): // written or removed meanwhile
+		return Version{}, false, errBusy
+	case errAfter == nil && (recent(after) || !after.ModTime().Equal(before.ModTime()) || after.Size() != before.Size()):
+		return Version{}, false, errBusy
+	}
+	return v, ok, nil
+}
+
 // local looks at a file of a memory folder here: changed since the index last saw it (written, or removed), the
 // index records it and the change goes to every machine that has that account and has not agreed on it yet. A file
 // as the index has it (a write of the sync's own among them) goes nowhere.
@@ -445,8 +475,8 @@ func (s *Syncer) settle(p Peer, f, theirs File) []sending {
 	if e == nil {
 		return nil
 	}
-	if now, ok := readVersion(filepath.Join(memoryOf(folder, f.Project), f.Name), s.cfg.Machine); !ok || now.Hash != e.Hash {
-		return nil // written here since the index last looked at it: its own send follows
+	if now, ok, err := readSettled(filepath.Join(memoryOf(folder, f.Project), f.Name), s.cfg.Machine); err != nil || !ok || now.Hash != e.Hash {
+		return nil // written here since the index last looked at it, or being written: its own send follows
 	}
 	ours := Version{Hash: f.Hash, MTime: f.MTime, Data: f.Data, Machine: s.cfg.Machine}
 	out := Resolve(f.Name, ours, Version{Hash: theirs.Hash, MTime: theirs.MTime, Data: theirs.Data, Machine: p.Machine}, f.Agreed)
@@ -569,9 +599,13 @@ func (s *Syncer) synced(account, peer string) {
 }
 
 // put writes a version of a file in a memory folder in one step (its content, then its modification time, under
-// a temporary name in the project's folder, outside the memory folder, then renamed into it), or removes it.
+// a temporary name in the project's folder, outside the memory folder, then renamed into it), or removes it; never
+// over a file changed less than Quiet ago (errBusy).
 func put(mem, name string, v Version) error {
 	path := filepath.Join(mem, name)
+	if st, err := os.Lstat(path); err == nil && recent(st) {
+		return errBusy
+	}
 	if v.Gone() {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -636,7 +670,10 @@ func (s *Syncer) received(from, machine string, f File) Answer {
 		return Answer{OK: true, Outcome: OutSkip}
 	}
 	path := filepath.Join(memoryOf(folder, f.Project), f.Name)
-	ours, ok := readVersion(path, s.cfg.Machine)
+	ours, ok, err := readSettled(path, s.cfg.Machine)
+	if err != nil {
+		return Answer{Text: f.Name + ": " + err.Error()}
+	}
 	if !ok {
 		return Answer{Text: f.Name + " is not a file the sync carries here"}
 	}
@@ -736,9 +773,9 @@ func (s *Syncer) compare(p Peer, accounts []string, theirs map[string]map[string
 			project, name := SplitKey(k)
 			f := File{Account: account, Project: project, Name: name, Hash: e.Hash, MTime: e.MTime, Agreed: e.AgreedWith(p.ID)}
 			if e.Hash != "" {
-				v, ok := readVersion(filepath.Join(memoryOf(s.accounts[account], project), name), s.cfg.Machine)
-				if !ok || v.Hash != e.Hash {
-					continue // changed meanwhile: its own send follows
+				v, ok, err := readSettled(filepath.Join(memoryOf(s.accounts[account], project), name), s.cfg.Machine)
+				if err != nil || !ok || v.Hash != e.Hash {
+					continue // changed meanwhile, or being written: its own send follows
 				}
 				f.Data = v.Data
 			}

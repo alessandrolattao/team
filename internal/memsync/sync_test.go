@@ -314,6 +314,44 @@ func TestSyncAnAnswerKeepsAWriteNotScannedYet(t *testing.T) {
 	}
 }
 
+// A file being written (changed less than Quiet ago) is left alone by an exchange, neither read nor written over:
+// once written, it goes whole, as any change.
+func TestSyncAnExchangeLeavesAFileBeingWritten(t *testing.T) {
+	p := newPair(t)
+	p.write("PA", "user.md", "first\n", 10)
+	p.scan("PA")
+	p.eventually("agreed on both sides", func() bool {
+		ea, eb := p.by["PA"].entry("user.md"), p.by["PB"].entry("user.md")
+		return ea.Agreed["PB"] == ea.Hash && eb.Agreed["PA"] == eb.Hash && ea.Hash != ""
+	})
+	p.setOnline(false)
+	p.write("PB", "user.md", "from b\n", 30)
+	p.scan("PB")
+	// box-a's write is under way: its first part is there, modified now.
+	if err := os.WriteFile(p.path("PA", "user.md"), []byte("here"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.setOnline(true)
+	p.by["PB"].ExchangeWith(p.ctx, Peer{ID: "PA", Machine: "box-a", Accounts: []string{"~/.claude"}})
+	p.idle()
+	if a, b := p.read("PA", "user.md"), p.read("PB", "user.md"); a != "here" || b != "from b\n" {
+		t.Fatalf("the exchange touched the file being written: box-a %q, box-b %q", a, b)
+	}
+	p.write("PA", "user.md", "here a\n", 20) // the write ends
+	p.scan("PA")
+	for _, id := range []string{"PA", "PB"} {
+		p.eventually(id+" resolved", func() bool {
+			return p.read(id, "user.md") == "from b\n" && p.read(id, "user.conflict-box-a.md") == "here a\n"
+		})
+	}
+	p.idle()
+	for _, id := range []string{"PA", "PB"} {
+		if c := p.read(id, "user.conflict-box-a.2.md"); c != "-" {
+			t.Fatalf("a part of the write went as a version of its own on %s: %q", id, c)
+		}
+	}
+}
+
 // The name of a conflict's losing version: the first name free, or the one that holds that version already; a
 // conflict file with other content is never written over.
 func TestConflictNameIsFree(t *testing.T) {
