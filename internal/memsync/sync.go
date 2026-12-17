@@ -102,6 +102,10 @@ type Syncer struct {
 	quietMu sync.Mutex
 	last    map[string]time.Time // path -> its last change
 	waiting map[string]bool      // path -> a send waits for it to be quiet
+
+	workMu sync.Mutex
+	closed bool           // Close has started: no work starts
+	work   sync.WaitGroup // the work under way in goroutines of the sync's own, which Close waits for
 }
 
 // New is the memory sync, its index read from cfg.Path.
@@ -114,8 +118,26 @@ func New(cfg Config) (*Syncer, error) {
 		lastEx: map[string]time.Time{}, last: map[string]time.Time{}, waiting: map[string]bool{}}, nil
 }
 
-// Close stops the watches.
-func (s *Syncer) Close() error { return s.watcher.Close() }
+// Close stops the watches and waits for the work under way in goroutines of the sync's own to end; none starts
+// after it.
+func (s *Syncer) Close() error {
+	err := s.watcher.Close()
+	s.workMu.Lock()
+	s.closed = true
+	s.workMu.Unlock()
+	s.work.Wait()
+	return err
+}
+
+// spawn runs f in a goroutine of the sync's own, which Close waits for; once Close has started, it does not run it.
+func (s *Syncer) spawn(f func()) {
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+	if s.closed {
+		return
+	}
+	s.work.Go(f)
+}
 
 // projectsOf is an account's projects folder.
 func projectsOf(folder string) string { return filepath.Join(folder, "projects") }
@@ -268,7 +290,7 @@ func (s *Syncer) whenQuiet(ctx context.Context, path string, do func()) {
 	}
 	s.waiting[path] = true
 	s.quietMu.Unlock()
-	go func() {
+	s.spawn(func() {
 		for {
 			s.quietMu.Lock()
 			wait := s.last[path].Add(Quiet).Sub(clock.Now())
@@ -284,7 +306,7 @@ func (s *Syncer) whenQuiet(ctx context.Context, path string, do func()) {
 			}
 		}
 		do()
-	}()
+	})
 }
 
 // readVersion is a file of a memory folder as it is now, and false when the sync does not carry it (a folder, a
@@ -353,7 +375,7 @@ func (s *Syncer) local(ctx context.Context, account, project, name string) {
 	}
 	s.mu.Unlock()
 	for _, x := range to {
-		go s.send(ctx, x.peer, x.file)
+		s.spawn(func() { s.send(ctx, x.peer, x.file) })
 	}
 }
 
@@ -569,7 +591,7 @@ func (s *Syncer) Handle(ctx context.Context, from string, req Request) Answer {
 	case KindIndex:
 		ans, send := s.takeIndex(from, req.Machine, req.Index)
 		for _, x := range send {
-			go s.send(ctx, x.peer, x.file)
+			s.spawn(func() { s.send(ctx, x.peer, x.file) })
 		}
 		return ans
 	}
@@ -757,6 +779,6 @@ func (s *Syncer) Tick(ctx context.Context) {
 	}
 	s.tickMu.Unlock()
 	for _, p := range due {
-		go s.ExchangeWith(ctx, p)
+		s.spawn(func() { s.ExchangeWith(ctx, p) })
 	}
 }

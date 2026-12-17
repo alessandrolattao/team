@@ -30,10 +30,17 @@ type pair struct {
 const project = "-src-repo"
 
 func newPair(t *testing.T) *pair {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	p := &pair{t: t, ctx: ctx, online: true, by: map[string]*Syncer{}, folder: map[string]string{}}
 	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &pair{t: t, ctx: ctx, online: true, by: map[string]*Syncer{}, folder: map[string]string{}}
+	// Cleanups run last first: the pair's sync work ends (its context cancelled, then each sync closed, which waits
+	// for its work) before dir is removed.
+	t.Cleanup(func() {
+		cancel()
+		for _, s := range p.by {
+			_ = s.Close() // the test is over: nothing to tell of the watches
+		}
+	})
 	for _, m := range []struct{ id, machine, other, otherMachine string }{{"PA", "box-a", "PB", "box-b"}, {"PB", "box-b", "PA", "box-a"}} {
 		folder := filepath.Join(dir, m.machine, ".claude")
 		if err := os.MkdirAll(filepath.Join(folder, "projects", project, "memory"), 0o755); err != nil {
@@ -62,7 +69,6 @@ func newPair(t *testing.T) *pair {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = s.Close() })
 		p.by[m.id] = s
 	}
 	p.scan("PA")
