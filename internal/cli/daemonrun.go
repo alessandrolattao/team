@@ -205,7 +205,10 @@ func daemonRun(io run.IO) error {
 		return io.Fail(1, "the daemon did not start: "+err.Error())
 	}
 	defer func() { _ = d.node.Host.Close() }() // the process ends either way
-	defer func() { _ = d.mem.Close() }()       // the process ends either way
+	defer func() {
+		stop()            // the memory sync's work in flight ends at once: a stop for an update does not wait for it
+		_ = d.mem.Close() // the process ends either way
+	}()
 	d.stopDispatchers()
 	if sockErr != nil {
 		d.say("the commands cannot reach the daemon: " + sockErr.Error())
