@@ -69,21 +69,22 @@ var isoTime = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:
 //     other author counts as none.
 //
 // The review and QA records are keyed by the issue, with the pushed head of its branch they are about. refuse
-// says why and ends the command.
-func checkPasses(io run.IO, r *repo.Repo, issue, head string, refuse func(string) error) error {
+// says why and ends the command. It tells whether the issue carries either label: a new head of its branch needs
+// its code review or its QA.
+func checkPasses(io run.IO, r *repo.Repo, issue, head string, refuse func(string) error) (bool, error) {
 	reviewNeeded := answer(io, review, "needed", issue)
 	switch reviewNeeded {
 	case "yes":
 		if field(r.Path("review", issue), 1) != head {
-			return refuse("issue #" + issue + " carries the label review and the code review has not passed the current head: push it, then team review request " + issue)
+			return false, refuse("issue #" + issue + " carries the label review and the code review has not passed the current head: push it, then team review request " + issue)
 		}
 	case "no":
 	default:
-		return refuse("could not read the labels of #" + issue + ": try again")
+		return false, refuse("could not read the labels of #" + issue + ": try again")
 	}
 	qaNeeded := answer(io, qa, "needed", issue)
 	if qaNeeded != "yes" && qaNeeded != "no" {
-		return refuse("could not read the labels of #" + issue + ": try again")
+		return false, refuse("could not read the labels of #" + issue + ": try again")
 	}
 	// A review or a QA pass recorded before the issue's latest `## Technical decisions`, written by the team's
 	// account, checked older decisions. An issue with neither a code review nor a QA has nothing to check against
@@ -92,11 +93,11 @@ func checkPasses(io run.IO, r *repo.Repo, issue, head string, refuse func(string
 	if reviewNeeded == "yes" || qaNeeded == "yes" {
 		user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
 		if !user.OK() {
-			return refuse("could not read the team's GitHub account: try again")
+			return false, refuse("could not read the team's GitHub account: try again")
 		}
 		res := decisions(io.Cwd, r.Full, issue, user.Out())
 		if !res.OK() {
-			return refuse("could not read the comments of #" + issue + ": try again")
+			return false, refuse("could not read the comments of #" + issue + ": try again")
 		}
 		decided = res.Out()
 	}
@@ -112,18 +113,18 @@ func checkPasses(io run.IO, r *repo.Repo, issue, head string, refuse func(string
 		return decided > at
 	}
 	if reviewNeeded == "yes" && before(field(r.Path("review", issue), 2)) {
-		return refuse("the decisions changed after the code review: team review request " + issue)
+		return false, refuse("the decisions changed after the code review: team review request " + issue)
 	}
 	if qaNeeded == "yes" {
 		rec := r.Path("qa", issue)
 		if field(rec, 1) != "pass" || field(rec, 2) != head {
-			return refuse("issue #" + issue + " carries the label qa and the QA has not passed this head: team qa request " + issue)
+			return false, refuse("issue #" + issue + " carries the label qa and the QA has not passed this head: team qa request " + issue)
 		}
 		if before(field(rec, 3)) {
-			return refuse("the decisions changed after the QA: team qa request " + issue)
+			return false, refuse("the decisions changed after the QA: team qa request " + issue)
 		}
 	}
-	return nil
+	return reviewNeeded == "yes" || qaNeeded == "yes", nil
 }
 
 // replaceFirstLine changes the first line of the file, when it starts with prefix, to start with with.
@@ -133,6 +134,24 @@ func replaceFirstLine(path, prefix, with string) {
 		return
 	}
 	_ = os.WriteFile(path, append([]byte(with), b[len(prefix):]...), 0o644) // as sed -i left it when it failed: as it was
+}
+
+// resolveConflict is how the developer goes on once team push undid a rebase of branch on base that conflicts:
+// it rebases the branch itself and resolves the conflicts. Its new head needs its code review and its QA again,
+// where the issue carries them (gated), and for those its branch is pushed first: with a plain git push when
+// the remote has no such branch or its head is an ancestor of <remote>/<base>, with no commits of its own the
+// rebase rewrites, so the rebased branch is a fast-forward of it; with --force-with-lease only when it has commits
+// of its own. With neither, it is not pushed. Then team push again.
+func resolveConflict(io run.IO, remote, base, branch, issue string, gated bool) string {
+	resolve := "Rebase it yourself (git rebase " + remote + "/" + base + "), resolve the conflicts"
+	if !gated {
+		return resolve + ", then team push " + issue + " again"
+	}
+	how := "git push " + remote + " " + branch
+	if at := pushedHead(io.Cwd, remote, branch); at != "" && !proc.Run(io.Cwd, "git", "merge-base", "--is-ancestor", at, remote+"/"+base).OK() {
+		how = "git push --force-with-lease " + remote + " " + branch
+	}
+	return resolve + " and push your branch (" + how + "); the new head needs its code review and its QA again, where the issue carries them; then team push " + issue + " again"
 }
 
 // push pushes the developer's issue's work to the default branch, from its worktree, once everything holds for
@@ -145,7 +164,8 @@ func replaceFirstLine(path, prefix, with string) {
 //   - a rebase with no conflict keeps the passes: they go with the rebased head, and it is pushed to the default
 //     branch (HEAD:<default branch>), a fast-forward that goes through the repository's pre-push hook;
 //   - a rebase with a conflict is aborted, and it stops: the developer rebases and resolves it, which gives a new
-//     head that needs its code review and its QA again;
+//     head that needs its code review and its QA again, and pushes its branch only for those, as it names the
+//     push (resolveConflict);
 //   - a push refused because the default branch moved is fetched, rebased and pushed again; any other refusal
 //     (the pre-push hook, a rule of the remote) stops it, with git's own words;
 //   - once pushed, it deletes the issue's branch on the remote, through GitHub's API: the pre-push hook runs
@@ -223,7 +243,8 @@ func push(io run.IO, args []string) error {
 	default:
 		return refuse("could not read the labels of #" + issue + ": try again")
 	}
-	if err := checkPasses(io, r, issue, head, refuse); err != nil {
+	gated, err := checkPasses(io, r, issue, head, refuse)
+	if err != nil {
 		return err
 	}
 	state.SetStage(me, "pushing")
@@ -253,7 +274,7 @@ func push(io run.IO, args []string) error {
 			if files == "" {
 				return refuse("the rebase of " + branch + " on " + remote + "/" + base + " failed, and it is undone: " + said)
 			}
-			return refuse(branch + " conflicts with " + base + " (" + strings.Join(strings.Split(files, "\n"), ", ") + "): the rebase is undone. Rebase it yourself (git rebase " + remote + "/" + base + "), resolve the conflicts and push your branch (git push --force-with-lease " + remote + " " + branch + "); the new head needs its code review and its QA again, where the issue carries them; then team push " + issue + " again")
+			return refuse(branch + " conflicts with " + base + " (" + strings.Join(strings.Split(files, "\n"), ", ") + "): the rebase is undone. " + resolveConflict(io, remote, base, branch, issue, gated))
 		}
 		after := gitOut(io, "rev-parse", "HEAD")
 		carry(before, after)
@@ -474,7 +495,7 @@ func merge(io run.IO, args []string) error {
 	default:
 		return refuse("could not read the labels of #" + issue + ": try again")
 	}
-	if err := checkPasses(io, r, issue, head, refuse); err != nil {
+	if _, err := checkPasses(io, r, issue, head, refuse); err != nil {
 		return err
 	}
 	if info.String("mergeable") == "CONFLICTING" {

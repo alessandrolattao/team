@@ -1870,9 +1870,32 @@ ok "refused before its passes are checked: the stage as it was" "$(st "$DEV" sta
 # Another developer pushed to main a commit that touches the same line: the rebase conflicts.
 landed work.txt "theirs" >/dev/null
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-ok "a conflict: refused, naming its files, the rebase undone" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts and push your branch (git push --force-with-lease origin 42-feature); the new head needs its code review and its QA again, where the issue carries them; then team push 42 again$') $(git rev-parse HEAD) $([ -d "$(git rev-parse --git-dir)/rebase-merge" ] && echo rebasing || echo clean) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "1 1 $reviewed clean 0"
+ok "a conflict: refused, naming its files, the rebase undone; with review and qa, the branch on origin with a commit of its own the rebase rewrites: its push with --force-with-lease" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts and push your branch (git push --force-with-lease origin 42-feature); the new head needs its code review and its QA again, where the issue carries them; then team push 42 again$') $(git rev-parse HEAD) $([ -d "$(git rev-parse --git-dir)/rebase-merge" ] && echo rebasing || echo clean) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "1 1 $reviewed clean 0"
 ok "nothing reaches main, and the passes stay on the head they were for" "$(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ') $(cut -f1 "$R/review/42") $(cut -f2 "$R/qa/42")" "not-pushed 0 $reviewed $reviewed"
 ok "its passes checked, it was pushing: the stage says so" "$(st "$DEV" stage)" "pushing"
+# conflict_line <push>: the refusal of that conflict, naming the push of the branch it needs.
+conflict_line() { printf 'NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts and push your branch (%s); the new head needs its code review and its QA again, where the issue carries them; then team push 42 again' "$1"; }
+# The branch on origin still at the commit it was cut from, as at the start of an issue: an ancestor of main, so
+# the rebased branch is a fast-forward of it.
+cut_from=$(git merge-base HEAD origin/main)
+git -C "$T/test/repo.git" update-ref refs/heads/42-feature "$cut_from"
+echo no >"$G/qa-42"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+ok "with review, the branch on origin at the commit it was cut from: its plain push" "$code $(printf '%s\n' "$out" | grep -c -x -F "$(conflict_line "git push origin 42-feature")") $(printf '%s' "$out" | grep -c -e force -e '^pushed ')" "1 1 0"
+# Not on origin at all: its plain push too.
+git -C "$T/test/repo.git" update-ref -d refs/heads/42-feature
+echo no >"$G/review-42"
+echo yes >"$G/qa-42"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+ok "with qa, the branch not on origin: its plain push" "$code $(printf '%s\n' "$out" | grep -c -x -F "$(conflict_line "git push origin 42-feature")") $(printf '%s' "$out" | grep -c -e force -e '^pushed ')" "1 1 0"
+# Neither a code review nor a QA: nothing reads a new head, so the branch is not pushed.
+git -C "$T/test/repo.git" update-ref refs/heads/42-feature "$reviewed"
+echo no >"$G/qa-42"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+ok "with neither review nor qa: no push of the branch, team push again" "$code $(printf '%s\n' "$out" | grep -c -x -F 'NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts, then team push 42 again') $(printf '%s' "$out" | grep -c -e 'git push' -e '^pushed ')" "1 1 0"
+ok "and still nothing reaches main" "$(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ') $(git rev-parse HEAD)" "not-pushed 0 $reviewed"
+echo yes >"$G/review-42"
+echo yes >"$G/qa-42"
 # The developer resolves it: a new head, which needs its code review and its QA again.
 git rebase -q origin/main >/dev/null 2>&1
 printf 'theirs\nwork\n' >work.txt
