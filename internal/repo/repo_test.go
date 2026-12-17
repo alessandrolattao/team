@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/proc"
 	"github.com/alessandrolattao/team/internal/run"
 )
 
@@ -127,6 +128,29 @@ func TestChecksOf(t *testing.T) {
 		bad, got := checksOf(c.stdout, c.stderr)
 		if bad != c.bad || got != c.got {
 			t.Errorf("%s: checksOf = %q, %d; want %q, %d", c.name, bad, got, c.bad, c.got)
+		}
+	}
+}
+
+// A commit has a workflow when .github/workflows holds a .yml or .yaml file, as the contents API names its files;
+// none when it holds none, or when GitHub answers 404 (no such folder); unread on any other failure.
+func TestWorkflowsOf(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		res     proc.Result
+		has, ok bool
+	}{
+		{"a .yml file", proc.Result{Stdout: "README.md\nci.yml\n"}, true, true},
+		{"a .yaml file", proc.Result{Stdout: "release.yaml\n"}, true, true},
+		{"files that are no workflow", proc.Result{Stdout: "README.md\nci.yml.off\n"}, false, true},
+		{"an empty folder", proc.Result{}, false, true},
+		{"no such folder", proc.Result{Code: 1, Stdout: `{"message":"Not Found","status":"404"}`, Stderr: "gh: Not Found (HTTP 404)\n"}, false, true},
+		{"GitHub fails", proc.Result{Code: 1, Stderr: "gh: Bad Gateway (HTTP 502)\n"}, false, false},
+		{"gh fails", proc.Result{Code: 1, Stderr: "error connecting to api.github.com\n"}, false, false},
+	} {
+		has, ok := workflowsOf(c.res)
+		if has != c.has || ok != c.ok {
+			t.Errorf("%s: workflowsOf = %v, %v; want %v, %v", c.name, has, ok, c.has, c.ok)
 		}
 	}
 }

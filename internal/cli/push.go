@@ -316,8 +316,10 @@ func push(io run.IO, args []string) error {
 // awaitChecks looks at a pull request's checks (look: repo.ChecksNotGreen) every 10 seconds (MERGE_CHECKS_LOOK)
 // while they say nothing yet: with none reported, for up to start minutes from its first look, for them to
 // start; while some are pending and none failed, for up to pending minutes from the first look that saw them
-// pending, for them to end. Each wait is said once. It returns its last answer.
-func awaitChecks(io run.IO, pr string, start, pending int, look func() (string, int)) (string, int) {
+// pending, for them to end. Each wait is said once, and so is a wait for checks to start that ends with none.
+// None can come (cannot, asked once, at the first look that sees none: no workflow at the pull request's head and
+// no check its base branch requires): it says so and waits for none. It returns its last answer.
+func awaitChecks(io run.IO, pr string, start, pending int, look func() (string, int), cannot func() bool) (string, int) {
 	startEnd := state.Now() + int64(start)*60
 	var pendingEnd int64
 	toldNone, seenPending := false, false
@@ -325,7 +327,12 @@ func awaitChecks(io run.IO, pr string, start, pending int, look func() (string, 
 		bad, got := look()
 		switch got {
 		case repo.ChecksNone:
+			if !toldNone && cannot() {
+				io.Println("no workflow and no required check on #" + pr + ": no checks to wait for")
+				return bad, got
+			}
 			if state.Now() >= startEnd {
+				io.Println("no check started on #" + pr + " in " + strconv.Itoa(start) + " minutes: it has none")
 				return bad, got
 			}
 			if !toldNone {
@@ -358,10 +365,13 @@ func awaitChecks(io run.IO, pr string, start, pending int, look func() (string, 
 //     says by its bucket (pass, skipping). Checks take a moment to start: with none reported yet it waits for
 //     them, looking again every 10 seconds (MERGE_CHECKS_LOOK, in seconds) for up to 5 minutes
 //     (MERGE_CHECKS_WAIT, in minutes), and only a pull request on which no check starts by then counts as
-//     having none, so a merge in its first seconds never skips them. A check that has not ended has not
-//     failed: while some are pending and none failed, it waits for them to end, looking again every 10 seconds
-//     for up to 60 minutes (MERGE_CHECKS_PENDING, in minutes), and refuses naming those still pending by then.
-//     One that failed or was cancelled (fail, cancel) refuses at once, naming it, whatever the others do.
+//     having none, so a merge in its first seconds never skips them. It does not wait for checks that cannot
+//     come: at the first look that sees none, a head with no workflow file (repo.HasWorkflow) and a base
+//     branch that requires no status check (repo.RequiresChecks) merge at once; either unread, it waits. A
+//     check that has not ended has not failed: while some are pending and none failed, it waits for them to
+//     end, looking again every 10 seconds for up to 60 minutes (MERGE_CHECKS_PENDING, in minutes), and refuses
+//     naming those still pending by then. One that failed or was cancelled (fail, cancel) refuses at once,
+//     naming it, whatever the others do.
 //
 // An issue without the label pr is refused: it is pushed to the default branch (team push). So is a session with
 // comments written to it that it has not read yet, before anything (stopOnUnread): it reads them in the output,
@@ -479,7 +489,8 @@ func merge(io run.IO, args []string) error {
 	}
 	state.SetStage(me, "pushing")
 	// With no check reported yet, they may not have started: looked at again until some are, for up to 5
-	// minutes. Pending ones, none failed, may not have ended: looked at again until they do, for up to 60.
+	// minutes, unless none can come. Pending ones, none failed, may not have ended: looked at again until they
+	// do, for up to 60.
 	start, pending := 5, 60
 	for _, knob := range []struct {
 		name    string
@@ -493,15 +504,21 @@ func merge(io run.IO, args []string) error {
 			*knob.minutes = n
 		}
 	}
-	bad, got := awaitChecks(io, pr, start, pending, func() (string, int) { return r.ChecksNotGreen(pr) })
+	// No check can come with no workflow at the head and none the base branch requires; either unread, some may.
+	cannot := func() bool {
+		if has, ok := r.HasWorkflow(head); has || !ok {
+			return false
+		}
+		requires, ok := r.RequiresChecks(base)
+		return ok && !requires
+	}
+	bad, got := awaitChecks(io, pr, start, pending, func() (string, int) { return r.ChecksNotGreen(pr) }, cannot)
 	switch got {
-	case repo.ChecksGreen:
+	case repo.ChecksGreen, repo.ChecksNone:
 	case repo.ChecksFailed:
 		return refuse("checks not green: " + bad)
 	case repo.ChecksPending:
 		return refuse("checks still pending after " + strconv.Itoa(pending) + " minutes: " + bad)
-	case repo.ChecksNone:
-		io.Println("no check started on #" + pr + " in " + strconv.Itoa(start) + " minutes: it has none")
 	default:
 		if bad == "" {
 			bad = "no answer"

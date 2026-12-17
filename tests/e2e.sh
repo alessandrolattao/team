@@ -242,6 +242,26 @@ case "$*" in
 	[ ! -f "$G/checks-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 	[ ! -f "$G/checks-none" ] || { echo "no checks reported on the '91-flow' branch" >&2; exit 1; }
 	cat "$G/checks-92" 2>/dev/null || echo '[{"name":"build","state":"SUCCESS","bucket":"pass"}]' ;;
+# What .github/workflows holds at the head of pull request 92, through the caller's --jq filter: ci.yml and a
+# README; with no-workflow-92 no such folder, as GitHub answers it (404); with workflows-broken it cannot be read.
+"api repos/test/repo/contents/.github/workflows?ref="*" --jq "*)
+	[ ! -f "$G/workflows-broken" ] || { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
+	[ ! -f "$G/no-workflow-92" ] || { echo '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+	J='[{"name":"README.md","type":"file"},{"name":"ci.yml","type":"file"}]' answer "$@" ;;
+# The rules of the rulesets that apply to main, through the caller's --jq filter: one that requires no check, and with
+# required-rule one that requires the check ci; with rules-broken they cannot be read.
+"api --paginate repos/test/repo/rules/branches/main --jq "*)
+	[ ! -f "$G/rules-broken" ] || { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
+	J='[{"type":"deletion"}]'
+	[ ! -f "$G/required-rule" ] || J='[{"type":"deletion"},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"ci"}]}}]'
+	answer "$@" ;;
+# main, through the caller's --jq filter: no branch protection, and with required-protection one that requires the
+# check ci; with branch-broken it cannot be read.
+"api repos/test/repo/branches/main --jq "*)
+	[ ! -f "$G/branch-broken" ] || { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
+	J='{"name":"main","protected":false,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}'
+	[ ! -f "$G/required-protection" ] || J='{"name":"main","protected":true,"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":["ci"],"checks":[{"context":"ci","app_id":null}]}}}'
+	answer "$@" ;;
 # GitHub merges the head it is told, when it is the pull request's, the way asked: a merge commit, one commit squashed
 # or the commits rebased on main, by its own clone; the merge commit in merged-92, the way in way-92. With merge-fails
 # it fails to answer, nothing merged; with merge-unmarked the merge lands, gh fails and GitHub has not marked it; with
@@ -2093,6 +2113,43 @@ touch "$G/checks-none"
 out=$(MERGE_CHECKS_WAIT=0 merge92); code=$?
 ok "no method asked for: the only one the repository allows; no check started in its wait: it has none" "$code $(way) $(printf '%s\n' "$out" | grep -c '^no check started on #92 in 0 minutes: it has none$')" "0 rebase 1"
 rm -f "$G/merge-methods" "$G/checks-none"
+# No check reported: whether any can come, asked at that first look. With no workflow file at its head and no check
+# main requires, none can: merged with no wait for checks to start. A workflow file, a check a ruleset or the branch
+# protection of main requires, or any of those that cannot be read: it waits for them as before.
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work three-c
+touch "$G/checks-none"
+# waits92: "waits" when team merge 92, looking 0.2 seconds apart, waits for checks to start (it is stopped then,
+# nothing merged); else what it said.
+waits92() {
+	MERGE_CHECKS_LOOK=0.2 CLAUDE_CODE_SESSION_ID=$FLW team merge 92 >"$T/merge.out" 2>&1 &
+	mpid=$!
+	n=0
+	while kill -0 "$mpid" 2>/dev/null && ! grep -q 'waiting for them to start' "$T/merge.out" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+	if kill -0 "$mpid" 2>/dev/null && [ "$(cat "$T/merge.out")" = "no checks reported on #92 yet: waiting for them to start, up to 5 minutes" ]; then
+		echo waits
+	else
+		cat "$T/merge.out"
+	fi
+	kill "$mpid" 2>/dev/null
+	wait "$mpid" 2>/dev/null
+}
+ok "a workflow file at its head: it waits for checks to start" "$(waits92) $(way)" "waits not-merged"
+touch "$G/no-workflow-92" "$G/required-rule"
+ok "no workflow, a check a ruleset of main requires: it waits" "$(waits92) $(way)" "waits not-merged"
+rm -f "$G/required-rule"
+touch "$G/required-protection"
+ok "no workflow, a check the branch protection of main requires: it waits" "$(waits92) $(way)" "waits not-merged"
+rm -f "$G/required-protection"
+for broken in workflows-broken rules-broken branch-broken; do
+	touch "$G/$broken"
+	ok "no workflow and no required check, but $broken: not known, it waits" "$(waits92) $(way)" "waits not-merged"
+	rm -f "$G/$broken"
+done
+out=$(MERGE_CHECKS_WAIT=1 MERGE_CHECKS_LOOK=0.2 merge92); code=$?
+ok "no workflow at its head and no check main requires: merged with no wait for checks to start, said" "$code $(way) | $(printf '%s\n' "$out" | grep -v -e '^deleted ' -e '^next: ')" "0 merge | no workflow and no required check on #92: no checks to wait for
+merged #92 to main (merge)"
+rm -f "$G/checks-none" "$G/no-workflow-92"
 git fetch -q origin main && git reset -q --hard origin/main
 flow_work four
 echo '[]' >"$G/closes-92"

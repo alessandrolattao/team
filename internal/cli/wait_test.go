@@ -266,7 +266,56 @@ func TestMainCIWait(t *testing.T) {
 	})
 }
 
+// some is a pull request on which checks can come: a workflow at its head, or a check its base branch requires.
+func some() bool { return false }
+
 func TestMergeChecksWait(t *testing.T) {
+	t.Run("none reported and none can come: said, no wait", func(t *testing.T) {
+		f := onFake(t)
+		out := &bytes.Buffer{}
+		looks, asked := 0, 0
+		_, got := awaitChecks(run.IO{Out: out}, "92", 5, 60, func() (string, int) { looks++; return "", repo.ChecksNone }, func() bool { asked++; return true })
+		if got != repo.ChecksNone || looks != 1 || asked != 1 || len(f.Slept()) != 0 {
+			t.Errorf("got %d after %d looks, asked %d times, paused %v; want none after 1 look, asked once, no pause", got, looks, asked, f.Slept())
+		}
+		if got, want := out.String(), "no workflow and no required check on #92: no checks to wait for\n"; got != want {
+			t.Errorf("said %q, want %q", got, want)
+		}
+	})
+
+	t.Run("none reported and some can come: asked once, at the first look, then it waits as before", func(t *testing.T) {
+		f := onFake(t)
+		looks, asked := 0, 0
+		_, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 5, 60, func() (string, int) {
+			looks++
+			if looks < 4 {
+				return "", repo.ChecksNone
+			}
+			return "", repo.ChecksGreen
+		}, func() bool { asked++; return false })
+		if got != repo.ChecksGreen || asked != 1 {
+			t.Errorf("got %d, asked %d times; want green, asked once", got, asked)
+		}
+		if got, want := f.Slept(), pauses(3, 10*time.Second); !slices.Equal(got, want) {
+			t.Errorf("paused %v, want %v", got, want)
+		}
+	})
+
+	t.Run("checks reported at the first look: whether none can come is never asked", func(t *testing.T) {
+		onFake(t)
+		looks, asked := 0, 0
+		_, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 5, 60, func() (string, int) {
+			looks++
+			if looks < 3 {
+				return "build: QUEUED", repo.ChecksPending
+			}
+			return "", repo.ChecksGreen
+		}, func() bool { asked++; return true })
+		if got != repo.ChecksGreen || asked != 0 {
+			t.Errorf("got %d, asked %d times; want green, never asked", got, asked)
+		}
+	})
+
 	t.Run("no checks reported yet: said once, looked at again every 10 seconds until they start", func(t *testing.T) {
 		f := onFake(t)
 		out := &bytes.Buffer{}
@@ -277,7 +326,7 @@ func TestMergeChecksWait(t *testing.T) {
 				return "", repo.ChecksNone
 			}
 			return "lint: FAILURE", repo.ChecksFailed
-		})
+		}, some)
 		if bad != "lint: FAILURE" || got != repo.ChecksFailed {
 			t.Errorf("got %q %d, want the last look's answer", bad, got)
 		}
@@ -289,25 +338,29 @@ func TestMergeChecksWait(t *testing.T) {
 		}
 	})
 
-	t.Run("none in 5 minutes: it stops looking", func(t *testing.T) {
+	t.Run("none in 5 minutes: it stops looking, and says it has none", func(t *testing.T) {
 		f := onFake(t)
 		out := &bytes.Buffer{}
 		looks := 0
-		_, got := awaitChecks(run.IO{Out: out}, "92", 5, 60, func() (string, int) { looks++; return "", repo.ChecksNone })
+		_, got := awaitChecks(run.IO{Out: out}, "92", 5, 60, func() (string, int) { looks++; return "", repo.ChecksNone }, some)
 		if got != repo.ChecksNone || looks != 31 || elapsed(f) != 300 {
 			t.Errorf("got %d after %d looks, %d s on; want none after 31 looks, 300 s on", got, looks, elapsed(f))
 		}
-		if strings.Count(out.String(), "\n") != 1 {
-			t.Errorf("said %q, want one line", out.String())
+		if got, want := out.String(), "no checks reported on #92 yet: waiting for them to start, up to 5 minutes\nno check started on #92 in 5 minutes: it has none\n"; got != want {
+			t.Errorf("said %q, want %q", got, want)
 		}
 	})
 
 	t.Run("a wait of 0 minutes: one look", func(t *testing.T) {
 		f := onFake(t)
+		out := &bytes.Buffer{}
 		looks := 0
-		_, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 0, 60, func() (string, int) { looks++; return "", repo.ChecksNone })
+		_, got := awaitChecks(run.IO{Out: out}, "92", 0, 60, func() (string, int) { looks++; return "", repo.ChecksNone }, some)
 		if got != repo.ChecksNone || looks != 1 || len(f.Slept()) != 0 {
 			t.Errorf("got %d after %d looks and %v; want none after 1 look and no pause", got, looks, f.Slept())
+		}
+		if got, want := out.String(), "no check started on #92 in 0 minutes: it has none\n"; got != want {
+			t.Errorf("said %q, want %q", got, want)
 		}
 	})
 
@@ -321,7 +374,7 @@ func TestMergeChecksWait(t *testing.T) {
 				return "build: IN_PROGRESS", repo.ChecksPending
 			}
 			return "", repo.ChecksGreen
-		})
+		}, some)
 		if bad != "" || got != repo.ChecksGreen {
 			t.Errorf("got %q %d, want green", bad, got)
 		}
@@ -342,7 +395,7 @@ func TestMergeChecksWait(t *testing.T) {
 				return "build: IN_PROGRESS, lint: QUEUED", repo.ChecksPending
 			}
 			return "lint: FAILURE", repo.ChecksFailed
-		})
+		}, some)
 		if bad != "lint: FAILURE" || got != repo.ChecksFailed || elapsed(f) != 20 {
 			t.Errorf("got %q %d, %d s on; want the failure, 20 s on", bad, got, elapsed(f))
 		}
@@ -358,7 +411,7 @@ func TestMergeChecksWait(t *testing.T) {
 				return "", repo.ChecksNone
 			}
 			return "build: IN_PROGRESS", repo.ChecksPending
-		})
+		}, some)
 		if bad != "build: IN_PROGRESS" || got != repo.ChecksPending {
 			t.Errorf("got %q %d, want the pending ones", bad, got)
 		}
@@ -373,7 +426,7 @@ func TestMergeChecksWait(t *testing.T) {
 	t.Run("a wait of 0 minutes for pending checks: one look", func(t *testing.T) {
 		f := onFake(t)
 		looks := 0
-		_, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 5, 0, func() (string, int) { looks++; return "build: QUEUED", repo.ChecksPending })
+		_, got := awaitChecks(run.IO{Out: &bytes.Buffer{}}, "92", 5, 0, func() (string, int) { looks++; return "build: QUEUED", repo.ChecksPending }, some)
 		if got != repo.ChecksPending || looks != 1 || len(f.Slept()) != 0 {
 			t.Errorf("got %d after %d looks and %v; want pending after 1 look and no pause", got, looks, f.Slept())
 		}

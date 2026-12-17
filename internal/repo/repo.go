@@ -670,6 +670,50 @@ func (r *Repo) OpenThreads(pr string) ([]string, bool) {
 	return strings.Split(strings.TrimSuffix(res.Stdout, "\n"), "\n"), true
 }
 
+// HasWorkflow tells whether the commit has a workflow file: a .yml or .yaml file in .github/workflows, the only
+// files GitHub Actions runs, read with GitHub's contents API at that commit (workflowsOf). ok is false when it
+// cannot be read.
+func (r *Repo) HasWorkflow(commit string) (has, ok bool) {
+	return workflowsOf(gh.Run(r.IO.Cwd, "api", "repos/"+r.Full+"/contents/.github/workflows?ref="+URI(commit), "--jq", `.[] | select(.type == "file") | .name`))
+}
+
+// workflowsOf is what the contents API answered for .github/workflows, the names of its files one per line: has
+// one of them ends in .yml or .yaml; with no such folder GitHub answers 404 (gh: Not Found (HTTP 404)), and there
+// is none. Any other failure is not ok.
+func workflowsOf(res proc.Result) (has, ok bool) {
+	if !res.OK() {
+		return false, strings.Contains(res.Stderr, "(HTTP 404)")
+	}
+	for name := range strings.Lines(res.Stdout) {
+		name = strings.TrimRight(name, "\r\n")
+		if strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml") {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// RequiresChecks tells whether merging into the branch requires a status check: one named by a
+// required_status_checks rule of the rulesets that apply to it (rules/branches/<branch>: every active one, the
+// repository's and its organization's alike), or by its branch protection (branches/<branch>:
+// protection.required_status_checks). ok is false when either cannot be read.
+func (r *Repo) RequiresChecks(branch string) (requires, ok bool) {
+	at := "repos/" + r.Full + "/"
+	for _, call := range [][]string{
+		{"api", "--paginate", at + "rules/branches/" + branchPath(branch), "--jq", `.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context`},
+		{"api", at + "branches/" + branchPath(branch), "--jq", `.protection.required_status_checks | .contexts[]?, .checks[]?.context`},
+	} {
+		res := gh.Run(r.IO.Cwd, call...)
+		if !res.OK() {
+			return false, false
+		}
+		if strings.TrimSpace(res.Stdout) != "" {
+			return true, true
+		}
+	}
+	return false, true
+}
+
 // URI is the text percent-encoded as jq's @uri does: every byte but A-Z, a-z, 0-9, -, _, . and ~.
 func URI(s string) string {
 	var b strings.Builder
@@ -687,11 +731,16 @@ func URI(s string) string {
 // BranchRef is the REST path of a branch: its name in the URL's path each part percent-encoded, its / kept, so
 // a # or a % in it (fix#12) never names another ref (fix).
 func (r *Repo) BranchRef(branch string) string {
+	return "repos/" + r.Full + "/git/refs/heads/" + branchPath(branch)
+}
+
+// branchPath is a branch's name in a REST path: each part percent-encoded, its / kept.
+func branchPath(branch string) string {
 	parts := strings.Split(branch, "/")
 	for i, p := range parts {
 		parts[i] = URI(p)
 	}
-	return "repos/" + r.Full + "/git/refs/heads/" + strings.Join(parts, "/")
+	return strings.Join(parts, "/")
 }
 
 // DeleteBranch deletes an issue's branch on the remote, done with once its work is on into (the default branch,
