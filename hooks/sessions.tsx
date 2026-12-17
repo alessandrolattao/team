@@ -11,11 +11,15 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //     reaches the prompt box: cyan working, purple waiting on another agent, yellow waiting on the user,
 //     red stuck, none when done; and the name team role asked for, with /rename. Their rows are hidden.
 //   - a turn that starts means working; one that ends on an error, or a session silent for 20 minutes
-//     while it should be working, means stuck. A done session is left as it is: done is final. A wait
-//     recorded during a turn (`resume_to`: the one a woken session waited in, or one team comment wrote)
-//     shows from when the turn ends, unless a `team` command set a state after it. The error a turn ended on
-//     is read in the session's transcript, Claude Code's record of it: the usage limit, which the dispatcher
-//     does not tell the tech lead of, or an API error, which it does (readError).
+//     while it should be working, means stuck. An agent whose last stop left background work of its own in
+//     flight (the Stop hook's `background_tasks`) waits on it, never stuck for its silence. A done session is
+//     left as it is: done is final. A wait recorded during a turn (`resume_to`: the one a woken session waited
+//     in, or one team comment wrote) shows from when the turn ends, unless a `team` command set a state after
+//     it. The error a turn ended on is read in the session's transcript, Claude Code's record of it: the usage
+//     limit, which the dispatcher does not tell the tech lead of, or an API error, which it does (readError).
+//     An agent's turn that ended on the context limit ("Prompt is too long") is no error: the module compacts
+//     its session, as /compact does, and wakes it to go on (compactContext); a compaction that fails is stuck,
+//     saying why. A tech lead's context is left as it is.
 //   - a session started as a repository's tech lead that starts or resumes with no record of the plugin
 //     registers again (registerAgain), read from Claude Code's records of it, never from its conversation.
 //   - it writes `alive` every minute (the heartbeat the `team` commands and team hook revive read) and `idle`, when
@@ -101,6 +105,15 @@ const LIMIT_LONGEST_S = 5 * 60 * 60
 const ERROR_UNREAD = 'API error or usage limit'
 const USAGE_LIMIT = 'usage limit'
 const API_ERROR = 'API error'
+// The text of the API error a turn ends on when the conversation no longer fits the model's context, as Claude Code
+// records it in the transcript, with the error `invalid_request`.
+const PROMPT_TOO_LONG = 'Prompt is too long'
+// The detail of an agent whose turn ended on the context limit, until its session is compacted (compactContext).
+const COMPACTING = 'compacting its context'
+// The stuck detail of an agent whose compaction failed, before its reason.
+const CONTEXT_LIMIT = 'context limit reached: the compaction failed'
+// What an agent is woken with once its session is compacted.
+const COMPACTED_WAKE = 'Your context was compacted: go on where you stopped.'
 // An API error entry of the transcript stamped this close to the failure is the failure's own.
 const ERROR_ENTRY_S = 60
 // With no such entry this long after the failure, the cause is an API error.
@@ -174,6 +187,11 @@ const effort = atom({ plugin: 'team', key: 'effort' } as const, '')
 // Whether the module already started in this process: a reload keeps it, a new process (a restart, a resume)
 // starts without it.
 const loaded = atom({ plugin: 'team', key: 'loaded' } as const, false)
+// How much background work (shells, subagents, monitors, workflows) Claude Code said was in flight, running or
+// pending, at the last stop of an agent's turn: the Stop hook's `background_tasks`. A turn that starts sets it back to
+// none, and its stop records it again. A reload keeps it; a new process starts with none, the old one's work gone
+// with it.
+const background = atom({ plugin: 'team', key: 'background' } as const, 0)
 let lastEffort: string | undefined
 let updateCheckedAt = 0
 let isStartingUpdate = false
@@ -189,6 +207,9 @@ let isBusy = false
 // first prompt starts, and reach the session only after it acted; what is written to it goes into its
 // conversation as a note instead, which that turn's first request carries (submit).
 let entering = 0
+// An agent's session being compacted (compactContext): busy too, so nothing else is submitted to it meanwhile and
+// what is written to it goes in as a note, which the turn of the wake that follows carries.
+let isCompacting = false
 let isSyncing = false
 let isStartingDispatcher = false
 let dispatcherTriedAt = 0
@@ -235,9 +256,10 @@ function submit($: EngineInterface, text: string): Promise<PromptSubmitResult> {
   return sent
 }
 
-// Whether the session is busy: in a turn, or a prompt of the module's on its way to one (entering).
+// Whether the session is busy: in a turn, a prompt of the module's on its way to one (entering), or being compacted
+// (isCompacting).
 function isBusyNow(): boolean {
-  return isBusy || entering > 0
+  return isBusy || entering > 0 || isCompacting
 }
 
 async function rootOf($: EngineInterface): Promise<string> {
@@ -1495,9 +1517,18 @@ async function tick($: EngineInterface): Promise<void> {
     if (tickNumber % ALIVE_EVERY_TICKS === 0) {
       await writeText($, `${folder}/alive`, `${now}\n`)
       // An agent silent for 20 minutes while it should be working: stuck. Not a tech lead: waiting for the
-      // user or the team is its normal state, and a dead one turns red through the dispatcher.
+      // user or the team is its normal state, and a dead one turns red through the dispatcher. Nor an agent whose
+      // last stop left background work of its own in flight: it waits for that work, which wakes it.
       const idleSince = Number(await readText($, `${folder}/idle`))
-      if (role !== 'tech-lead' && !isBusyNow() && status.state === 'working' && idleSince > 0 && now - idleSince > STUCK_AFTER_S && (status.busy_until ?? 0) < now) {
+      if (
+        role !== 'tech-lead' &&
+        !isBusyNow() &&
+        status.state === 'working' &&
+        idleSince > 0 &&
+        now - idleSince > STUCK_AFTER_S &&
+        (status.busy_until ?? 0) < now &&
+        (await read($, background)) === 0
+      ) {
         await setState($, folder, 'stuck', `silent for ${age(idleSince, now)} with nothing to wait for`)
         status = await readStatus($, folder)
       }
@@ -1533,26 +1564,37 @@ async function tick($: EngineInterface): Promise<void> {
       }
     }
     if (!isBusyNow()) {
-      // A newer version installed on the account: the session reloads it, and these turns' work ends here:
-      // the new version's module delivers the wakes and applies the name and the color, so nothing is marked
-      // read by a module whose prompt never goes out. What fails there never keeps the session from its wakes
-      // and its color.
-      try {
-        if (await reloadIfBehind($, folder, status)) {
-          return
+      // An agent whose turn ended on the context limit is compacted first, then woken (compactContext): no reload
+      // and no other wake before, since no prompt fits its conversation until then.
+      const isCompactionDue = status.state === 'working' && status.detail === COMPACTING
+      if (!isCompactionDue) {
+        // A newer version installed on the account: the session reloads it, and these turns' work ends here:
+        // the new version's module delivers the wakes and applies the name and the color, so nothing is marked
+        // read by a module whose prompt never goes out. What fails there never keeps the session from its wakes
+        // and its color.
+        try {
+          if (await reloadIfBehind($, folder, status)) {
+            return
+          }
+        } catch (err) {
+          $.ui.log(`team: reload: ${String(err)}`)
         }
-      } catch (err) {
-        $.ui.log(`team: reload: ${String(err)}`)
-      }
-      // A done session is never woken: its work is over and it is about to go, so the lines waiting in `wake`
-      // are dropped. The usage limit's wake goes alone: what else waits reaches the turn it starts as a note.
-      if (status.state === 'done') {
-        await dropWakes($, folder)
-      } else if (!(await limitWake($, folder, now))) {
-        await wakeUp($, folder, role, status, now)
+        // A done session is never woken: its work is over and it is about to go, so the lines waiting in `wake`
+        // are dropped. The usage limit's wake goes alone: what else waits reaches the turn it starts as a note.
+        if (status.state === 'done') {
+          await dropWakes($, folder)
+        } else if (!(await limitWake($, folder, now))) {
+          await wakeUp($, folder, role, status, now)
+        }
       }
       await apply($, 'name', 'rename', await readText($, `${folder}/name`), nowMs)
       await apply($, 'color', 'color', COLORS[status.state ?? ''] ?? '', nowMs)
+      // The compaction waits, as a wake does, until the turn has been over for a few seconds, and for no turn that
+      // started meanwhile.
+      const idleSince = Number(await readText($, `${folder}/idle`))
+      if (isCompactionDue && idleSince > 0 && now - idleSince >= WAKE_QUIET_S && !isBusyNow()) {
+        void compactContext($, folder)
+      }
     } else if (role === 'tech-lead' || status.state !== 'done') {
       // In a turn, a session reads what is written to it at its next request, as a note: a tech lead what the
       // agents write, any other session the user's comments too. So does one whose wake's prompt is still on its
@@ -2056,6 +2098,18 @@ async function stoppedOnError($: EngineInterface): Promise<void> {
   await writeText($, `${folder}/limited`, `${Math.floor((await $.clock.now()) / 1000)}\n`)
 }
 
+// At the stop of a turn of an agent (a developer, reviewer, QA agent or spike), the background work Claude Code
+// says is in flight (the Stop hook's `background_tasks`), running or pending, recorded in `background`: while any
+// is, the agent waits on its own work, which wakes it, and its silence is no sign it is stuck (tick).
+async function noteBackground($: EngineInterface, tasks: readonly { status: string }[]): Promise<void> {
+  const role = await readText($, `${await folderOf($)}/role`)
+  if (role === '' || role === 'tech-lead') {
+    return
+  }
+  const inFlight = tasks.filter(task => task.status === 'running' || task.status === 'pending').length
+  await update($, background, () => inFlight)
+}
+
 // "2026-11-26T19:09:59.873694+01:00", as clessidra writes a time, in seconds: its fraction cut to milliseconds,
 // as every JavaScript engine reads it. NaN when it is no time.
 function secondsOf(time: string): number {
@@ -2165,10 +2219,30 @@ async function transcriptPart($: EngineInterface, atEnd: boolean): Promise<Trans
   }
 }
 
+// The text of a transcript entry's message: its content when that is a text, else its text blocks joined.
+function textOf(entry: TranscriptEntry): string {
+  const content = entry.message?.content
+  if (typeof content === 'string') {
+    return content
+  }
+  if (!Array.isArray(content)) {
+    return ''
+  }
+  return content
+    .map((block: unknown) => {
+      const { type, text } = (typeof block === 'object' && block !== null ? block : {}) as { type?: unknown; text?: unknown }
+      return type === 'text' && typeof text === 'string' ? text : ''
+    })
+    .join('')
+}
+
 // Tells apart the error a turn ended on (ERROR_UNREAD) from Claude Code's own record of it, the last assistant
 // entry of the transcript: an API error (`isApiErrorMessage`) stamped within ERROR_ENTRY_S of the failure (the
-// stuck state's since) is the failure's, `rate_limit` the usage limit, any other an API error. Not written yet,
-// it is read again at the next tick; still none ERROR_ENTRY_WAIT_S after the failure, it is an API error.
+// stuck state's since) is the failure's, `rate_limit` the usage limit, `invalid_request` on "Prompt is too long"
+// the context limit, any other an API error. Not written yet, it is read again at the next tick; still none
+// ERROR_ENTRY_WAIT_S after the failure, it is an API error. An agent that reached the context limit is working
+// again, its session to be compacted (compactContext); a tech lead's context is Claude Code's and the account's,
+// left as it is: an API error.
 async function readError($: EngineInterface, folder: string): Promise<void> {
   const status = await readStatus($, folder)
   if (status.state !== 'stuck' || status.detail !== ERROR_UNREAD) {
@@ -2178,11 +2252,49 @@ async function readError($: EngineInterface, folder: string): Promise<void> {
   const last = (await transcriptPart($, true)).filter(entry => entry.type === 'assistant').pop()
   const stamped = Math.floor(Date.parse(last?.timestamp ?? '') / 1000)
   if (last?.isApiErrorMessage === true && Math.abs(stamped - failed) <= ERROR_ENTRY_S) {
+    const isContextLimit = last.error === 'invalid_request' && textOf(last).startsWith(PROMPT_TOO_LONG)
+    if (isContextLimit && (await readText($, `${folder}/role`)) !== 'tech-lead') {
+      await setState($, folder, 'working', COMPACTING)
+      return
+    }
     await setState($, folder, 'stuck', last.error === 'rate_limit' ? USAGE_LIMIT : API_ERROR)
     return
   }
   if (Math.floor((await $.clock.now()) / 1000) - failed >= ERROR_ENTRY_WAIT_S) {
     await setState($, folder, 'stuck', API_ERROR)
+  }
+}
+
+// Compacts the session of an agent whose turn ended on the context limit (COMPACTING, readError), as /compact does,
+// whatever the account's auto-compact setting, which the plugin never changes; then wakes it to go on where it
+// stopped. A compaction that fails, or that a hook vetoes, leaves it stuck, saying why. A `team` command or the user
+// that moved the agent meanwhile has the last word: no wake. Meanwhile the session counts as busy (isCompacting).
+async function compactContext($: EngineInterface, folder: string): Promise<void> {
+  isCompacting = true
+  try {
+    let failure = ''
+    try {
+      const result = await $.session.compact()
+      if (result.skip !== undefined) {
+        failure = result.skip
+      }
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err)
+    }
+    const status = await readStatus($, folder)
+    if (status.state !== 'working' || status.detail !== COMPACTING) {
+      return
+    }
+    if (failure !== '') {
+      await setState($, folder, 'stuck', `${CONTEXT_LIMIT} (${firstLine(failure) || 'no reason given'})`)
+      return
+    }
+    await setState($, folder, 'working', TURN_DETAIL)
+    void submit($, COMPACTED_WAKE).catch(err => $.ui.log(`team: ${String(err)}`))
+  } catch (err) {
+    $.ui.log(`team: compact: ${String(err)}`)
+  } finally {
+    isCompacting = false
   }
 }
 
@@ -2299,6 +2411,16 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       isBusy = true
       await markTurn($, true)
+      // The background work recorded at the last stop: this turn's stop records it again.
+      await update($, background, () => 0).catch(err => $.ui.log(`team: background: ${String(err)}`))
+    }
+    return next(e)
+  })
+
+  // The main loop's stop, never a subagent's: the background work still in flight (noteBackground).
+  on('classic.Stop', async ($, e, next) => {
+    if (e.agent_id === undefined) {
+      await noteBackground($, e.background_tasks ?? []).catch(err => $.ui.log(`team: background: ${String(err)}`))
     }
     return next(e)
   })

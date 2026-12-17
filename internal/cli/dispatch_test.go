@@ -82,6 +82,7 @@ func TestCauseOf(t *testing.T) {
 		{"b", "waits for a permission: /home/u/.ssh/config", "waits for a permission"},
 		{"a", "silent for 20m with nothing to wait for", "silent for 20m with nothing to wait for"},
 		{"a", "session ended", "session ended"},
+		{"a", "context limit reached: the compaction failed (no summary)", "context limit reached: the compaction failed (no summary)"},
 	} {
 		if got := causeOf(c.id, c.detail); got != c.want {
 			t.Errorf("causeOf(%s, %q) = %q, want %q", c.id, c.detail, got, c.want)

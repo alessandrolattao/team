@@ -141,6 +141,7 @@ declare module 'claude-code' {
     // carried ('' before the first), for the board's summary and the developer's.
     // dev: a developer session's pane.
     // loaded: true once the module started in this process; a reload keeps it, a new process starts without it.
-    team: { board: Shaped<Board>; dev: Shaped<Dev>; latest: string; model: string; effort: string; loaded: boolean }
+    // background: how much background work Claude Code said was in flight at the last stop of an agent's turn.
+    team: { board: Shaped<Board>; dev: Shaped<Dev>; latest: string; model: string; effort: string; loaded: boolean; background: number }
   }
 }
