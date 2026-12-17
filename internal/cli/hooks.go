@@ -496,16 +496,22 @@ func hookSessionBlocked(io run.IO, args []string) error {
 	return nil
 }
 
+// roleFiles names a brief of the plugin's folder and the rules every brief shares, which its launch put in it
+// (brief): what an agent but the tech lead reads again after a compaction, a restart or a reload in place.
+func roleFiles(plugin, brief string) string {
+	return filepath.Join(plugin, "briefs", brief) + " and " + filepath.Join(plugin, "briefs", "common.md")
+}
+
 // permissionWait starts the stuck detail of an agent stopped on a permission prompt, what it asks after it.
 const permissionWait = "waits for a permission: "
 
 // hookCompacted is the SessionStart hook of a compaction, Claude Code's own (automatic, or /compact) and the
 // hooks module's ($.session.compact(), on an agent whose turn ended on the context limit): it points a team
 // session back to its role file in the plugin's folder, the tech lead's skill or the brief the others were
-// launched with, as the reload after an update does, and names each placeholder of that brief with the value its
-// launch filled it with, as the session's folder records them (keepFill). The tech lead's skill has none: its
-// pointer names the file only. A session outside the team gets nothing. What it prints is the hook's
-// additionalContext, a pointer, never the file itself.
+// launched with, with the rules every brief shares (briefs/common.md), as the reload after an update does, and
+// names each placeholder of that brief with the value its launch filled it with, as the session's folder records
+// them (keepFill). The tech lead's skill has none: its pointer names the file only. A session outside the team
+// gets nothing. What it prints is the hook's additionalContext, a pointer, never the file itself.
 //
 //	team hook compacted <plugin folder>   (hook payload on stdin)
 func hookCompacted(io run.IO, args []string) error {
@@ -517,24 +523,24 @@ func hookCompacted(io run.IO, args []string) error {
 	if !ok {
 		return nil
 	}
-	var file string
+	var text string
 	switch p.role {
 	case "tech-lead":
-		file = filepath.Join(plugin, "skills", "tech-lead", "SKILL.md")
+		text = "read " + filepath.Join(plugin, "skills", "tech-lead", "SKILL.md") + " again now, whole, and follow it from here on"
 	case "review":
-		file = filepath.Join(plugin, "briefs", "reviewer.md")
+		text = "read " + roleFiles(plugin, "reviewer.md") + " again now, whole, and follow them from here on"
 	case "dev", "qa", "spike":
-		file = filepath.Join(plugin, "briefs", p.role+".md")
+		text = "read " + roleFiles(plugin, p.role+".md") + " again now, whole, and follow them from here on"
 	default:
 		return nil
 	}
-	text := "Your context was compacted: read " + file + " again now, whole, and follow it from here on"
+	text = "Your context was compacted: " + text
 	if filled, err := ojson.Parse([]byte(fsx.Read(state.File(p.sid, "placeholders")))); err == nil && len(filled.Keys()) > 0 {
 		values := make([]string, 0, len(filled.Keys()))
 		for _, k := range filled.Keys() {
 			values = append(values, "{{"+k+"}} is "+filled.String(k))
 		}
-		text += " (its {{...}} placeholders stand for these values: " + strings.Join(values, "; ") + ")"
+		text += " (their {{...}} placeholders stand for these values: " + strings.Join(values, "; ") + ")"
 	}
 	text += ". Then go on from where you were."
 	specific := ojson.New()

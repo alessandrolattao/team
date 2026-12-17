@@ -54,3 +54,33 @@ func TestBriefRecordsItsPlaceholders(t *testing.T) {
 		}
 	}
 }
+
+// brief puts the rules every brief shares right after the brief's first paragraph, its role, and before the
+// role's own rules; they name no placeholder, so a brief records only its own.
+func TestBriefSharesTheCommonRulesAfterItsRole(t *testing.T) {
+	common, err := team.Brief("common.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	common = strings.TrimRight(common, "\n")
+	if strings.Contains(common, "{{") {
+		t.Fatal("common.md names a placeholder")
+	}
+	for _, file := range []string{"dev.md", "reviewer.md", "qa.md", "spike.md"} {
+		template, err := team.Brief(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		role, rest, ok := strings.Cut(template, "\n\n")
+		if !ok {
+			t.Fatalf("%s has a single paragraph", file)
+		}
+		text, _, err := brief(file, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := role + "\n\n" + common + "\n\n" + strings.TrimRight(rest, "\n"); text != want {
+			t.Errorf("%s: the shared rules are not right after its role:\n%s", file, text)
+		}
+	}
+}

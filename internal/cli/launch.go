@@ -158,12 +158,19 @@ func startedOf(a *ojson.Object) any {
 
 // brief is a brief of the plugin with its placeholders filled, and what filled them: each placeholder the brief
 // names and its value, in the order the brief first names them, which the launch records in the session's folder
-// (keepFill).
+// (keepFill). The rules every brief shares, briefs/common.md, come right after the brief's first paragraph, its
+// role: they name no placeholder.
 func brief(file string, fill map[string]string) (string, *ojson.Object, error) {
 	text, err := team.Brief(file)
 	if err != nil {
 		return "", nil, err
 	}
+	common, err := team.Brief("common.md")
+	if err != nil {
+		return "", nil, err
+	}
+	role, rest, _ := strings.Cut(text, "\n\n")
+	text = role + "\n\n" + strings.TrimRight(common, "\n") + "\n\n" + rest
 	var named []string
 	for k := range fill {
 		if strings.Contains(text, "{{"+k+"}}") {
@@ -603,7 +610,7 @@ func spikeSlug(topic string) string {
 // spike starts a spike for a tech lead: a read-only background session "<repo> · spike · <topic>", for a
 // technical analysis or an opinion the user asked for. It writes its report to a file; this command waits for
 // the session to end and prints the report. Run it with the Bash tool in the background: its end wakes you
-// with the report.
+// with the report. The question comes last in the spike's brief, inside <question> tags.
 //
 //	team spike [--fable] "<topic>" [minutes] <<'EOF'
 //	<the question: what to find out, what is already known or decided, what the user wants back>
@@ -673,7 +680,8 @@ func spike(io run.IO, args []string) error {
 	if err != nil {
 		return io.Fail(1, err.Error())
 	}
-	text += "\n\n" + question
+	// The question last, inside <question> tags, as the brief says.
+	text += "\n\n<question>\n" + question + "\n</question>"
 	full, _ := launch(io, r.Full, r.Root, name, text, model)
 	if full == "" {
 		return run.Exit(1)

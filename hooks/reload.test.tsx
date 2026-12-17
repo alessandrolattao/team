@@ -240,7 +240,7 @@ test('loaded by a reload to its version, the session is told to read its role\'s
   await $.session.start(START)
   expect(prompts.length).toBe(1)
   expect(prompts[0]).toMatch(
-    /^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\. Your role's rules may have changed: read \S+\/briefs\/dev\.md again now, whole, and follow it from here on/,
+    /^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\. Your role's rules may have changed: read (\S+)\/briefs\/dev\.md and \1\/briefs\/common\.md again now, whole, and follow them from here on \(their/,
   )
   expect(prompts[0]).toMatch(/Then go on from where you were\. If you are waiting for something \(another agent, the checkout, CI\), declare it with team status <others\|working>/)
   // What only a restart needs: its background commands and subagents go on.
@@ -261,7 +261,9 @@ test('a tech lead reloaded is told to read its skill again and to ask the user i
 
   await $.session.start(START)
   expect(prompts.length).toBe(1)
-  expect(prompts[0]).toMatch(/read \S+\/skills\/tech-lead\/SKILL\.md again now, whole/)
+  expect(prompts[0]).toMatch(/read \S+\/skills\/tech-lead\/SKILL\.md again now, whole, and follow it from here on/)
+  // The rules every brief shares are the agents', not the tech lead's.
+  expect(prompts[0]).not.toContain('common.md')
   expect(prompts[0]).toMatch(/Then go on from where you were\. If you were waiting for the user's answer, end your turn with that question again, whole, with its options, in its last line\.$/)
 })
 
@@ -343,7 +345,7 @@ for (const [how, install, error] of [
     const [opening, ...rest] = (prompts[0] ?? '').split('\n')
     expect(opening).toMatch(new RegExp(`^team could not be installed: ${error}\\. Run sh ${literally(root)}/install\\.sh before you follow the rules\\.$`))
     // The rest of the prompt, as without the error.
-    expect(rest.join('\n')).toMatch(/^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\. Your role's rules may have changed: read \S+\/briefs\/dev\.md again now/)
+    expect(rest.join('\n')).toMatch(/^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\. Your role's rules may have changed: read (\S+)\/briefs\/dev\.md and \1\/briefs\/common\.md again now/)
   })
 }
 

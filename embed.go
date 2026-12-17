@@ -7,7 +7,8 @@ import (
 	"encoding/json"
 )
 
-// Briefs are briefs/<role>.md, read as briefs/dev.md, briefs/qa.md, briefs/reviewer.md and briefs/spike.md.
+// Briefs are briefs/<role>.md, read as briefs/dev.md, briefs/qa.md, briefs/reviewer.md and briefs/spike.md, and
+// briefs/common.md, the rules every brief shares.
 //
 //go:embed briefs/*.md
 var Briefs embed.FS
@@ -15,7 +16,7 @@ var Briefs embed.FS
 //go:embed .claude-plugin/plugin.json
 var manifest []byte
 
-// Brief returns the brief of that file name (dev.md, qa.md, reviewer.md, spike.md).
+// Brief returns the brief of that file name (dev.md, qa.md, reviewer.md, spike.md, common.md).
 func Brief(name string) (string, error) {
 	b, err := Briefs.ReadFile("briefs/" + name)
 	return string(b), err

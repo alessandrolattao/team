@@ -1439,16 +1439,18 @@ async function reload($: EngineInterface, folder: string): Promise<void> {
 }
 
 // What the session is told once it reloaded the plugin: today's restart prompt (team update) less what
-// only a restart needs, since its background commands and subagents go on.
+// only a restart needs, since its background commands and subagents go on. An agent but the tech lead reads
+// its brief again with the rules every brief shares, briefs/common.md, which its launch put in it.
 function reloadedText(root: string, version: string, role: string): string {
-  const told = role === 'tech-lead' ? `${root}/skills/tech-lead/SKILL.md` : `${root}/briefs/${role === 'review' ? 'reviewer' : role}.md`
+  const lead = role === 'tech-lead'
+  const told = lead ? `${root}/skills/tech-lead/SKILL.md` : `${root}/briefs/${role === 'review' ? 'reviewer' : role}.md and ${root}/briefs/common.md`
   const waiting =
-    role === 'tech-lead'
+    lead
       ? "If you were waiting for the user's answer, end your turn with that question again, whole, with its options, in its last line."
       : role === 'spike'
         ? 'Go on with your analysis.'
         : `If you are waiting for something (another agent, the checkout, CI), declare it with team status <others|working> "<what you wait for>" [--for <minutes>] and end your turn.`
-  return `The team plugin was updated to ${version} and this session reloaded it in place. Your role's rules may have changed: read ${told} again now, whole, and follow it from here on (its {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. ${waiting}`
+  return `The team plugin was updated to ${version} and this session reloaded it in place. Your role's rules may have changed: read ${told} again now, whole, and follow ${lead ? 'it' : 'them'} from here on (${lead ? 'its' : 'their'} {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. ${waiting}`
 }
 
 // The plugin's `team` for this version, installed as its SessionStart hook installs it (install.sh --if-needed),

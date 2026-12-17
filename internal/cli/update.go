@@ -268,18 +268,19 @@ func (u *updater) look(id string) bool {
 		_ = clock.Sleep(u.io.Context(), time.Second) // as sleep 1: a signal ends the command
 	}
 	var told, waiting string
+	follow, whose := "it", "its"
 	switch role {
 	case "tech-lead":
 		told = filepath.Join(plugin, "skills", "tech-lead", "SKILL.md")
 		// Only a tech lead starts subagents (the others are started with the Agent tool denied).
 		waiting = "Subagents you started with the Agent tool before the restart may have been stopped: if a hand-back you wait for does not come, start that subagent again. If you were waiting for the user's answer, end your turn with that question again, whole, with its options, in its last line."
 	case "spike":
-		told = filepath.Join(plugin, "briefs", "spike.md")
+		told, follow, whose = roleFiles(plugin, "spike.md"), "them", "their"
 		waiting = "Go on with your analysis."
 	default:
-		told = filepath.Join(plugin, "briefs", role+".md")
+		told, follow, whose = roleFiles(plugin, role+".md"), "them", "their"
 		if role == "review" {
-			told = filepath.Join(plugin, "briefs", "reviewer.md")
+			told = roleFiles(plugin, "reviewer.md")
 		}
 		waiting = `If you are waiting for something (another agent, the checkout, CI), declare it with team status <others|working> "<what you wait for>" [--for <minutes>] and end your turn.`
 	}
@@ -287,7 +288,7 @@ func (u *updater) look(id string) bool {
 	if queued(id) {
 		waiting += " You are in the queue for the main checkout: run team checkout-scheduler checkout-request --minutes N now, N your estimate of how long you hold it (GRANTED when it is free, QUEUED otherwise)."
 	}
-	prompt := "The team plugin was updated to " + filepath.Base(plugin) + " and this session was restarted to load it. Your role's rules may have changed: read " + told + " again now, whole, and follow it from here on (its {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. Commands you started in the background before the restart (a `team main-ci --wait`, a spike's wait) keep running and their end still reaches you: do not start them again. " + waiting
+	prompt := "The team plugin was updated to " + filepath.Base(plugin) + " and this session was restarted to load it. Your role's rules may have changed: read " + told + " again now, whole, and follow " + follow + " from here on (" + whose + " {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. Commands you started in the background before the restart (a `team main-ci --wait`, a spike's wait) keep running and their end still reaches you: do not start them again. " + waiting
 	var said bytes.Buffer
 	c := u.as(cfg, dir)
 	c.Stdout, c.Stderr = &said, &said

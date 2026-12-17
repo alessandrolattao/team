@@ -1749,7 +1749,7 @@ ok "its role, issue, branch and the head it reads" "$(st "$REV" role) $(st "$REV
 ok "its stage on the board: code review" "$(st "$REV" stage)" "code review"
 ok "with the time taken just before its launch, and no place: it never takes the checkout" "$(st "$REV" started | grep -c -E '^[0-9]{10}$') [$(st "$REV" place)]" "1 []"
 ok "the request is taken" "$(cut -f1 "$R/review/42")" "reviewing"
-ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$REV")" "Your context was compacted: read $W/briefs/reviewer.md again now, whole, and follow it from here on (its {{...}} placeholders stand for these values: {{ISSUE}} is 42; {{REPO}} is test/repo; {{BRANCH}} is 42-feature; {{HEAD}} is $reviewed; {{ROOT}} is $ROOT; {{REMOTE}} is origin; {{BASE}} is main; {{ORIGIN}} is origin)$go_on"
+ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$REV")" "Your context was compacted: read $W/briefs/reviewer.md and $W/briefs/common.md again now, whole, and follow them from here on (their {{...}} placeholders stand for these values: {{ISSUE}} is 42; {{REPO}} is test/repo; {{BRANCH}} is 42-feature; {{HEAD}} is $reviewed; {{ROOT}} is $ROOT; {{REMOTE}} is origin; {{BASE}} is main; {{ORIGIN}} is origin)$go_on"
 date +%s >"$S/$REV/alive"
 printf '130\t%s\ttester\t42\thttps://x/42#c130\t-\t**tech lead → review #42**\tleggi anche il README\n' "$(($(date +%s) + 5))" >"$G/repo-comments.tsv"
 (cd "$ROOT" && team dispatch >/dev/null 2>&1)
@@ -2323,7 +2323,7 @@ ok "going on: working again" "$(st "$DEV" state)" "working"
 echo "== team hook compacted: after a compaction, a team session is pointed back to its role file"
 ok "the SessionStart hook of a compaction runs it, with the plugin's folder" "$(jq -r '.hooks.SessionStart[] | select(.matcher == "compact") | .hooks[] | "\(.type) \(.command) \(.async // false)"' "$W/hooks/hooks.json")" 'command team hook compacted "${CLAUDE_PLUGIN_ROOT}" false'
 ok "a tech lead: its skill, with no placeholder to name" "$(compacted "$TL1")" "Your context was compacted: read $W/skills/tech-lead/SKILL.md again now, whole, and follow it from here on$go_on"
-ok "a developer with no record of its brief's values (one launched before they were recorded): its brief alone" "$([ -f "$S/$DEV/placeholders" ] && echo recorded || echo none) | $(compacted "$DEV")" "none | Your context was compacted: read $W/briefs/dev.md again now, whole, and follow it from here on$go_on"
+ok "a developer with no record of its brief's values (one launched before they were recorded): its brief alone" "$([ -f "$S/$DEV/placeholders" ] && echo recorded || echo none) | $(compacted "$DEV")" "none | Your context was compacted: read $W/briefs/dev.md and $W/briefs/common.md again now, whole, and follow them from here on$go_on"
 out=$(printf '{"session_id":"%s","source":"compact"}' 99999999-0000-0000-0000-000000000377 | team hook compacted "$W" 2>&1); code=$?
 ok "a session that is no team session: nothing" "$code [$out]" "0 []"
 out=$(printf '{"source":"compact"}' | team hook compacted "$W" 2>&1); code=$?
@@ -2471,7 +2471,8 @@ ok "the session starts there" "$(cat "$S/$NEW/cwd" 2>/dev/null)" "$WT/44-new-thi
 ok "nothing of it under the main checkout's tree" "$(find "$ROOT" -path "$ROOT/.git" -prune -o -name '44-new-thing*' -print | wc -l | tr -d ' ')" "0"
 ok "the brief names the issue" "$(grep -c 'You are the developer of issue #44 of test/repo' "$T/claude.log")" "1"
 ok "and that worktree" "$(grep -c "in the worktree \`$WT/44-new-thing\`" "$T/claude.log")" "1"
-ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$NEW")" "Your context was compacted: read $W/briefs/dev.md again now, whole, and follow it from here on (its {{...}} placeholders stand for these values: {{ISSUE}} is 44; {{REPO}} is test/repo; {{BRANCH}} is 44-new-thing; {{WORKTREE}} is $WT/44-new-thing; {{ROOT}} is $ROOT)$go_on"
+ok "the rules every brief shares come right after its role, before its own" "$(grep -A2 'You are the developer of issue #44 of test/repo' "$T/claude.log" | sed -n 3p) | $(awk '/You are the developer of issue #44 of test\/repo/ { on = 1 } on && /--bg/ && !/You are the developer/ { on = 0 } on && /^## /' "$T/claude.log" | tr '\n' '|')" "## Rules every agent of the team follows | ## Rules every agent of the team follows|## Standing rules|## Steps|## Old names|"
+ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$NEW")" "Your context was compacted: read $W/briefs/dev.md and $W/briefs/common.md again now, whole, and follow them from here on (their {{...}} placeholders stand for these values: {{ISSUE}} is 44; {{REPO}} is test/repo; {{BRANCH}} is 44-new-thing; {{WORKTREE}} is $WT/44-new-thing; {{ROOT}} is $ROOT)$go_on"
 team dispatch >/dev/null 2>&1
 ok "the next minute it is not started again" "$(grep -c -- '--name repo · dev #44' "$T/claude.log")" "1"
 CLAUDE_CODE_SESSION_ID=$NEW team stage testing >/dev/null
@@ -2516,7 +2517,7 @@ ok "the request is taken" "$(cut -f1 "$R/qa/42")" "testing"
 ok "its role, issue, branch and its stage on the board" "$(st "$QA" role) $(st "$QA" issue) $(st "$QA" branch) $(st "$QA" stage)" "qa 42 42-feature QA"
 ok "with the time taken just before its launch" "$(st "$QA" started | grep -c -E '^[0-9]{10}$')" "1"
 ok "no place before it takes the lock" "$(st "$QA" place)" ""
-ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$QA")" "Your context was compacted: read $W/briefs/qa.md again now, whole, and follow it from here on (its {{...}} placeholders stand for these values: {{ISSUE}} is 42; {{REPO}} is test/repo; {{BRANCH}} is 42-feature; {{REMOTE}} is origin; {{BASE}} is main; {{ROOT}} is $ROOT)$go_on"
+ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted "$QA")" "Your context was compacted: read $W/briefs/qa.md and $W/briefs/common.md again now, whole, and follow them from here on (their {{...}} placeholders stand for these values: {{ISSUE}} is 42; {{REPO}} is test/repo; {{BRANCH}} is 42-feature; {{REMOTE}} is origin; {{BASE}} is main; {{ROOT}} is $ROOT)$go_on"
 team dispatch >/dev/null 2>&1
 ok "not started twice" "$(grep -c -- '--name repo · qa #42' "$T/claude.log")" "1"
 
@@ -2534,8 +2535,9 @@ kill "$spk" 2>/dev/null
 spk=""
 ok "a spike runs on the account's default model, with no subagents" "$(grep -c -- '--bg --model default --disallowedTools Agent --name' "$T/claude.log")" "1"
 report=$(jq -r '.REPORT // ""' "$S/abcd1234-0000-0000-0000-000000000001/placeholders" 2>/dev/null)
+ok "its question comes last, inside question tags" "$(grep -A2 -x '<question>' "$T/claude.log" | tr '\n' '|')" "<question>|Perché la CI è instabile?|</question>|"
 ok "its report is recorded, as its brief was filled" "$(case "$report" in "$T/data/team/spikes/test_repo/"*-flaky-ci.md) echo yes ;; *) echo "no: $report" ;; esac)" "yes"
-ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted abcd1234-0000-0000-0000-000000000001)" "Your context was compacted: read $W/briefs/spike.md again now, whole, and follow it from here on (its {{...}} placeholders stand for these values: {{REPO}} is test/repo; {{TECH_LEAD}} is tech lead; {{BASE}} is main; {{REMOTE}} is origin; {{REPORT}} is $report)$go_on"
+ok "after a compaction it is pointed back to its brief, each placeholder named with the value its launch gave it" "$(compacted abcd1234-0000-0000-0000-000000000001)" "Your context was compacted: read $W/briefs/spike.md and $W/briefs/common.md again now, whole, and follow them from here on (their {{...}} placeholders stand for these values: {{REPO}} is test/repo; {{TECH_LEAD}} is tech lead; {{BASE}} is main; {{REMOTE}} is origin; {{REPORT}} is $report)$go_on"
 : >"$T/claude.log"
 echo "Quale libreria per le mappe?" | CLAUDE_CODE_SESSION_ID=$TL1 team spike --fable "map library" 1 >/dev/null 2>&1 &
 spk=$!
@@ -4585,14 +4587,14 @@ until grep -q ': backgrounded' "$ulog" || [ "$n" -ge 100 ]; do
 	n=$((n + 1))
 done
 ok "that session alone restarts" "$(grep -o -e "--resume [^ ]* " "$T/claude.log" | cut -d' ' -f2 | tr '\n' ' ')" "$DEV2 "
-ok "on the newest version installed, with the restart's prompt" "$(grep -c -- "--bg --resume $DEV2 The team plugin was updated to 9.9.9 and this session was restarted to load it. Your role's rules may have changed: read [^ ]*/briefs/dev.md again" "$T/claude.log")" "1"
+ok "on the newest version installed, with the restart's prompt" "$(grep -c -- "--bg --resume $DEV2 The team plugin was updated to 9.9.9 and this session was restarted to load it. Your role's rules may have changed: read [^ ]*/briefs/dev.md and [^ ]*/briefs/common.md again now, whole, and follow them" "$T/claude.log")" "1"
 ok "the update's log says so, after what it held" "$(head -1 "$ulog") | $(grep -c ' repo · dev #43 · in progress · Title 43: its reload failed, it restarts$' "$ulog") | $(grep -c '^repo · dev #43 · in progress · Title 43: backgrounded' "$ulog")" "an earlier update's line | 1 | 1"
 # Rolled back from 9.9.11 to 9.9.9: Claude Code left 9.9.11's folder behind, marked .orphaned_at.
 ln -s "$T/releases/9.9.11" "$CACHE/9.9.11"
 date +%s >"$CACHE/9.9.11/.orphaned_at"
 : >"$T/claude.log"
 UPDATE_QUIET=0 UPDATE_GONE=1 team update restart "$DEV2" --now >/dev/null 2>&1
-ok "a newer folder marked .orphaned_at is not installed: the restart is on the newest one without the mark" "$(grep -c -- "--bg --resume $DEV2 The team plugin was updated to 9.9.9 and this session was restarted to load it. Your role's rules may have changed: read $CACHE/9.9.9/briefs/dev.md again" "$T/claude.log") $(grep -c '9\.9\.11' "$T/claude.log")" "1 0"
+ok "a newer folder marked .orphaned_at is not installed: the restart is on the newest one without the mark" "$(grep -c -- "--bg --resume $DEV2 The team plugin was updated to 9.9.9 and this session was restarted to load it. Your role's rules may have changed: read $CACHE/9.9.9/briefs/dev.md and $CACHE/9.9.9/briefs/common.md again" "$T/claude.log") $(grep -c '9\.9\.11' "$T/claude.log")" "1 0"
 rm -f "$CACHE/9.9.11/.orphaned_at" "$CACHE/9.9.11"
 rm -f "$S/$DEV2/version"
 

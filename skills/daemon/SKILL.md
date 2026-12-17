@@ -1,6 +1,6 @@
 ---
 name: daemon
-description: "Starts, stops or shows the team's daemon on this machine, for every repository: this machine in the cluster of the team's machines, the scheduler that places the ready issues on them, and each repository's cycle here (the comments to the sessions, the board's summary). A user service runs it, at login and with no Claude Code session open; a tech lead on this machine keeps it running, and one stopped here stays stopped until started again."
+description: "Starts, stops or shows the team's daemon on this machine, which serves every repository here: it keeps the machine in the team's cluster, runs the scheduler that places the ready issues, and wakes the sessions with their comments. Use to start it again after a stop, to stop it, or to check it."
 argument-hint: "[start|stop|status]"
 disable-model-invocation: true
 ---
