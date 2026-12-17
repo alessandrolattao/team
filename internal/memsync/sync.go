@@ -103,9 +103,11 @@ type Syncer struct {
 	last    map[string]time.Time // path -> its last change
 	waiting map[string]bool      // path -> a send waits for it to be quiet
 
-	workMu sync.Mutex
-	closed bool           // Close has started: no work starts
-	work   sync.WaitGroup // the work under way in goroutines of the sync's own, which Close waits for
+	workMu  sync.Mutex
+	closed  bool           // Close has started: no work starts
+	work    sync.WaitGroup // the work under way in goroutines of the sync's own, which Close waits for
+	running int            // those goroutines running now
+	started int            // those goroutines started so far
 }
 
 // New is the memory sync, its index read from cfg.Path.
@@ -136,7 +138,23 @@ func (s *Syncer) spawn(f func()) {
 	if s.closed {
 		return
 	}
-	s.work.Go(f)
+	s.running++
+	s.started++
+	s.work.Go(func() {
+		defer func() {
+			s.workMu.Lock()
+			s.running--
+			s.workMu.Unlock()
+		}()
+		f()
+	})
+}
+
+// inFlight is how many goroutines of the sync's own are running now, and how many it started so far.
+func (s *Syncer) inFlight() (running, started int) {
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+	return s.running, s.started
 }
 
 // projectsOf is an account's projects folder.

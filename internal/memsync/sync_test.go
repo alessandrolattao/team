@@ -82,7 +82,12 @@ func (p *pair) isOnline() bool {
 	return p.online
 }
 
+// setOnline makes the machines see each other or not. Going offline, it first waits for their work under way: what
+// a test does while they are apart meets no send of before.
 func (p *pair) setOnline(on bool) {
+	if !on {
+		p.idle()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.online = on
@@ -139,6 +144,21 @@ func (p *pair) read(id, name string) string {
 		return "-"
 	}
 	return string(b)
+}
+
+// idle waits until neither machine's sync has work of its own running: none running on either, and none started on
+// either while that was read, so that work one hands the other meanwhile is not missed.
+func (p *pair) idle() {
+	p.t.Helper()
+	p.eventually("no sync work running", func() bool {
+		_, a0 := p.by["PA"].inFlight()
+		_, b0 := p.by["PB"].inFlight()
+		ra, _ := p.by["PA"].inFlight()
+		rb, _ := p.by["PB"].inFlight()
+		_, a1 := p.by["PA"].inFlight()
+		_, b1 := p.by["PB"].inFlight()
+		return ra == 0 && rb == 0 && a0 == a1 && b0 == b1
+	})
 }
 
 // eventually waits until cond holds, at most 5 seconds.
