@@ -695,23 +695,29 @@ func workflowsOf(res proc.Result) (has, ok bool) {
 
 // RequiresChecks tells whether merging into the branch requires a status check: one named by a
 // required_status_checks rule of the rulesets that apply to it (rules/branches/<branch>: every active one, the
-// repository's and its organization's alike), or by its branch protection (branches/<branch>:
-// protection.required_status_checks). ok is false when either cannot be read.
+// repository's and its organization's alike, and none on a plan with no rulesets: rulesOf), or by its branch
+// protection (branches/<branch>: protection.required_status_checks). ok is false when either cannot be read.
 func (r *Repo) RequiresChecks(branch string) (requires, ok bool) {
 	at := "repos/" + r.Full + "/"
-	for _, call := range [][]string{
-		{"api", "--paginate", at + "rules/branches/" + branchPath(branch), "--jq", `.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context`},
-		{"api", at + "branches/" + branchPath(branch), "--jq", `.protection.required_status_checks | .contexts[]?, .checks[]?.context`},
-	} {
-		res := gh.Run(r.IO.Cwd, call...)
-		if !res.OK() {
-			return false, false
-		}
-		if strings.TrimSpace(res.Stdout) != "" {
-			return true, true
-		}
+	if requires, ok = rulesOf(gh.Run(r.IO.Cwd, "api", "--paginate", at+"rules/branches/"+branchPath(branch), "--jq", `.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context`)); requires || !ok {
+		return requires, ok
 	}
-	return false, true
+	res := gh.Run(r.IO.Cwd, "api", at+"branches/"+branchPath(branch), "--jq", `.protection.required_status_checks | .contexts[]?, .checks[]?.context`)
+	if !res.OK() {
+		return false, false
+	}
+	return strings.TrimSpace(res.Stdout) != "", true
+}
+
+// rulesOf is what the rules API answered for a branch, the checks its rulesets' required_status_checks rules name
+// one per line: requires names one. On a private repository whose plan has no rulesets GitHub answers 403 asking
+// for an upgrade (gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)),
+// and none applies. Any other failure, another 403 among them, is not ok.
+func rulesOf(res proc.Result) (requires, ok bool) {
+	if !res.OK() {
+		return false, strings.Contains(res.Stderr, "Upgrade to GitHub Pro or make this repository public") && strings.Contains(res.Stderr, "(HTTP 403)")
+	}
+	return strings.TrimSpace(res.Stdout) != "", true
 }
 
 // URI is the text percent-encoded as jq's @uri does: every byte but A-Z, a-z, 0-9, -, _, . and ~.

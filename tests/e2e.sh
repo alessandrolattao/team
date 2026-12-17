@@ -254,9 +254,15 @@ case "$*" in
 	[ ! -f "$G/no-workflow-92" ] || { echo '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 	J='[{"name":"README.md","type":"file"},{"name":"ci.yml","type":"file"}]' answer "$@" ;;
 # The rules of the rulesets that apply to main, through the caller's --jq filter: one that requires no check, and with
-# required-rule one that requires the check ci; with rules-broken they cannot be read.
+# required-rule one that requires the check ci; with rules-broken they cannot be read; with rules-upgrade GitHub
+# answers what it answers on a private repository of a plan with no rulesets (403, asking for an upgrade).
 "api --paginate repos/test/repo/rules/branches/main --jq "*)
 	[ ! -f "$G/rules-broken" ] || { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
+	[ ! -f "$G/rules-upgrade" ] || {
+		echo '{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"}'
+		echo "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)" >&2
+		exit 1
+	}
 	J='[{"type":"deletion"}]'
 	[ ! -f "$G/required-rule" ] || J='[{"type":"deletion"},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"ci"}]}}]'
 	answer "$@" ;;
@@ -2201,7 +2207,15 @@ done
 out=$(MERGE_CHECKS_WAIT=1 MERGE_CHECKS_LOOK=0.2 merge92); code=$?
 ok "no workflow at its head and no check main requires: merged with no wait for checks to start, said" "$code $(way) | $(printf '%s\n' "$out" | grep -v -e '^deleted ' -e '^next: ')" "0 merge | no workflow and no required check on #92: no checks to wait for
 merged #92 to main (merge)"
-rm -f "$G/checks-none" "$G/no-workflow-92"
+# A private repository of a plan with no rulesets: GitHub's rules API answers 403 asking for an upgrade, and no
+# ruleset applies there.
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work three-d
+touch "$G/rules-upgrade"
+out=$(MERGE_CHECKS_WAIT=1 MERGE_CHECKS_LOOK=0.2 merge92); code=$?
+ok "no workflow, and a rules API that asks for an upgrade (403): no ruleset, merged with no wait for checks to start" "$code $(way) | $(printf '%s\n' "$out" | grep -v -e '^deleted ' -e '^next: ')" "0 merge | no workflow and no required check on #92: no checks to wait for
+merged #92 to main (merge)"
+rm -f "$G/checks-none" "$G/no-workflow-92" "$G/rules-upgrade"
 git fetch -q origin main && git reset -q --hard origin/main
 flow_work four
 echo '[]' >"$G/closes-92"

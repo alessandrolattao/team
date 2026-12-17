@@ -155,6 +155,30 @@ func TestWorkflowsOf(t *testing.T) {
 	}
 }
 
+// A branch requires a check when a rule of its rulesets names one, as the rules API's answer lists their names; none
+// when it names none, or when GitHub answers the 403 that asks for an upgrade (a private repository of a plan with no
+// rulesets); unread on any other 403 and any other failure.
+func TestRulesOf(t *testing.T) {
+	const upgrade = "Upgrade to GitHub Pro or make this repository public to enable this feature."
+	for _, c := range []struct {
+		name         string
+		res          proc.Result
+		requires, ok bool
+	}{
+		{"a rule names a check", proc.Result{Stdout: "ci\n"}, true, true},
+		{"no rule names a check", proc.Result{}, false, true},
+		{"a plan with no rulesets", proc.Result{Code: 1, Stdout: `{"message":"` + upgrade + `","status":"403"}`, Stderr: "gh: " + upgrade + " (HTTP 403)\n"}, false, true},
+		{"another 403", proc.Result{Code: 1, Stdout: `{"message":"Resource not accessible by integration","status":"403"}`, Stderr: "gh: Resource not accessible by integration (HTTP 403)\n"}, false, false},
+		{"GitHub fails", proc.Result{Code: 1, Stderr: "gh: Bad Gateway (HTTP 502)\n"}, false, false},
+		{"gh fails", proc.Result{Code: 1, Stderr: "error connecting to api.github.com\n"}, false, false},
+	} {
+		requires, ok := rulesOf(c.res)
+		if requires != c.requires || ok != c.ok {
+			t.Errorf("%s: rulesOf = %v, %v; want %v, %v", c.name, requires, ok, c.requires, c.ok)
+		}
+	}
+}
+
 // The agent list is read whole only when claude agents answers for both folders: one that fails lists nobody, and
 // a session it does not list is then not known to have ended.
 func TestListingRead(t *testing.T) {
