@@ -698,7 +698,7 @@ func note(io run.IO, args []string) error {
 	if !res.OK() {
 		return run.Exit(res.Code)
 	}
-	issue := r.ThreadOf(target)
+	issue := r.ThreadOf(target, state.Field(me, "issue"))
 	state.CommentedOn(me, issue, "")
 	// A note for the record wakes the issue's developer; one that holds its technical decisions, its reviewer
 	// and QA agent too. Never its author.

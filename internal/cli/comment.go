@@ -165,7 +165,7 @@ func comment(io run.IO, args []string) error {
 		return run.Status(res.Code)
 	}
 
-	issue := r.ThreadOf(target)
+	issue := r.ThreadOf(target, state.Field(me, "issue"))
 	user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
 	io.ErrRaw(user.Stderr)
 	if !user.OK() {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -480,8 +481,37 @@ func (r *Repo) SessionsOf(role, issue string) []string {
 	return ids
 }
 
+// ClosedIssue is the issue of a pull request that closes those, in GitHub's order, "" with none. Its closing
+// keywords may name several, so it is, in this order: the session's own (own, "" for a session with none), when it
+// closes it; the one its branch is named after ("<n>-...", as gh issue develop names an issue's branch), the same
+// for every session of every machine; the first.
+func ClosedIssue(closes []string, branch, own string) string {
+	if len(closes) == 0 {
+		return ""
+	}
+	if slices.Contains(closes, own) {
+		return own
+	}
+	if n, _, named := strings.Cut(branch, "-"); named && slices.Contains(closes, n) {
+		return n
+	}
+	return closes[0]
+}
+
+// closedBy is the issue of that pull request (ClosedIssue), as GitHub has it: "" when it closes none or cannot be
+// read.
+func (r *Repo) closedBy(pr, own string) string {
+	res := gh.Run(r.IO.Cwd, "pr", "view", pr, "--json", "headRefName,closingIssuesReferences", "--jq", ".headRefName, .closingIssuesReferences[].number")
+	if !res.OK() {
+		return ""
+	}
+	branch, numbers, _ := strings.Cut(res.Out(), "\n")
+	return ClosedIssue(strings.Fields(numbers), branch, own)
+}
+
 // IssueOf is the issue a comment belongs to. A comment on a pull request carries the pull request's number: the
-// issue is the one it closes (remembered).
+// issue is the one it closes (ClosedIssue), remembered for every session that asks, so no session's own issue
+// counts in it: the dispatcher and the tech lead, who ask, have none.
 func (r *Repo) IssueOf(number, link string) string {
 	if !strings.Contains(link, "/pull/") {
 		return number
@@ -489,8 +519,7 @@ func (r *Repo) IssueOf(number, link string) string {
 	known := r.Path("pr-issue", number)
 	if !fsx.NonEmpty(known) {
 		_ = os.MkdirAll(r.Path("pr-issue"), 0o755) // the answer stands without the memory
-		res := gh.Run(r.IO.Cwd, "pr", "view", number, "--json", "closingIssuesReferences", "--jq", ".closingIssuesReferences[0].number // empty")
-		if n, ok := fsx.Digits(res.Out()); ok && res.OK() {
+		if n, ok := fsx.Digits(r.closedBy(number, "")); ok {
 			_ = os.WriteFile(known, []byte(strconv.FormatInt(n, 10)+"\n"), 0o644) // the answer stands without the memory
 		}
 	}
@@ -500,12 +529,12 @@ func (r *Repo) IssueOf(number, link string) string {
 	return number
 }
 
-// ThreadOf is the issue a number belongs to: the number itself, or the issue a pull request closes.
-func (r *Repo) ThreadOf(n string) string {
+// ThreadOf is the issue a number belongs to, for a session whose own issue is own: the number itself, or the issue
+// a pull request closes (ClosedIssue).
+func (r *Repo) ThreadOf(n, own string) string {
 	if gh.Run(r.IO.Cwd, "pr", "view", n, "--json", "number").OK() {
-		res := gh.Run(r.IO.Cwd, "pr", "view", n, "--json", "closingIssuesReferences", "--jq", ".closingIssuesReferences[0].number // empty")
-		if res.OK() && res.Out() != "" {
-			return res.Out()
+		if issue := r.closedBy(n, own); issue != "" {
+			return issue
 		}
 	}
 	return n

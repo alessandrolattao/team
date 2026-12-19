@@ -394,6 +394,10 @@ func awaitChecks(io run.IO, pr string, start, pending int, look func() (string, 
 //     naming those still pending by then. One that failed or was cancelled (fail, cancel) refuses at once,
 //     naming it, whatever the others do.
 //
+// Of the issues the pull request closes, the one checked is the session's own, else the one its branch is named
+// after, else the first (repo.ClosedIssue); the session's own too when it closes none. The others are closed by
+// GitHub's merge and are not checked.
+//
 // An issue without the label pr is refused: it is pushed to the default branch (team push). So is a session with
 // comments written to it that it has not read yet, before anything (stopOnUnread): it reads them in the output,
 // and runs team merge again if the merge still stands.
@@ -471,18 +475,17 @@ func merge(io run.IO, args []string) error {
 		return refuse("#" + pr + " is not open")
 	}
 	head, branch, base := info.String("headRefOid"), info.String("headRefName"), info.String("baseRefName")
-	issue := ""
-	if refs, _ := info.Get("closingIssuesReferences").([]any); len(refs) > 0 {
-		if o, ok := refs[0].(*ojson.Object); ok {
-			issue = o.String("number")
+	own := state.Field(me, "issue")
+	var closes []string
+	refs, _ := info.Get("closingIssuesReferences").([]any)
+	for _, ref := range refs {
+		if o, ok := ref.(*ojson.Object); ok {
+			closes = append(closes, o.String("number"))
 		}
 	}
+	issue := repo.ClosedIssue(closes, branch, own)
 	if issue == "" {
-		id := me
-		if id == "" {
-			id = "none"
-		}
-		issue = state.Field(id, "issue")
+		issue = own
 	}
 	if issue == "" {
 		return refuse("#" + pr + " closes no issue and this session has none: write Closes #<issue> in its description")

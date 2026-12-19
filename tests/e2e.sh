@@ -211,9 +211,15 @@ case "$*" in
 	touch "$G/closed-${4##*/}"
 	echo '{}' ;;
 "pr view 50 --json number") echo '{"number":50}' ;;
+# 92 is a pull request only while closes-92 says what it closes: an issue of the queue has its number too.
+"pr view 92 --json number") [ -f "$G/closes-92" ] || exit 1; echo '{"number":92}' ;;
 "pr view "*" --json number") exit 1 ;;
-"pr view 50 --json closingIssuesReferences --jq .closingIssuesReferences[0].number // empty") echo 42 ;;
-"pr view 51 --json closingIssuesReferences --jq .closingIssuesReferences[0].number // empty") echo 44 ;;
+# The branch of a pull request and the issues it closes, through the caller's --jq filter: 52 closes 43 too, listed
+# before the issue its branch is named after.
+"pr view 50 --json headRefName,closingIssuesReferences --jq "*) J='{"headRefName":"42-feature","closingIssuesReferences":[{"number":42}]}' answer "$@" ;;
+"pr view 51 --json headRefName,closingIssuesReferences --jq "*) J='{"headRefName":"44-new-thing","closingIssuesReferences":[{"number":44}]}' answer "$@" ;;
+"pr view 52 --json headRefName,closingIssuesReferences --jq "*) J='{"headRefName":"44-new-thing","closingIssuesReferences":[{"number":43},{"number":44}]}' answer "$@" ;;
+"pr view 92 --json headRefName,closingIssuesReferences --jq "*) J="{\"headRefName\":\"91-flow\",\"closingIssuesReferences\":$(cat "$G/closes-92")}" answer "$@" ;;
 "label list --limit 200 --json name --jq .[].name") echo question ;;
 # Whether an issue carries the label review: review-<n> says, no otherwise; with labels-broken, the labels
 # cannot be read.
@@ -2235,6 +2241,20 @@ git fetch -q origin main && git reset -q --hard origin/main
 flow_work five
 out=$(team merge 92 2>&1); code=$?
 ok "and outside a session: refused" "$code | $out | $(way)" "1 | NOT MERGED: #92 closes no issue and this session has none: write Closes #<issue> in its description | not-merged"
+# Issue 90 has no label pr: closed alone, it is the one checked; closed with the session's own, it is not.
+echo '[{"number":90}]' >"$G/closes-92"
+out=$(merge92); code=$?
+ok "a pull request that closes only another issue, without the label pr: refused" "$code | $out | $(way)" "1 | NOT MERGED: issue #90 does not carry the label pr: push it to main with team push 90 | not-merged"
+echo '[{"number":90},{"number":91}]' >"$G/closes-92"
+date +%s >"$S/$FLW/alive"
+out=$(echo "Puoi mergiare" | CLAUDE_CODE_SESSION_ID=$TL1 team comment 92 dev --fyi)
+last=$(ls -t "$G/comments" | head -1)
+ok "one that closes that issue first, with the one its branch is named after: the tech lead's comment to dev reaches that one's developer" "$(head -1 "$G/comments/$last") | $(printf '%s\n' "$out" | grep -c 'NOT READ') | $(tail -1 "$S/$TL1/commented" | cut -f2,3)" "**tech lead → dev #91** · fyi | 0 | 91${tab}dev #91"
+rm -f "$G/comments/$last"
+out=$(merge92); code=$?
+ok "and its developer's merge checks its own issue: merged" "$code $(way)" "0 merge"
+git fetch -q origin main && git reset -q --hard origin/main
+flow_work five-a
 rm -f "$G/closes-92"
 # A pull request from a fork whose branch has the name of ours: merged, and our branch left where it is.
 touch "$G/fork-92"
@@ -2661,6 +2681,9 @@ jq -c '.state = "working" | del(.asked_on)' "$S/$TL1/status" >"$S/$TL1/status.t"
 printf '202\t%s\ttester\t51\thttps://github.com/test/repo/pull/51#issuecomment-202\t-\trinomina la funzione\t\n' "$(date +%s)" >"$G/repo-comments.tsv"
 team dispatch >/dev/null 2>&1
 ok "a comment on a pull request reaches the developer of the issue it closes" "$(grep -c 'rinomina la funzione' "$S/$NEW/wake" 2>/dev/null)" "1"
+printf '204\t%s\ttester\t52\thttps://github.com/test/repo/pull/52#issuecomment-204\t-\taggiungi un test\t\n' "$(date +%s)" >"$G/repo-comments.tsv"
+team dispatch >/dev/null 2>&1
+ok "of several, the one its branch is named after, remembered for the pull request" "$(grep -c 'aggiungi un test' "$S/$NEW/wake") $(grep -c 'the user on #44.*aggiungi un test' "$S/$NEW/wake") $(grep -c 'aggiungi un test' "$S/$DEV2/wake") $(cat "$R/pr-issue/52")" "1 1 0 44"
 
 echo 1 >"$S/$DEV2/alive"
 printf '203\t1795000000\ttester\t43\thttps://x/43#c203\t-\t**tech lead → dev #43**\tusa la porta 4000\n' >"$G/repo-comments.tsv"

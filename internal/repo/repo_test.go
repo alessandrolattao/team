@@ -179,6 +179,30 @@ func TestRulesOf(t *testing.T) {
 	}
 }
 
+// A pull request's issue, of those it closes: the session's own, else the one its branch is named after, else the
+// first.
+func TestClosedIssue(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		closes []string
+		branch string
+		own    string
+		want   string
+	}{
+		{"the session's own listed after another", []string{"90", "91"}, "fix", "91", "91"},
+		{"the session's own before the branch's", []string{"90", "91"}, "90-flow", "91", "91"},
+		{"the branch's, for a session with no issue", []string{"90", "91"}, "91-flow", "", "91"},
+		{"the branch's, for a session whose issue it does not close", []string{"90", "91"}, "91-flow", "42", "91"},
+		{"a branch named after an issue it does not close", []string{"90", "91"}, "9-flow", "", "90"},
+		{"a branch named after none", []string{"90", "91"}, "91", "", "90"},
+		{"none closed", nil, "91-flow", "91", ""},
+	} {
+		if got := ClosedIssue(c.closes, c.branch, c.own); got != c.want {
+			t.Errorf("%s: ClosedIssue = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // The agent list is read whole only when claude agents answers for both folders: one that fails lists nobody, and
 // a session it does not list is then not known to have ended.
 func TestListingRead(t *testing.T) {
