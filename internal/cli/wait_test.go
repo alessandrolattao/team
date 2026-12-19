@@ -10,6 +10,7 @@ import (
 
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/proc"
 	"github.com/alessandrolattao/team/internal/repo"
 	"github.com/alessandrolattao/team/internal/run"
 )
@@ -59,12 +60,13 @@ const (
 
 // ciWait is a wait of team main-ci --wait for the push of first, on main, pushed when the clock is at start.
 // look answers for the runs of the commit followed, at that many seconds after start; newest is the newest
-// commit of main.
+// commit of main. No commit has a run the list misses: a test that has one gives its own unlisted.
 func ciWait(ctx context.Context, f *clock.Fake, look func(sha string, at int64) (runList, bool), newest func(at int64) string) (*ciRun, *bytes.Buffer) {
 	out := &bytes.Buffer{}
 	c := &ciRun{io: run.IO{Out: out, Err: out}, base: "main", first: first, sha: first, way: "push", ctx: ctx, since: start.Unix()}
 	c.look = func() (runList, bool) { return look(c.sha, elapsed(f)) }
 	c.newest = func() string { return newest(elapsed(f)) }
+	c.unlisted = func() bool { return false }
 	return c, out
 }
 
@@ -131,6 +133,64 @@ func TestMainCIWait(t *testing.T) {
 		}
 		if got, want := f.Slept(), pauses(45, time.Minute); !slices.Equal(got, want) {
 			t.Errorf("paused %v, want %v", got, want)
+		}
+	})
+
+	t.Run("no run listed and a run the list misses: it waits to the limit, never NO CI", func(t *testing.T) {
+		f := onFake(t)
+		c, out := ciWait(context.Background(), f, none, stays)
+		asked := 0
+		c.unlisted = func() bool {
+			if asked++; elapsed(f) < 300 {
+				t.Errorf("asked %d s on, want only from 300: NO CI is not due before", elapsed(f))
+			}
+			return true
+		}
+		if how := waitFor(c); how != waited || out.Len() != 0 {
+			t.Fatalf("got %d %q, want waited and nothing said", how, out.String())
+		}
+		if got, want := f.Slept(), pauses(45, time.Minute); !slices.Equal(got, want) {
+			t.Errorf("paused %v, want %v", got, want)
+		}
+		if asked == 0 {
+			t.Error("never asked for a run the list misses")
+		}
+	})
+
+	t.Run("a run listed 9 minutes after the push, missed until then: followed until it is over", func(t *testing.T) {
+		f := onFake(t)
+		c, out := ciWait(context.Background(), f, func(_ string, at int64) (runList, bool) {
+			switch {
+			case at < 540:
+				return nil, true
+			case at < 720:
+				return runsOf(t, going), true
+			}
+			return runsOf(t, passed), true
+		}, stays)
+		c.unlisted = func() bool { return true }
+		if how := c.follow(45); how != waited || out.Len() != 0 {
+			t.Fatalf("got %d %q, want waited and nothing said", how, out.String())
+		}
+		if got := elapsed(f); got != 720 {
+			t.Errorf("ended %d s on, want 720", got)
+		}
+	})
+
+	t.Run("every run cancelled and the newest commit's run missed by the list: it waits to the limit", func(t *testing.T) {
+		f := onFake(t)
+		c, out := ciWait(context.Background(), f, func(sha string, _ int64) (runList, bool) {
+			if sha == first {
+				return runsOf(t, cancelled), true
+			}
+			return nil, true
+		}, func(int64) string { return newer })
+		c.unlisted = func() bool { return c.sha == newer }
+		if how := waitFor(c); how != waited || out.Len() != 0 {
+			t.Fatalf("got %d %q, want waited and nothing said", how, out.String())
+		}
+		if got := elapsed(f); got != 45*60 {
+			t.Errorf("ended %d s on, want %d", got, 45*60)
 		}
 	})
 
@@ -264,6 +324,28 @@ func TestMainCIWait(t *testing.T) {
 			t.Errorf("paused %v, want %v", got, want)
 		}
 	})
+}
+
+// What the check suites of a commit, as gh api --paginate answers the filter on them (a line per page), say of a
+// run the list misses: none only when every page was read and has no suite of GitHub Actions.
+func TestMaybeRun(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		res  proc.Result
+		want bool
+	}{
+		{"no suite of GitHub Actions", proc.Result{Stdout: "false\n"}, false},
+		{"one", proc.Result{Stdout: "true\n"}, true},
+		{"none on two pages", proc.Result{Stdout: "false\nfalse\n"}, false},
+		{"one on the second page", proc.Result{Stdout: "false\ntrue\n"}, true},
+		{"a failure", proc.Result{Code: 1, Stderr: "gh: Bad Gateway (HTTP 502)\n"}, true},
+		{"a failure on the second page", proc.Result{Code: 1, Stdout: "false\n", Stderr: "gh: Bad Gateway (HTTP 502)\n"}, true},
+		{"no answer", proc.Result{}, true},
+	} {
+		if got := maybeRun(tc.res); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 // some is a pull request on which checks can come: a workflow at its head, or a check its base branch requires.

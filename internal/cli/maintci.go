@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -67,9 +68,11 @@ type ciRun struct {
 	// commit it brought, the moment it starts following it for a newer one.
 	since int64
 	// look reads the runs of the commit followed (runs), newest the newest commit of the branch on the remote:
-	// the tests give their own.
+	// the tests give their own, as for unlisted.
 	look   func() (runList, bool)
 	newest func() string
+	// unlisted tells whether the commit followed has, or may have, a run that look misses (suites).
+	unlisted func() bool
 }
 
 // said makes the developer's state say how its run went, after the commit pushed or the pull request merged;
@@ -99,6 +102,21 @@ func (c *ciRun) runs() (runList, bool) {
 		}
 	}
 	return out, true
+}
+
+// suites tells whether the commit followed has, or may have, a run of GitHub Actions: GitHub creates its check
+// suite, of the app github-actions, with the run, while gh run list can miss a pending run for minutes.
+func (c *ciRun) suites() bool {
+	return maybeRun(gh.Run(c.io.Cwd, "api", "--paginate", "repos/"+c.r.Full+"/commits/"+c.sha+"/check-suites?per_page=100",
+		"--jq", `any(.check_suites[]; .app.slug == "github-actions")`))
+}
+
+// maybeRun is what the check suites of a commit answered, a line per page, true when one of its suites is of
+// GitHub Actions: false only when every page was read and none is. Suites that cannot be read are not known to
+// be none.
+func maybeRun(res proc.Result) bool {
+	pages := strings.Fields(res.Stdout)
+	return !res.OK() || len(pages) == 0 || slices.ContainsFunc(pages, func(page string) bool { return page != "false" })
 }
 
 // pushWorkflow tells whether an active workflow file of the repository (.github/workflows/*) runs on the push
@@ -197,7 +215,8 @@ func (c *ciRun) tagged() bool {
 // the push or the merge, as with GREEN. A workflow on the push of tags alone (a release's) runs on it only when
 // the commit carries a tag on the remote (team push --tag, team merge --tag). With --wait, so does a commit with no run 5 minutes after the
 // push or the merge, whatever the workflow files say (a push trigger whose filters leave this push out): none
-// will start.
+// will start. No run means none listed and no check suite of GitHub Actions on the commit: the list can miss a
+// pending run, and then the wait goes on as for a run still going.
 // The same holds for the newest commit it follows once every run of the commit was cancelled, 5 minutes after
 // it started following it, even when that is near or past the end of the wait: each switch moves the end to 5
 // minutes after it when that is later.
@@ -270,7 +289,7 @@ func mainCI(io run.IO, args []string) error {
 	if !isNumber {
 		since = clock.Unix()
 	}
-	c.sha, c.since, c.look = c.first, since, c.runs
+	c.sha, c.since, c.look, c.unlisted = c.first, since, c.runs, c.suites
 	// The developer follows its runs: its stage is CI.
 	state.SetStage(c.me, "CI")
 	c.newest = func() string {
@@ -316,9 +335,6 @@ func mainCI(io run.IO, args []string) error {
 	}
 
 	list, seen := c.look()
-	if wait && c.ctx.Err() != nil {
-		return interrupted()
-	}
 	// Without --wait, a commit whose runs were all cancelled is answered for by the newest commit of the
 	// branch, as the wait follows it.
 	if !wait && list.superseded() {
@@ -331,8 +347,14 @@ func mainCI(io run.IO, args []string) error {
 			}
 		}
 	}
-	if wait && c.noRun(list, seen) {
-		return nil
+	if wait {
+		if c.noRun(list, seen) {
+			return nil
+		}
+		// Stopped during the last look, or while noRun asked for the check suites.
+		if c.ctx.Err() != nil {
+			return interrupted()
+		}
 	}
 	short := run.Short(c.sha)
 	var failed runList
@@ -419,9 +441,10 @@ func (c *ciRun) follow(minutes int64) int {
 }
 
 // noRun, with --wait: NO CI, and the end, when the runs of the commit followed were read (seen) and there are
-// none 5 minutes after since: none will start. Runs that cannot be read are not known to be none.
+// none 5 minutes after since, nor one the list misses (unlisted): none will start. Runs that cannot be read are
+// not known to be none.
 func (c *ciRun) noRun(list runList, seen bool) bool {
-	if !seen || len(list) != 0 || clock.Unix() < c.since+300 {
+	if !seen || len(list) != 0 || clock.Unix() < c.since+300 || c.unlisted() {
 		return false
 	}
 	if c.sha == c.first {

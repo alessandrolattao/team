@@ -343,6 +343,16 @@ case "$*" in
 	if [ -f "$G/cancelled-$4" ]; then
 		echo '[{"status":"completed","conclusion":"cancelled","workflowName":"ci","url":"u0"}]'
 	elif [ "$4" = "$(cat "$G/ci-sha" 2>/dev/null)" ]; then cat "$G/runs" 2>/dev/null || echo '[]'; else echo '[]'; fi ;;
+# A commit's check suites, through the caller's --jq filter: one of another app and one of none, and with
+# suite-<sha> one of GitHub Actions too, as a commit with a run has. With suites-broken, they cannot be read. With
+# suites-slow, the answer takes a second, once suites-asked says it was asked.
+"api --paginate repos/test/repo/commits/"*"/check-suites?per_page=100 --jq "*)
+	[ ! -f "$G/suites-broken" ] || { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
+	[ ! -f "$G/suites-slow" ] || { touch "$G/suites-asked"; sleep 1; }
+	c=${3#repos/test/repo/commits/}
+	J='{"total_count":2,"check_suites":[{"app":{"slug":"other-app"},"status":"queued"},{"app":null,"status":"queued"}]}'
+	[ ! -f "$G/suite-${c%%/*}" ] || J='{"total_count":2,"check_suites":[{"app":{"slug":"other-app"},"status":"queued"},{"app":{"slug":"github-actions"},"status":"queued"}]}'
+	answer "$@" ;;
 # The board's CI of the default branch: the commit asked about, in ci-commit.
 "run list --branch "*) printf '%s\n' "$6" >"$G/ci-commit"; echo '[]' ;;
 "run list "*) echo '[]' ;;
@@ -3984,6 +3994,31 @@ printf "name: int\non:\n  push:\n    branches: ['release/**']\n  workflow_dispat
 ok "no run of the commit pushed 5 minutes after the push: NO CI" "$(within 10 team main-ci "$P" --wait)" "NO CI main $p: no workflow run started for this push"
 ok "with exit 0" "$(cat "$T/within.code")" "0"
 ok "and the state says it" "$(st "$CI" detail)" "pushed $p to main, no CI"
+# GitHub has the commit's check suite of GitHub Actions and the list misses its run, still pending: never NO CI.
+touch "$G/suite-$P"
+ok "no run listed then, and a check suite of GitHub Actions: it waits" "$(within 2 team main-ci "$P" --wait)" "TIMEOUT"
+ok "at the limit of --wait: PENDING, and to run it again" "$(within 10 env MAIN_CI_WAIT=0 team main-ci "$P" --wait)" "PENDING main $p: 0 run(s) still going after 0 minutes: run team main-ci $P --wait again"
+ok "with exit 3" "$(cat "$T/within.code")" "3"
+MAIN_CI_LOOK=0.2 team main-ci "$P" --wait >"$T/main-ci.out" 2>&1 &
+mpid=$!
+sleep 0.5
+echo '[{"status":"completed","conclusion":"success","workflowName":"ci","url":"u1"}]' >"$G/runs"
+ended "$mpid"
+ok "the run listed later: followed to its end" "$code $(cut -c1-18 "$T/main-ci.out")" "0 GREEN main $p"
+echo '[]' >"$G/runs"
+# A TERM at the limit of --wait, while it reads the check suites.
+touch "$G/suites-slow"
+MAIN_CI_WAIT=0 team main-ci "$P" --wait >"$T/main-ci.out" 2>&1 &
+mpid=$!
+n=0
+while [ ! -f "$G/suites-asked" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+kill -TERM "$mpid" 2>/dev/null
+ended "$mpid"
+ok "a TERM while it reads them at the limit: INTERRUPTED, not PENDING" "$code $(cat "$T/main-ci.out")" "4 INTERRUPTED main $p: run team main-ci $P --wait again"
+rm -f "$G/suites-slow" "$G/suites-asked" "$G/suite-$P"
+touch "$G/suites-broken"
+ok "check suites that cannot be read: it waits" "$(within 2 team main-ci "$P" --wait)" "TIMEOUT"
+rm -f "$G/suites-broken"
 # Its 5 minutes start from the push team push recorded in this session only: elsewhere, from now.
 ok "a push recorded by no session: the 5 minutes start now, and it waits" "$(within 2 env -u CLAUDE_CODE_SESSION_ID team main-ci "$P" --wait)" "TIMEOUT"
 touch "$G/runs-broken"
@@ -4072,6 +4107,9 @@ ok "merged a minute ago, no run yet: it waits" "$(within 2 team main-ci 92 --wai
 merged_ago 360
 ok "no run of the merge commit 5 minutes after the merge: NO CI" "$(within 10 team main-ci 92 --wait)" "NO CI main $p: no workflow run started for this merge"
 ok "and the state says it" "$(st "$CI" detail)" "merged #92 to main, no CI"
+touch "$G/suite-$P"
+ok "no run listed then, and a check suite of GitHub Actions on the merge commit: PENDING at the limit" "$(within 10 env MAIN_CI_WAIT=0 team main-ci 92 --wait)" "PENDING main $p: 0 run(s) still going after 0 minutes: run team main-ci 92 --wait again"
+rm -f "$G/suite-$P"
 rm -f "$G/workflows"
 ok "no workflow: NO CI at once, without waiting" "$(within 10 team main-ci 92 --wait)" "NO CI main $p: no workflow runs on main"
 echo '[{"id":1,"name":"ci","path":".github/workflows/ci.yml","state":"active"}]' >"$G/workflows"
