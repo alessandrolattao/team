@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/fsx"
@@ -221,21 +223,61 @@ func (s *scheduler) gitOut(args ...string) proc.Result {
 	return proc.Cmd{Dir: s.io.Cwd, Stderr: s.io.Err}.Run("git", append([]string{"-C", s.r.Root}, args...)...)
 }
 
+// againWaits are the pauses before each new try of a branch fetched in the main checkout: two, a few seconds
+// apart.
+var againWaits = []time.Duration{clock.Seconds(3), clock.Seconds(3)}
+
+// fetchedAgain runs try, a fetch in the main checkout and what follows it, and when it fails tries again after
+// each of againWaits: another fetch in the same repository at that moment (a session's, a tool's) may fail it. It
+// tells whether a try passed; a signal ends the wait, as a failure.
+func fetchedAgain(ctx context.Context, try func() bool) bool {
+	for n := 0; ; n++ {
+		if try() {
+			return true
+		}
+		if n == len(againWaits) || clock.Sleep(ctx, againWaits[n]) != nil {
+			return false
+		}
+	}
+}
+
+// updateBase brings the default branch, checked out in the main checkout, up to the remote's: git fetch of it,
+// then a fast-forward to its remote-tracking branch, which, unlike git pull, never reads FETCH_HEAD, the file
+// another fetch in the same repository may be writing at that moment; tried again when either fails
+// (fetchedAgain). failed is the git command that failed the last try, "" once it is updated.
+func updateBase(ctx context.Context, git func(args ...string) bool, remote, base string) (failed string) {
+	fetchedAgain(ctx, func() bool {
+		switch {
+		case !git("fetch", "-q", remote, base):
+			failed = "git fetch of " + base + " from " + remote
+		case !git("merge", "-q", "--ff-only", remote+"/"+base):
+			failed = "git merge --ff-only of " + remote + "/" + base
+		default:
+			failed = ""
+		}
+		return failed == ""
+	})
+	return failed
+}
+
 // checkoutScheduler is the checkout scheduler. The main checkout is one, and only one stack (sst dev and the
 // like) runs on it: an agent that needs it to test requests it here, the others wait their turn.
 //
 //	team checkout-scheduler checkout-request --minutes N
-//	    puts the main checkout on your pushed branch (detached) and holds it for you (GRANTED); N is your
-//	    estimate of how long you hold it, in minutes. When another agent holds it, or it is kept for the one
-//	    chosen next, you join the queue (QUEUED, exit 3): the plugin wakes you when it is yours. A git command
-//	    still holding the index there (a checkout-release finishing) is waited for, a few seconds.
+//	    puts the main checkout on your pushed branch (detached), as fetched from origin, and holds it for you
+//	    (GRANTED); N is your estimate of how long you hold it, in minutes. When another agent holds it, or it is
+//	    kept for the one chosen next, you join the queue (QUEUED, exit 3): the plugin wakes you when it is yours.
+//	    A fetch or a switch that fails (another fetch there, a git command still holding the index, a
+//	    checkout-release finishing) is tried again twice, a few seconds apart.
 //	team checkout-scheduler checkout-request --as-is --minutes N
 //	    holds it the same way, without changing what is checked out there: to try what already runs in it (your
 //	    change, pushed, on a stack running on the default branch)
 //	team checkout-scheduler checkout-release
-//	    stop what you started there first: the checkout goes back to the default branch, pulled from origin,
-//	    and the next one is chosen. A pull that fails gives it back all the same, on the default branch as it
-//	    was: git's error, then a line that says it was not updated, and exit 1
+//	    stop what you started there first: the checkout goes back to the default branch, fetched from origin
+//	    and fast-forwarded, and the next one is chosen. A fetch or a fast-forward that fails is tried again
+//	    twice, a few seconds apart; still failing, the checkout is given back all the same, on the default
+//	    branch as it was: git's error, then a line that says it was not updated, and exit 1. Run by one that
+//	    waits in the queue, it leaves the queue: its request ends, and the next in the queue moves up
 //	team checkout-scheduler checkout-status
 //	    who holds it (with as-is after its name when it got it as-is), its minutes, since when; or whom the free
 //	    checkout is kept for; then who waits, in the order they would be chosen now
@@ -288,7 +330,7 @@ func checkoutScheduler(io run.IO, args []string) error {
 	}
 	s := &scheduler{io: io, r: r, me: session(),
 		lock: r.Path("checkout"), queue: r.Path("checkout.queue"), times: r.Path("checkout.queue.times"), woken: r.Path("checkout.woken")}
-	// A checkout-request of a branch fetches it from the repository's remote, and a checkout-release pulls the
+	// A checkout-request of a branch fetches it from the repository's remote, and a checkout-release fetches the
 	// default branch from it.
 	remote := r.Remote()
 
@@ -383,20 +425,22 @@ func (s *scheduler) request(holder, remote, minutes string, asIs bool) error {
 		return io.Fail(1, `the main checkout has local changes: they are not yours, ask the tech lead (team comment <issue> "tech lead")`)
 	}
 	if !asIs {
-		if res := s.git("fetch", "-q", remote, branch); !res.OK() {
-			return run.Exit(res.Code)
-		}
-		// Another git command on the main checkout (a checkout-release still finishing) may hold git's
-		// index.lock: tried again for a few seconds. Any other failure, or a lock that stays, is git's own.
-		for tries := 0; ; {
-			said, ok := gitSaid(io, "-C", r.Root, "switch", "-q", "--detach", "FETCH_HEAD")
-			if ok {
-				break
+		// The branch as fetched is its remote-tracking branch, never FETCH_HEAD, the file another fetch in the same
+		// repository may be writing at that moment. Tried again when either fails (fetchedAgain): another fetch
+		// there, or another git command on the main checkout (a checkout-release still finishing) holding git's
+		// index.lock. The last failure is git's own.
+		fetched, code, said := false, 0, ""
+		if !fetchedAgain(io.Context(), func() bool {
+			res := s.git("fetch", "-q", remote, branch)
+			if fetched, code = res.OK(), res.Code; !fetched {
+				return false
 			}
-			tries++
-			if strings.Contains(said, "index.lock") && tries <= 5 {
-				_ = clock.Sleep(io.Context(), clock.Seconds(1)) // as sleep 1: a signal ends the command
-				continue
+			var switched bool
+			said, switched = gitSaid(io, "-C", r.Root, "switch", "-q", "--detach", remote+"/"+branch)
+			return switched
+		}) {
+			if !fetched {
+				return run.Exit(code)
 			}
 			return io.Fail(1, said)
 		}
@@ -440,6 +484,9 @@ func (s *scheduler) request(holder, remote, minutes string, asIs bool) error {
 
 func (s *scheduler) release(holder, remote string) error {
 	io, r, me := s.io, s.r, s.me
+	if me != "" && holder != me && s.waits(me) {
+		return s.leaveQueue(holder)
+	}
 	if me == "" || holder != me {
 		return io.Fail(1, "you do not hold the checkout")
 	}
@@ -450,9 +497,9 @@ func (s *scheduler) release(holder, remote string) error {
 	if res := s.git("switch", "-q", base); !res.OK() {
 		return run.Exit(res.Code)
 	}
-	// A pull that fails has said why on the error output: the checkout is given back all the same, on the
+	// An update that fails has said why on the error output: the checkout is given back all the same, on the
 	// default branch as it was, and the command says so and fails.
-	pulled := s.git("pull", "-q", "--ff-only", remote, base).OK()
+	failed := updateBase(io.Context(), func(args ...string) bool { return s.git(args...).OK() }, remote, base)
 	_ = os.Remove(s.lock) // gone already is fine
 	cwd := fsx.Read(state.File(me, "cwd"))
 	place := ""
@@ -468,9 +515,23 @@ func (s *scheduler) release(holder, remote string) error {
 	if s.kept != "" {
 		next = ", " + repo.AddressOf(s.kept) + " is next"
 	}
-	if !pulled {
-		return io.Fail(1, "given back, but not updated: git pull of "+base+" from "+remote+" failed, so the checkout is on "+base+" as it was"+next)
+	if failed != "" {
+		return io.Fail(1, "given back, but not updated: "+failed+" failed, so the checkout is on "+base+" as it was"+next)
 	}
 	io.Println("given back: the checkout is on " + base + next)
+	return nil
+}
+
+// leaveQueue takes this session, which waits in the queue, out of it: its request ends, and the others move up.
+// When the free checkout was kept for it, the next is chosen now, woken, and the checkout kept for that one. Its
+// state is no longer the wait for the checkout.
+func (s *scheduler) leaveQueue(holder string) error {
+	s.leave(s.me)
+	if holder == "" {
+		s.keep()
+	}
+	s.reorder()
+	state.Set(s.me, "working", "left the queue of the main checkout")
+	s.io.Println("left the queue of the main checkout")
 	return nil
 }

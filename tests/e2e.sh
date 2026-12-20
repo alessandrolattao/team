@@ -1721,6 +1721,80 @@ git -C "$ROOT" switch -q main
 rm -rf "${S:?}/$W300" "${S:?}/$W70" "${S:?}/$W60" "${S:?}/$W30" "${S:?}/$W2"
 afresh
 
+echo "== team checkout-scheduler checkout-release: one that waits in the queue leaves it"
+# A third waiting one of its own, dev #44, behind dev #43, while dev #42 holds the checkout.
+W44=99999999-0000-0000-0000-000000000044
+mkdir -p "$S/$W44" && date +%s >"$S/$W44/alive"
+echo '{"role":"dev","repo":"test/repo","issue":44,"state":"working"}' >"$S/$W44/status"
+date +%s >"$S/$DEV/alive"
+date +%s >"$S/$DEV2/alive"
+cp "$S/$DEV2/status" "$T/dev2.status"
+# told_free <id>: how many times the session was told the checkout is free.
+told_free() { cat "$S/$1/wake" 2>/dev/null | grep -c 'checkout is free'; }
+dev2_woken=$(told_free "$DEV2")
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-request --minutes 30 >/dev/null
+cd "$ROOT/.claude/worktrees/43-other" || exit 1
+CLAUDE_CODE_SESSION_ID=$DEV2 team checkout-scheduler checkout-request --minutes 30 >/dev/null
+CLAUDE_CODE_SESSION_ID=$W44 team checkout-scheduler checkout-request --minutes 30 >/dev/null
+out=$(CLAUDE_CODE_SESSION_ID=$DEV2 team checkout-scheduler checkout-release 2>&1); code=$?
+ok "checkout-release of one that waits takes it out of the queue, with its times, and says so" "$code | $out | $(tr '\n' ' ' <"$R/checkout.queue")| $(cut -f1 "$R/checkout.queue.times" | tr '\n' ' ')" "0 | left the queue of the main checkout | $W44 | $W44 "
+ok "the holder keeps the checkout, on its branch" "$(sed -n 1p "$R/checkout") $(git -C "$ROOT" rev-parse HEAD)" "$DEV $(git -C "$ROOT" rev-parse origin/42-feature)"
+ok "its row no longer waits for the checkout" "$(st "$DEV2" state) | $(st "$DEV2" detail)" "working | left the queue of the main checkout"
+ok "checkout-status lists the next one alone" "$(cd "$ROOT" && team checkout-scheduler checkout-status | tail -n +2)" "waiting: dev #44 (30m)"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV2 team checkout-scheduler checkout-release 2>&1); code=$?
+ok "run by one that neither holds nor waits, it says so" "$code | $out" "1 | you do not hold the checkout"
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-release); code=$?
+ok "given back, the next one moved up is woken, not the one that left" "$code | $out | $(told_free "$W44") $(($(told_free "$DEV2") - dev2_woken))" "0 | given back: the checkout is on main, dev #44 is next | 1 0"
+# The free checkout kept for dev #44, dev #43 queued behind it: dev #44 leaves.
+cd "$ROOT/.claude/worktrees/43-other" || exit 1
+CLAUDE_CODE_SESSION_ID=$DEV2 team checkout-scheduler checkout-request --minutes 30 >/dev/null; code=$?
+out=$(CLAUDE_CODE_SESSION_ID=$W44 team checkout-scheduler checkout-release 2>&1); code2=$?
+ok "the one the free checkout is kept for leaves the queue: the next is chosen now, woken, the checkout kept for it" "$code $code2 | $out | $(tr '\n' ' ' <"$R/checkout.queue")| $(sed -n 1p "$R/checkout.woken") $(($(told_free "$DEV2") - dev2_woken))" "3 0 | left the queue of the main checkout | $DEV2 | $DEV2 1"
+ok "and nobody holds it" "$(held)" "free"
+mv "$T/dev2.status" "$S/$DEV2/status"
+rm -rf "${S:?}/$W44"
+afresh
+
+echo "== team checkout-scheduler: other fetches in the main checkout at the same moment"
+# Another branch, other-fetch, with a commit of its own; another clone, which moves main on origin; and a loop of
+# fetches of other-fetch in the main checkout, as another session or tool may run there, until stop-fetching (or
+# the temporary folder) goes.
+origin_main=$(git -C "$T/test/repo.git" rev-parse main)
+root_main=$(git -C "$ROOT" rev-parse main)
+root_origin_main=$(git -C "$ROOT" rev-parse origin/main)
+git clone -q "$T/test/repo.git" "$T/moves-main" 2>/dev/null
+git -C "$T/moves-main" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "other fetch"
+git -C "$T/moves-main" push -q origin HEAD:other-fetch
+git -C "$T/moves-main" reset -q --hard origin/main
+( while [ -d "$ROOT" ] && [ ! -f "$T/stop-fetching" ]; do git -C "$ROOT" fetch -q origin other-fetch 2>/dev/null; done ) &
+fetcher=$!
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+date +%s >"$S/$DEV/alive"
+feature=$(git ls-remote origin refs/heads/42-feature | cut -f1)
+granted="" released=""
+for round in 1 2 3 4 5; do
+	CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-request --minutes 5 >/dev/null 2>&1; code=$?
+	granted="$granted$code $([ "$(git -C "$ROOT" rev-parse HEAD)" = "$feature" ] && echo 42-feature || echo other)|"
+	git -C "$T/moves-main" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "main moves $round"
+	git -C "$T/moves-main" push -q origin HEAD:main
+	out=$(CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-release 2>&1); code=$?
+	released="$released$code $out $([ "$(git -C "$ROOT" rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)" ] && echo updated || echo behind)|"
+	[ "$(held)" = free ] || CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-release >/dev/null 2>&1
+done
+touch "$T/stop-fetching"
+wait "$fetcher"
+ok "a checkout-request during a loop of fetches of another branch grants the requested branch's commit every time" "$granted" "0 42-feature|0 42-feature|0 42-feature|0 42-feature|0 42-feature|"
+ok "and its checkout-release updates main from origin every time" "$released" "$(for round in 1 2 3 4 5; do printf '0 given back: the checkout is on main updated|'; done)"
+# As before: main on origin, and in the main checkout, where it was; no other branch, no other clone.
+git -C "$T/test/repo.git" update-ref -d refs/heads/other-fetch
+git -C "$T/test/repo.git" update-ref refs/heads/main "$origin_main"
+git -C "$ROOT" update-ref -d refs/remotes/origin/other-fetch
+git -C "$ROOT" update-ref refs/remotes/origin/main "$root_origin_main"
+git -C "$ROOT" reset -q --hard "$root_main"
+rm -rf "$T/moves-main" "$T/stop-fetching"
+
 echo "== code review, QA and push: on the pushed branch, before the push to the default branch"
 stamp='^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$'
 # The repository's pre-push hook, which the main checkout and its worktrees share: each push to main it sees

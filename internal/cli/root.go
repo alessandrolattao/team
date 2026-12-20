@@ -108,7 +108,7 @@ func Root() *cobra.Command {
 		command("issue-status <issue> todo|in_progress|in_review", "Sets an issue's own status, and its cards' on the project boards", issueStatus),
 		command("stage in progress|testing|code review|QA|pushing|CI", "Sets this session's stage, the step of its issue's work", stage),
 		command("checkout-scheduler checkout-request [--as-is] --minutes N | checkout-release | checkout-status | checkout-schedule",
-			"The main checkout's lock and queue", checkoutScheduler),
+			"The main checkout's lock and queue: checkout-release gives it back, or leaves the queue", checkoutScheduler),
 		command(`review needed|request <issue> | pass <issue> "<what the reviewer checked>"`, "The code review of an issue with the label review", review),
 		command("qa needed|request|pass|fail <issue>", "QA of an issue with the label qa", qa),
 		command("push <issue> [--tag <name>]", "Pushes an issue's work to the default branch", push),
