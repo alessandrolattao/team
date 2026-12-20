@@ -1055,11 +1055,11 @@ echo '{"role":"qa","repo":"test/repo","issue":81,"state":"others"}' >"$S/$Q81/st
 } >"$G/repo-comments.tsv"
 team dispatch >/dev/null 2>&1
 rm -f "$G/repo-comments.tsv"
-# woken_by <comment id>: the sessions of #81 that comment's line wakes, by role.
+# woken_by <comment id>: the sessions of #81 that comment's line wakes (its link, a wake line's fourth field), by role.
 woken_by() {
 	w=""
 	for s in "dev:$D81" "review:$R81" "qa:$Q81"; do
-		! grep -q "#c$1\$" "$S/${s#*:}/wake" 2>/dev/null || w="$w ${s%%:*}"
+		! cut -f4 "$S/${s#*:}/wake" 2>/dev/null | grep -q -x "https://x/81#c$1" || w="$w ${s%%:*}"
 	done
 	echo "[${w# }]"
 }
