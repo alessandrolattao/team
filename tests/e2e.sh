@@ -3891,24 +3891,24 @@ TEAM_MACHINE=other-1234 team claim take 127 >/dev/null
 later 127
 out=$(looked)
 ok "another machine's take: left as it is, only the mark goes" "$out[$(team claim who 127)] | $(queued 127) | $(cat "$G/comments/127".* | grep -c ' releases #127$') $(to_lead 127)| $(marked 127)" "[other-1234] | In progress false | 1 | no mark"
-# box-f, whose only session of test/repo would have been the developer its start never got to: its daemon runs no
+# box-cut, whose only session of test/repo would have been the developer its start never got to: its daemon runs no
 # cycle of the repository, and looks at the mark all the same.
 failed_before=$fail
-mkdir -p "$M/box-f/state" "$M/box-f/data"
-as_machine box-f env CLAIM_WAIT=30 sh -c 'echo $$ >"$0" && exec team start-dev 128 --here' "$M/box-f/start.pid" >/dev/null 2>&1 &
+mkdir -p "$M/box-cut/state" "$M/box-cut/data"
+as_machine box-cut env CLAIM_WAIT=30 sh -c 'echo $$ >"$0" && exec team start-dev 128 --here' "$M/box-cut/start.pid" >/dev/null 2>&1 &
 cut=$!
 waits 20 eval 'grep -q " takes #128\$" "$G/comments/128".* 2>/dev/null'
-kill -9 "$(cat "$M/box-f/start.pid")"
+kill -9 "$(cat "$M/box-cut/start.pid")"
 wait "$cut" 2>/dev/null
-touch -d '11 minutes ago' "$M/box-f/state/team/repos/test_repo/taken.128"
-start_daemon box-f
-waits 30 eval '[ ! -f "$M/box-f/state/team/repos/test_repo/taken.128" ]'
-ok "a machine with no session of the repository: its daemon gives the take back and tells the tech lead" "$(released 128 | tr '\n' '|')[$(team claim who 128)] | $(to_lead 128 | cut -d'|' -f1)| $(dlog box-f | grep -c 'test/repo: gave back #128: its developer never started on box-f$')" "**dispatcher · box-f** releases #128|its developer never started on box-f|[] | **dispatcher · box-f → tech lead** · fyi | 1"
-ok "with no cycle of the repository run there" "$([ -f "$M/box-f/state/team/repos/test_repo/board.json" ] && echo cycle || echo none) $([ -f "$M/box-f/state/team/repos/test_repo/taken.128" ] && echo marked || echo "no mark")" "none no mark"
-p=$(cat "$M/box-f/state/team/cluster/daemon.pid" 2>/dev/null)
+touch -d '11 minutes ago' "$M/box-cut/state/team/repos/test_repo/taken.128"
+start_daemon box-cut
+waits 30 eval '[ ! -f "$M/box-cut/state/team/repos/test_repo/taken.128" ]'
+ok "a machine with no session of the repository: its daemon gives the take back and tells the tech lead" "$(released 128 | tr '\n' '|')[$(team claim who 128)] | $(to_lead 128 | cut -d'|' -f1)| $(dlog box-cut | grep -c 'test/repo: gave back #128: its developer never started on box-cut$')" "**dispatcher · box-cut** releases #128|its developer never started on box-cut|[] | **dispatcher · box-cut → tech lead** · fyi | 1"
+ok "with no cycle of the repository run there" "$([ -f "$M/box-cut/state/team/repos/test_repo/board.json" ] && echo cycle || echo none) $([ -f "$M/box-cut/state/team/repos/test_repo/taken.128" ] && echo marked || echo "no mark")" "none no mark"
+p=$(cat "$M/box-cut/state/team/cluster/daemon.pid" 2>/dev/null)
 [ -z "$p" ] || kill "$p" 2>/dev/null
 waits 10 eval '! kill -0 "$p" 2>/dev/null'
-dump_logs "$failed_before" box-f
+dump_logs "$failed_before" box-cut
 rm -rf "${S:?}/22222222-0000-0000-0000-000000000125" "${S:?}/22222222-0000-0000-0000-000000000126"
 for n in 121 122 123 124 125 126 127 128; do sed -i.t '/"number":'"$n"',/d' "$G/queue" && rm -f "$G/queue.t"; rm -f "$G/decided-$n" "$G/status-$n"; done
 rm -f "$G/live-status"
