@@ -141,11 +141,13 @@ func header(f, prefix string) string {
 	return ""
 }
 
-// setFields sets the organization issue fields Priority and Effort of an issue.
+// setFields sets the issue fields Priority and Effort of an issue, the repository's own (its issueFields, what team
+// queue reads), for a repository of a personal account and of an organization alike.
 //
 //	team set-fields <issue-number> <Urgent|High|Medium|Low> <High|Medium|Low>
 //
-// Repositories of a personal account have no issue fields: it says so and changes nothing.
+// A repository with no issue fields: it says so and changes nothing. When the fields cannot be read, it prints
+// gh's error and exits with its status.
 func setFields(io run.IO, args []string) error {
 	const prog = "team set-fields"
 	issue, err := need(io, prog, args, 0, "issue number")
@@ -164,22 +166,18 @@ func setFields(io run.IO, args []string) error {
 	if err != nil {
 		return err
 	}
-	res := gh.Run(io.Cwd, "repo", "view", r.Full, "--json", "nameWithOwner,owner", "--jq", `"\(.nameWithOwner) \(.owner.login)"`)
-	io.ErrRaw(res.Stderr)
-	if !res.OK() {
-		return run.Exit(res.Code)
+	full := r.Full
+	owner, name, _ := strings.Cut(full, "/")
+	fres := gh.Run(io.Cwd, "api", "graphql", "-f", `query=query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
+	issueFields(first: 20) { nodes { ... on IssueFieldSingleSelect { id name options { id name } } } } } }`,
+		"-F", "o="+owner, "-F", "n="+name, "--jq", ".data.repository.issueFields.nodes")
+	io.ErrRaw(fres.Stderr)
+	if !fres.OK() {
+		return run.Exit(fres.Code)
 	}
-	full, owner, _ := strings.Cut(res.Out(), " ")
-	// A personal account is no organization: gh fails, printing GitHub's answer, which is not the fields.
-	fres := gh.Run(io.Cwd, "api", "graphql", "-f", `query=query($o: String!) { organization(login: $o) { issueFields(first: 20) {
-	nodes { ... on IssueFieldSingleSelect { id name options { id name } } } } } }`, "-F", "o="+owner,
-		"--jq", ".data.organization.issueFields.nodes")
-	fields := "null"
-	if fres.OK() {
-		fields = fres.Out()
-	}
-	if fields == "null" || fields == "" {
-		io.Println(owner + " has no issue fields: Priority and Effort not set")
+	fields := fres.Out()
+	if fields == "null" || fields == "" || fields == "[]" {
+		io.Println(full + " has no issue fields: Priority and Effort not set")
 		return nil
 	}
 	v, _ := ojson.ParseValue([]byte(fields))

@@ -392,11 +392,14 @@ case "$*" in
 	cat "$f" 2>/dev/null || { echo "HTTP 404: Not Found" >&2; exit 1; } ;;
 "api graphql "*)
 	case "$*" in
-	# The owner, test, is a personal account: GitHub resolves no organization, and gh fails printing its answer.
-	*"organization(login"*)
-		echo '{"data":{"organization":null},"errors":[{"type":"NOT_FOUND","path":["organization"],"message":"Could not resolve to an Organization with the login of '"'test'"'."}]}'
-		echo "gh: Could not resolve to an Organization with the login of 'test'." >&2
-		exit 1 ;;
+	# The repository's own issue fields, through the caller's --jq filter, its owner test being a personal account:
+	# Priority and Effort, and a field of another type, which the query's fragment leaves empty. With no-issue-fields
+	# it has none; with fields-broken they cannot be read.
+	*"issueFields(first"*)
+		[ ! -f "$G/fields-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+		J='{"data":{"repository":{"issueFields":{"nodes":[{"id":"F_PRI","name":"Priority","options":[{"id":"O_URG","name":"Urgent"},{"id":"O_HIGH","name":"High"},{"id":"O_MED","name":"Medium"},{"id":"O_LOW","name":"Low"}]},{},{"id":"F_EFF","name":"Effort","options":[{"id":"O_EHIGH","name":"High"},{"id":"O_EMED","name":"Medium"},{"id":"O_ELOW","name":"Low"}]}]}}}}'
+		[ ! -f "$G/no-issue-fields" ] || J='{"data":{"repository":{"issueFields":{"nodes":[]}}}}'
+		answer "$@" ;;
 	*setIssueFieldValue*) echo "$*" >>"$G/field-sets"; echo '{}' ;;
 	# The review threads of pull request 92, through the caller's --jq filter: the nodes in threads-92, none
 	# without it; with threads-broken, they cannot be read.
@@ -4243,9 +4246,21 @@ out=$(team project add-status 3 "in progress" 2>&1); code=$?
 ok "a status the board has already: said, nothing sent" "$code $out $([ -f "$G/add-status-sent" ] && echo sent || echo none)" '0 board 3 "Roadmap" already has "in progress" none'
 rm -f "$G/boards.json" "$G/board.json" "$R/board-asked.3"
 
-echo "== team set-fields: a repository of a personal account"
+echo "== team set-fields: the repository's own issue fields, on a repository of a personal account"
+rm -f "$G/field-sets"
 out=$(team set-fields 42 High Low 2>&1); code=$?
-ok "it says so in one line, changes nothing and exits 0" "$code | $out | $(cat "$G/field-sets" 2>/dev/null | wc -l | tr -d ' ')" "0 | test has no issue fields: Priority and Effort not set | 0"
+ok "Priority and Effort set, by the ids of the repository's fields and options" "$code | $out | $(grep -o -e 'i=I_42' -e 'pf=F_PRI' -e 'po=O_HIGH' -e 'ef=F_EFF' -e 'eo=O_ELOW' "$G/field-sets" | paste -sd' ' -)" "0 | issue 42: Priority High, Effort Low | i=I_42 pf=F_PRI po=O_HIGH ef=F_EFF eo=O_ELOW"
+rm -f "$G/field-sets"
+out=$(team set-fields 42 Huge Low 2>&1); code=$?
+ok "an option the field lacks: refused, nothing set" "$code | $out | $(cat "$G/field-sets" 2>/dev/null | wc -l | tr -d ' ')" "1 | unknown Priority 'Huge' or Effort 'Low' | 0"
+touch "$G/no-issue-fields"
+out=$(team set-fields 42 High Low 2>&1); code=$?
+ok "a repository with no issue fields: it says so in one line, changes nothing and exits 0" "$code | $out | $(cat "$G/field-sets" 2>/dev/null | wc -l | tr -d ' ')" "0 | test/repo has no issue fields: Priority and Effort not set | 0"
+rm -f "$G/no-issue-fields"
+touch "$G/fields-broken"
+out=$(team set-fields 42 High Low 2>&1); code=$?
+ok "fields that cannot be read: gh's error, never no fields, and nothing set" "$code | $out | $(cat "$G/field-sets" 2>/dev/null | wc -l | tr -d ' ')" "1 | HTTP 502: Bad Gateway | 0"
+rm -f "$G/fields-broken"
 
 echo "== team dispatch: takes are no messages"
 date +%s >"$S/$TL1/alive"

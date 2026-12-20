@@ -111,7 +111,7 @@ Needs:
 
 Every command the sessions and the plugin's hooks run is `team <command>`: `team comment`, `team push`, `team daemon`, `team cluster`, `team checkout-scheduler` and the rest. `team --help` lists them by type, in groups (talking, planning, an issue's work, sessions, machines and the plugin), without the ones only the daemon, the hooks and other `team` commands run, and `team <command> --help` prints a command's usage line, running nothing. The briefs and skills say which session runs which; you run one yourself only when the tech lead gives you a command, such as `team setup`. `team version` prints the binary's version (`dev` for a build from source).
 
-How a repository is developed and tested comes from the repository itself: its CLAUDE.md files and skills. Priority and Effort are GitHub organization issue fields; repositories of a personal account have none.
+How a repository is developed and tested comes from the repository itself: its CLAUDE.md files and skills. Priority and Effort are the repository's own GitHub issue fields, of a personal account's repository as of an organization's, when it has them.
 
 ## Updating
 
