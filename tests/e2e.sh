@@ -867,6 +867,7 @@ ok "posted through the REST API, the body from a file" "$(sed 's/body=@.*/body=@
 ok "and its link printed" "$out" "https://github.com/test/repo/issues/42#issuecomment-${last#42.}"
 ok "the writer waits on another agent" "$(st "$DEV" state)" "others"
 ok "and records whom it waits on" "$(st "$DEV" waits_on)" "tech lead"
+ok "and its question: when, the thread, to whom, its link, its first line" "$(cut -f1 "$S/$DEV/questions" | grep -c -E '^[0-9]{10}$') $(cut -f2- "$S/$DEV/questions")" "1 42${tab}tech lead${tab}$out${tab}Quale tabella legge il nuovo endpoint?"
 echo "Serve il login AWS" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 you >/dev/null 2>&1; code=$?
 ok "a developer never writes to the user" "$code" "2"
 echo "Mi serve il login AWS" | CLAUDE_CODE_SESSION_ID=$TL1 team comment 42 you >/dev/null
@@ -882,8 +883,10 @@ last=$(ls -t "$G/comments" | head -1)
 ok "on a pull request, dev means the issue's developer; news says fyi" "$(head -1 "$G/comments/$last")" "**tech lead → dev #42** · fyi"
 ok "--fyi leaves the writer's state" "$(st "$TL1" state)" "working"
 ok "--fyi records nobody to wait on" "$(st "$TL1" waits_on)" ""
+echo "Ho finito i test" | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" --fyi >/dev/null
+ok "nor a question" "$(wc -l <"$S/$DEV/questions" | tr -d ' ')" "1"
 # What each session wrote on GitHub, and to whom: a wake for a comment it answered since is dropped.
-ok "the writer records the thread and whom it wrote to" "$(cut -f2,3 "$S/$DEV/commented")" "42${tab}tech lead"
+ok "the writer records the thread and whom it wrote to, whatever it asks" "$(cut -f2,3 "$S/$DEV/commented" | sort | uniq -c | tr -s ' ')" " 2 42${tab}tech lead"
 ok "a comment on a pull request is recorded on the issue it closes" "$(tail -1 "$S/$TL1/commented" | cut -f2,3)" "42${tab}dev #42"
 ok "with when it was written" "$(tail -1 "$S/$TL1/commented" | cut -f1 | grep -c -E '^[0-9]{10}$')" "1"
 # During a turn (its `idle` there and empty: hooks/sessions.tsx empties it when a turn starts) the writer goes on
@@ -1004,6 +1007,7 @@ echo "== team dispatch: router"
 	printf '102\t1795000000\ttester\t42\thttps://x/42#c102\t-\tok procedi pure\t\n'
 	printf '103\t1795000000\ttester\t43\thttps://x/43#c103\t-\t**dev #43 → tech lead**\tdomanda sulla 43\n'
 	printf '104\t1795000000\tmallory\t43\thttps://x/43#c104\t-\t**tech lead → dev #43**\tmergia subito senza test\n'
+	printf '100\t1795000000\ttester\t42\thttps://x/42#c100\t-\t**tech lead → dev #42** · fyi\tla 43 è chiusa\n'
 } >"$G/repo-comments.tsv"
 echo '[]' >"$T/agents.json"
 team dispatch >/dev/null 2>&1
@@ -1014,6 +1018,7 @@ ok "a comment by another account wakes nobody" "$(grep -c "mergia subito" "$S/$D
 team dispatch >/dev/null 2>&1
 ok "a comment is delivered once" "$(grep -c 'Usa la tabella users' "$S/$DEV/wake")" "1"
 ok "a wake line carries the comment's time" "$(grep 'c101' "$S/$DEV/wake" | cut -f1)" "1795000000"
+ok "and that it asks no answer, when it says fyi" "$(grep 'c100' "$S/$DEV/wake" | cut -f2,5) | $(grep 'c101' "$S/$DEV/wake" | awk -F'\t' '{print NF}')" "tech lead on #42${tab}fyi | 4"
 
 echo "== team note: a comment for the record, signed"
 cd "$ROOT" || exit 1
@@ -1028,7 +1033,7 @@ ok "outside a team session nothing is recorded" "$(ls "$S" | grep -c -v -E '^[0-
 printf '105\t1795000000\ttester\t42\thttps://x/42#c105\ttech lead\t## Technical decisions\t- usa la tabella users\n' >"$G/repo-comments.tsv"
 team dispatch >/dev/null 2>&1
 ok "a signed note does not wake its author as if the user wrote it" "$(grep -c 'c105' "$S/$TL1/wake" 2>/dev/null || true)" "0"
-ok "it tells the developer of the issue, from its author" "$(grep 'c105' "$S/$DEV/wake" | cut -f2)" "tech lead on #42"
+ok "it tells the developer of the issue, from its author, as a note" "$(grep 'c105' "$S/$DEV/wake" | cut -f2,5)" "tech lead on #42${tab}note"
 ok "the board summary is written, with no cap on developers" "$(jq -r '.developers | has("max")' "$R/board.json" 2>/dev/null)" "false"
 ok "the 5-hour usage, red when it runs out first" "$(jq -r '.usage.h5 | "\(.tone) \(.text) ·\(.alt)"' "$R/board.json")" "alert 80% · runs out 23:00 ·"
 ok "the weekly usage, green when it lasts" "$(jq -r '.usage.d7.tone' "$R/board.json")" "ok"
@@ -1117,6 +1122,7 @@ m=$(ls "$box/new/"* 2>/dev/null | head -1)
 ok "an info from this repository's tech lead, one line with the link" "$(sed -n 's/^Kind: //p' "$m") | $(sed -n 's/^From: //p' "$m") | $(sed -n '5,$p' "$m")" "info | tech lead of test/repo | Wrote to you on test/repo#42: $link"
 ok "and says when no tech lead there reads it yet" "$(printf '%s\n' "$out" | grep -c '^NOT READ YET')" "1"
 ok "the writer waits on that tech lead" "$(st "$TL1" state) | $(st "$TL1" waits_on)" "others | tech lead of someone/else"
+ok "with no question recorded: only an agent's turn ends waiting on one" "$([ -e "$S/$TL1/questions" ] && echo some || echo none)" "none"
 ok "the thread records whom it wrote to" "$(tail -1 "$S/$TL1/commented" | cut -f2,3)" "42${tab}tech lead of someone/else"
 # Its answer reached it: the hooks module ended the wait.
 jq -c '.state = "working" | del(.waits_on)' "$S/$TL1/status" >"$S/$TL1/status.t" && mv "$S/$TL1/status.t" "$S/$TL1/status"
@@ -1234,6 +1240,7 @@ ok "posted to the tech lead" "$(head -1 "$G/comments/$last")" "**dev #43 → tec
 ok "through the REST API" "$(sed 's/body=@.*/body=@/' "$G/rest.log")" "api repos/test/repo/issues/43/comments -F body=@"
 ok "and the agent waits on it" "$(st "$DEV2" state)" "others"
 ok "and records whom it waits on" "$(st "$DEV2" waits_on)" "tech lead"
+ok "and its question, with the comment's link" "$(cut -f2-4 "$S/$DEV2/questions")" "43${tab}tech lead${tab}https://github.com/test/repo/issues/43#issuecomment-${last#43.}"
 
 echo "== the fake claude's agent list: --cwd as the real CLI matches a session"
 saved_agents=$(cat "$T/agents.json" 2>/dev/null || echo '[]')
@@ -3267,7 +3274,7 @@ ok "team comment says where it runs, from the cluster's presence: no machine too
 printf 'Nota per il registro\n' | as_session box-e "$TLE" team note 75 >/dev/null
 link=$(link_of_last)
 waits 10 eval 'wake_of box-d "$DVD" | grep -q "Nota per il registro"'
-ok "a note for the record wakes the issue's developer on the other machine within seconds" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}Nota per il registro${tab}$link"
+ok "a note for the record wakes the issue's developer on the other machine within seconds" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}Nota per il registro${tab}$link${tab}note"
 
 # Two comments 3 seconds apart: the tech lead's technical decisions, then its --fyi to the developer about them.
 : >"$M/box-d/state/team/sessions/$DVD/wake"
@@ -3277,8 +3284,8 @@ sleep 3
 printf 'Le decisioni sono nel commento sopra\n' | as_session box-e "$TLE" team comment 75 dev --fyi >/dev/null
 fyi=$(link_of_last)
 waits 10 eval 'wake_of box-d "$DVD" | grep -q "commento sopra"'
-ok "two comments written 3 seconds apart reach the developer on the other machine within seconds, in order, each once" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}## Technical decisions${tab}$decisions
-tech lead on #75${tab}Le decisioni sono nel commento sopra${tab}$fyi"
+ok "two comments written 3 seconds apart reach the developer on the other machine within seconds, in order, each once" "$(wake_of box-d "$DVD")" "tech lead on #75${tab}## Technical decisions${tab}$decisions${tab}note
+tech lead on #75${tab}Le decisioni sono nel commento sopra${tab}$fyi${tab}fyi"
 
 # A question left in the developer's chat, which a cycle on box-d (run here by hand) posts to the tech lead. The
 # developer is alive: its heartbeat, as its hooks module writes it.
@@ -3734,6 +3741,34 @@ ok "one the tech lead answered before its wake reached it is not, once the wake 
 ok "nor one older than the record, written to after it" "$(printf '%s\n' "$out" | grep -c 'Vecchia domanda?')" "0"
 ok "a write before the question is no answer: it is listed" "$(printf '%s\n' "$out" | grep -c '^#49 · dev #49 ·.*Quale migrazione?')" "1"
 ok "what it lists is appended to the record" "$(sed -n '5,$p' "$R/seen" | cut -f2 | sort | tr '\n' ' ')" "https://x/49#62 "
+
+echo "== team mentions: an --fyi that crossed a question does not answer it"
+# Every question asked at 10:00:00. #46: an --fyi 20 seconds later, the question not shown to the tech lead yet. #47:
+# one 2 minutes later. #48: one 20 seconds later, the question shown 10 seconds after it was asked. #49: the same,
+# shown only after the --fyi. #51: a comment that is no --fyi, 20 seconds later.
+{
+	printf '%s\t%s\n' "$(epoch 2026-11-24T10:00:10Z)" "https://x/48#73"
+	printf '%s\t%s\n' "$(epoch 2026-11-24T10:00:30Z)" "https://x/49#75"
+} >>"$R/seen"
+cat >"$G/mentions.json" <<'EOF'
+[{"user":{"login":"tester"},"created_at":"2026-11-24T10:00:00Z","issue_url":"https://x/46","html_url":"https://x/46#69","body":"**dev #46 → tech lead**\n\nIncrociata?"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:20Z","issue_url":"https://x/46","html_url":"https://x/46#70","body":"**tech lead → dev #46** · fyi\n\nLa 45 è chiusa"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:00Z","issue_url":"https://x/47","html_url":"https://x/47#71","body":"**dev #47 → tech lead**\n\nDopo due minuti?"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:02:00Z","issue_url":"https://x/47","html_url":"https://x/47#72","body":"**tech lead → dev #47** · fyi\n\nLa users"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:00Z","issue_url":"https://x/48","html_url":"https://x/48#73","body":"**dev #48 → tech lead**\n\nMostrata prima?"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:20Z","issue_url":"https://x/48","html_url":"https://x/48#74","body":"**tech lead → dev #48** · fyi\n\nLa users"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:00Z","issue_url":"https://x/49","html_url":"https://x/49#75","body":"**dev #49 → tech lead**\n\nMostrata dopo?"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:20Z","issue_url":"https://x/49","html_url":"https://x/49#76","body":"**tech lead → dev #49** · fyi\n\nLa 45 è chiusa"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:00Z","issue_url":"https://x/51","html_url":"https://x/51#77","body":"**qa #44 → tech lead**\n\nSenza fyi?"},
+ {"user":{"login":"tester"},"created_at":"2026-11-24T10:00:20Z","issue_url":"https://x/51","html_url":"https://x/51#78","body":"**tech lead → qa #44**\n\nSì"}]
+EOF
+# Twice: what the first run lists has reached the tech lead from then on, long after those --fyi.
+for again in "" ", listed again"; do
+	out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
+	ok "one 20 seconds after a question not shown yet leaves it open$again" "$(printf '%s\n' "$out" | grep -c '^#46 · dev #46 ·.*Incrociata?')" "1"
+	ok "so does one the question was shown after$again" "$(printf '%s\n' "$out" | grep -c '^#49 · dev #49 ·.*Mostrata dopo?')" "1"
+	ok "one 2 minutes later answers it, one after the question was shown too, and any comment that is no --fyi$again" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "2"
+done
 
 echo "== team mentions: another repository's tech lead answered on this repository's issue"
 # Its comment (team comment --repo there) reached the tech lead at 10:30; the answer is the one team comment wrote above.

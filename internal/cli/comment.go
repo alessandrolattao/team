@@ -69,7 +69,8 @@ func headerOf(from, to string, fyi bool) string {
 // agent of that issue), "dev #<n>", "review #<n>" or "qa #<n>" (of another issue), "tech lead of <owner/name>"
 // (another repository's, from a tech lead only: also left in its inbox, team tell).
 // --fyi: an answer is not expected; the comment sets no wait. Without it the writer waits on its recipient
-// (others, or you for the user): at once between turns; written during a turn, from when the turn ends.
+// (others, or you for the user): at once between turns; written during a turn, from when the turn ends. An agent's
+// turns end waiting on it until it is answered (recordQuestion).
 // --repo <owner/name>: on ANOTHER repository's issue, from a tech lead only, to its tech lead only.
 // --attach '<file>#<alt text>': an image or a video in the comment, its path relative to the current folder, the
 // alt text optional; repeatable. gh uploads it (gh.Comment).
@@ -244,7 +245,8 @@ func comment(io run.IO, args []string) error {
 				})
 			}
 		} else {
-			wait("others", "waits for "+address+": "+first)
+			wait("others", waitOn(address, first))
+			recordQuestion(me, issue, address, link, first)
 			state.StatusSet(me, func(o *ojson.Object) { o.Set("waits_on", address) })
 		}
 	}

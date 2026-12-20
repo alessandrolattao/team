@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,16 +19,23 @@ import (
 // reach the session only once the turn ends, but it stops the step that cannot be undone.
 //
 // The daemon appends each comment written to a session to the session's `wake` (team dispatch), one line each:
-// time, from ("<author> on #<issue>"), first line, link. The hooks module delivers them between turns, and counts
-// the lines it read in `wake-read`; in a turn it appends them to the conversation as a note, which a request of
-// the main loop carries: its line in `carried` (<at> <from> <link> <time>) then has the time of that request, 0
-// while it waits for one (hooks/sessions.tsx).
+// time, from ("<author> on #<issue>"), first line, link, then its kind when it has one. The hooks module delivers
+// them between turns, and counts the lines it read in `wake-read`; in a turn it appends them to the conversation as
+// a note, which a request of the main loop carries: its line in `carried` (<at> <from> <link> <time>) then has the
+// time of that request, 0 while it waits for one (hooks/sessions.tsx).
+
+// The kinds of a comment of `wake`: one that asks no answer (team comment --fyi), and one for the record, written
+// to nobody (team note). Any other has none.
+const (
+	kindFyi  = "fyi"
+	kindNote = "note"
+)
 
 // wakeComment is a GitHub comment of a session's `wake`: its time (epoch seconds, 0 when unknown), from whom and
-// on which issue, its first line and its link.
+// on which issue, its first line, its link and its kind.
 type wakeComment struct {
-	time                            int64
-	from, author, issue, what, link string
+	time                                  int64
+	from, author, issue, what, link, kind string
 }
 
 // text is the comment as a wake gives it: who, on which issue, the first line and the link.
@@ -130,17 +138,33 @@ func isAnswered(c wakeComment, by []said, role string, seen map[string]int64) bo
 	return false
 }
 
-// unreadComments are the GitHub comments of the session's `wake` it has not read yet, in their order: past the
-// lines a wake read (`wake-read`), not carried by a request (`carried` with a time), not answered on GitHub
-// (isAnswered). A line that is no GitHub comment, as the main checkout freed for it, is none of them; a deleted
-// comment is not asked about.
-func unreadComments(id string) []wakeComment {
+// wakeLines are the lines of the session's `wake`.
+func wakeLines(id string) []string {
 	var lines []string
 	for _, line := range strings.Split(fsx.Read(state.File(id, "wake")), "\n") {
 		if line != "" {
 			lines = append(lines, line)
 		}
 	}
+	return lines
+}
+
+// wakeCommentOf is a line of `wake` as its GitHub comment; false for one that is none, as the main checkout freed
+// for the session.
+func wakeCommentOf(line string) (wakeComment, bool) {
+	f := append(strings.Split(line, "\t"), "", "", "", "")
+	m := commentFrom.FindStringSubmatch(f[1])
+	if m == nil || f[3] == "" {
+		return wakeComment{}, false
+	}
+	return wakeComment{time: wakeNumber(f[0]), from: f[1], author: m[1], issue: m[2], what: f[2], link: f[3], kind: f[4]}, true
+}
+
+// unreadComments are the GitHub comments of the session's `wake` it has not read yet, in their order: past the
+// lines a wake read (`wake-read`), not carried by a request (`carried` with a time), not answered on GitHub
+// (isAnswered). A deleted comment is not asked about.
+func unreadComments(id string) []wakeComment {
+	lines := wakeLines(id)
 	read := wakeNumber(fsx.Read(state.File(id, "wake-read")))
 	if read < 0 || read > int64(len(lines)) {
 		read = 0
@@ -154,13 +178,8 @@ func unreadComments(id string) []wakeComment {
 	}
 	var out []wakeComment
 	for _, line := range lines[read:] {
-		f := append(strings.Split(line, "\t"), "", "", "")
-		m := commentFrom.FindStringSubmatch(f[1])
-		if m == nil || f[3] == "" {
-			continue
-		}
-		c := wakeComment{time: wakeNumber(f[0]), from: f[1], author: m[1], issue: m[2], what: f[2], link: f[3]}
-		if carried[c.link] > 0 || isAnswered(c, by, role, seen) {
+		c, ok := wakeCommentOf(line)
+		if !ok || carried[c.link] > 0 || isAnswered(c, by, role, seen) {
 			continue
 		}
 		out = append(out, c)
@@ -204,9 +223,10 @@ func markCarried(id string, printed []wakeComment, now int64) {
 // endWait ends the session's wait when a comment printed is from the one it waits on, as a delivery does
 // (hooks/sessions.tsx answered): working, answered by them, with nothing to put back at the turn's end. The wait
 // is the one the turn's end puts back (resume_to), else the session's own; a tech lead that asked the user in its
-// own chat waits on the user. A comment of the tech lead's written before the wait began does not end it. A done
-// session waits on nobody.
+// own chat waits on the user. A comment of the tech lead's written before the wait began does not end it, nor does
+// any that leaves an agent's question to them open (openQuestions). A done session waits on nobody.
 func endWait(id, role string, printed []wakeComment, now int64) {
+	open := openQuestions(id)
 	state.StatusSet(id, func(o *ojson.Object) {
 		wait := o
 		if back, ok := o.Get("resume_to").(*ojson.Object); ok && o.String("state") != "done" {
@@ -220,6 +240,9 @@ func endWait(id, role string, printed []wakeComment, now int64) {
 			waitsOn = theUser
 		case (wait.String("state") == "others" || isTechLeadAsking) && isString:
 		default:
+			return
+		}
+		if slices.ContainsFunc(open, func(q question) bool { return q.to == waitsOn }) {
 			return
 		}
 		since, _ := wait.Int("since")

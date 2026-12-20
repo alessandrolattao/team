@@ -3,7 +3,8 @@
 //
 //	<team state>/sessions/<id>/   one folder per session: role, cwd, config, alive, idle, status, color, name,
 //	                              asked, blocked, wake, commented, version (what the hooks module and the CLI
-//	                              read and write), permission (the tool a permission prompt asks for, team hook
+//	                              read and write), questions (what an agent asked on GitHub, one line each: when,
+//	                              the thread, whom, the comment's link, its first line), permission (the tool a permission prompt asks for, team hook
 //	                              session-blocked), stuck.told (the since of the stuck spell the dispatcher told
 //	                              the tech lead), placeholders (each placeholder of the brief a developer,
 //	                              reviewer, QA agent or spike was launched with and its value, a JSON object:
@@ -31,7 +32,8 @@
 // removes it, except on a done session, which it leaves as it is; a new wait records its own.
 // resume_to: the wait a turn's end puts back (hooks/sessions.tsx, markTurn), {"state", "detail", "since"}: the
 // one the session waited in when a turn woke it, or one team comment recorded during a turn, which goes on
-// working until it ends. A Set removes it, as it removes waits_on: a state set after the wait wins.
+// working until it ends. A Set removes it, as it removes waits_on: a state set after the wait wins, but an agent
+// whose question is still open (questions) ends its turn waiting for the answer whatever was set since.
 // started: when a developer, a reviewer or a QA agent was launched (team role): the dispatcher wakes it for no
 // comment written before.
 // state: working (cyan), others (purple: waits on another agent or the checkout), you (yellow: waits on the

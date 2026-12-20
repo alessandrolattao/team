@@ -197,13 +197,18 @@ func (c *cycle) fromElsewhere(signer string) bool {
 }
 
 // wake leaves a message for the session, which its hooks module delivers between turns. at is the comment's
-// time (epoch seconds): a session that answered on its thread after it is not woken.
-func (c *cycle) wake(id, at, from, text, link string) {
+// time (epoch seconds): a session that answered on its thread after it is not woken. kind is the comment's, when it
+// has one (kindFyi, kindNote): what answers the session's question is neither a note nor an --fyi that crossed it.
+func (c *cycle) wake(id, at, from, text, link, kind string) {
 	text = flattened.Replace(text)
 	if t := []rune(text); len(t) > 200 {
 		text = string(t[:200])
 	}
-	_ = fsx.Append(state.File(id, "wake"), at+"\t"+from+"\t"+text+"\t"+link+"\n") // a session gone meanwhile
+	line := at + "\t" + from + "\t" + text + "\t" + link
+	if kind != "" {
+		line += "\t" + kind
+	}
+	_ = fsx.Append(state.File(id, "wake"), line+"\n") // a session gone meanwhile
 }
 
 // rows are the lines of a listing as read reads them, n fields each split at tabs, the last one taking the rest.
@@ -299,8 +304,11 @@ func (c *cycle) comments() {
 		if isTake(first) {
 			continue
 		}
-		from, to, text := "", "", first
+		from, to, text, kind := "", "", first, ""
 		header := commentHeader.FindStringSubmatch(first) // "**from → to**", with " · fyi" when no answer is owed
+		if header != nil && header[3] != "" {
+			kind = kindFyi
+		}
 		switch {
 		case c.fromElsewhere(signed):
 			// Another repository's tech lead (team comment or team note --repo there): to this repository's tech
@@ -315,7 +323,7 @@ func (c *cycle) comments() {
 			// A session's comment for the record (team note): not the user's, and to nobody in particular. It
 			// tells the issue's developer; one that holds the issue's technical decisions, its reviewer and QA
 			// agent too, whom the decisions concern.
-			from, to = signed, "(record)"
+			from, to, kind = signed, "(record)", kindNote
 			if holdsDecisions(first) {
 				to = "(decisions)"
 			}
@@ -335,7 +343,7 @@ func (c *cycle) comments() {
 					continue
 				}
 			}
-			c.wake(id, created, from+" on #"+issue, text, link)
+			c.wake(id, created, from+" on #"+issue, text, link, kind)
 		}
 	}
 	keepLast(seen, 2000)
@@ -452,7 +460,7 @@ func (c *cycle) issues() {
 			continue
 		}
 		if t := c.techLeadHere(); t != "" {
-			c.wake(t, created, signed+" on #"+number, title, link)
+			c.wake(t, created, signed+" on #"+number, title, link, "")
 		}
 	}
 	keepLast(seen, 2000)
@@ -477,14 +485,17 @@ func (c *cycle) chatQuestions() {
 				question = strings.TrimRight(strings.Join(lines[3:], "\n"), "\n")
 			}
 			body := "**" + repo.AddressOf(id) + " → tech lead**\n\nAsked in its own chat:\n\n" + question + "\n"
-			if !gh.RestBody(c.io.Cwd, body, "repos/"+c.r.Full+"/issues/"+issue+"/comments").OK() {
+			posted := gh.RestBody(c.io.Cwd, body, "repos/"+c.r.Full+"/issues/"+issue+"/comments")
+			if !posted.OK() {
 				continue
 			}
 			nudge(c.r.Full, issue, "tech lead")
 			_ = fsx.Touch(asked + ".told") // asked again next time
-			state.Set(id, "others", "waits for tech lead: "+fsx.Line(asked, 4))
+			first := fsx.Line(asked, 4)
+			state.Set(id, "others", waitOn("tech lead", first))
 			// The same wait as team comment's: the tech lead's answer ends it (hooks/sessions.tsx).
 			state.StatusSet(id, func(o *ojson.Object) { o.Set("waits_on", "tech lead") })
+			recordQuestion(id, issue, "tech lead", linkOf(posted.Stdout), first)
 		}
 	}
 }

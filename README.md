@@ -30,7 +30,7 @@ Every exchange about an issue is a comment on it. Its first line says who writes
 Every session has the color of its state, in `claude agents` too:
 
 - **cyan**: working;
-- **purple**: waiting on another agent or on the main checkout;
+- **purple**: waiting on another agent or on the main checkout. An agent whose question to another one has no answer yet ends each turn so: its answer is the next comment written to it on that issue by the one it asked, not a note, nor an `--fyi` written less than a minute after the question by someone who had not been shown it yet;
 - **yellow**: the tech lead waits on you (only the tech lead: the agents never do);
 - **red**: stuck (its session died, a turn failed, it waits for a permission prompt, or a developer, reviewer, QA agent or spike has been silent for 20 minutes with nothing to wait for, no background work of its own in flight either). The plugin tells the tech lead of a stuck developer, reviewer or QA agent, once, on its issue, but not of one stopped on the usage limit, which it wakes by itself when the limit resets; a developer, reviewer, QA agent or spike whose turn ends on the context limit is compacted and woken to go on, whatever the account's auto-compact setting, and only a compaction that fails turns it stuck (`context limit reached: the compaction failed (<reason>)`); a session that ended stays listed, stuck, until its issue is done. A spike whose session was stopped or removed is not stuck: it is done, and leaves the board at the daemon's next cycle;
 - **green**: idle, a tech lead with nothing in progress, waiting for work;

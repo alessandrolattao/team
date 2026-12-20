@@ -15,8 +15,10 @@ import type { Board, BoardCluster, BoardMachine, BoardRow, Dev, DevPr, DevRuns, 
 //     flight (the Stop hook's `background_tasks`) waits on it, never stuck for its silence. A done session is
 //     left as it is: done is final. A wait recorded during a turn (`resume_to`: the one a woken session waited
 //     in, or one team comment wrote) shows from when the turn ends, unless a `team` command set a state after
-//     it. The error a turn ended on is read in the session's transcript, Claude Code's record of it: the usage
-//     limit, which the dispatcher does not tell the tech lead of, or an API error, which it does (readError).
+//     it. An agent whose question to someone on GitHub is not answered yet (`questions`, openOf) waits for it
+//     from the turn's end, never working, whatever set its state since. The error a turn ended on is read in the
+//     session's transcript, Claude Code's record of it: the usage limit, which the dispatcher does not tell the
+//     tech lead of, or an API error, which it does (readError).
 //     An agent's turn that ended on the context limit ("Prompt is too long") is no error: the module compacts
 //     its session, as /compact does, and wakes it to go on (compactContext); a compaction that fails is stuck,
 //     saying why. A tech lead's context is left as it is. After any compaction, this one included, the
@@ -243,6 +245,10 @@ type Status = {
   waits_on?: string
 }
 
+// How long after a question, in seconds, an --fyi may have been written by someone who had not read it
+// (internal/cli/questions.go).
+const CROSSING_S = 60
+
 // The detail a turn that starts gives; a turn that ends with it untouched changed nothing.
 const TURN_DETAIL = 'at work'
 
@@ -373,6 +379,7 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
     }
     const now = Math.floor((await $.clock.now()) / 1000)
     await writeText($, `${folder}/idle`, isRunning ? '' : `${now}\n`)
+    const open = isRunning ? [] : await openOf($, folder)
     const status = await readStatus($, folder)
     if (isRunning) {
       // A turn that starts ends a stop on the usage limit: a turn that stops on it again records a new one.
@@ -403,6 +410,15 @@ async function markTurn($: EngineInterface, isRunning: boolean): Promise<void> {
           status.detail = back.detail
           status.since = back.since
         }
+      }
+      // An agent whose question is still open waits for it, whatever set its state since it asked: its silence is
+      // that wait. The last one asked, when several are.
+      const question = open.at(-1)
+      if (status.state === 'working' && question !== undefined) {
+        status.state = 'others'
+        status.detail = `waits for ${question.to}: ${question.text}`
+        status.since = question.time
+        status.waits_on = question.to
       }
       // A tech lead whose turn ends with nothing in progress, no question for the user and nobody to wait
       // on, waits for work: idle (green). A question team hook asks finds afterwards turns it yellow anyway.
@@ -1618,10 +1634,11 @@ async function tick($: EngineInterface): Promise<void> {
   }
 }
 
-// A wake line as team dispatch and team checkout-scheduler write it: time, from, what, link. A GitHub comment's from is
-// "<author> on #<issue>", the issue being its thread (an issue and the pull requests that close it), its
-// time is the comment's and its link the comment's own.
-type WakeLine = { time: number; from: string; link: string; text: string }
+// A wake line as team dispatch and team checkout-scheduler write it: time, from, what, link, then its kind when it
+// has one. A GitHub comment's from is "<author> on #<issue>", the issue being its thread (an issue and the pull
+// requests that close it), its time is the comment's and its link the comment's own; its kind is `fyi` when it asks
+// no answer (team comment --fyi), `note` when it is written to nobody (team note).
+type WakeLine = { time: number; from: string; link: string; text: string; kind: string }
 
 // What the session wrote on GitHub (team comment, team note), one line of `commented` each: when, on which
 // thread, to whom (an address; empty for a note).
@@ -1698,6 +1715,43 @@ function isAnswered(line: WakeLine, said: Said[], role: string, seen: Seen): boo
   return said.some(s => s.issue === comment.issue && s.time > line.time)
 }
 
+// A question the session asked on GitHub (team comment without --fyi, or one left in its chat that team dispatch
+// posted), one line of `questions` each: when, on which thread, whom, the comment's link, its first line. A tech
+// lead has none.
+type Question = { time: number; issue: string; to: string; link: string; text: string }
+
+// The session's questions no comment written to it answers yet, in the order asked, as team mentions and the `team`
+// commands tell it (internal/cli/questions.go): a later comment of the one asked, on the same thread, answers
+// one; a note does not, nor an --fyi that crossed it, written less than CROSSING_S after it by someone the plugin
+// had not shown it yet. What it showed the tech lead (`seen`) is known on the tech lead's machine only: anywhere
+// else a question counts as not shown.
+async function openOf($: EngineInterface, folder: string): Promise<Question[]> {
+  const asked = (await readText($, `${folder}/questions`))
+    .split('\n')
+    .filter(line => line !== '')
+    .map((line): Question => {
+      const [time = '', issue = '', to = '', link = '', text = ''] = line.split('\t')
+      return { time: Number(time), issue, to, link, text }
+    })
+  if (asked.length === 0) {
+    return []
+  }
+  const lines = await linesOf($, folder)
+  const { repo } = await readStatus($, folder)
+  const seen: Seen = repo === undefined ? new Map() : await seenOf($, repo)
+  return asked.filter(
+    question =>
+      !lines.some(line => {
+        const comment = commentOf(line.from)
+        if (comment === null || comment.author !== question.to || comment.issue !== question.issue || line.kind === 'note' || !(line.time > question.time)) {
+          return false
+        }
+        const isShown = (seen.get(question.link) ?? Infinity) < line.time
+        return line.kind !== 'fyi' || line.time - question.time >= CROSSING_S || isShown
+      }),
+  )
+}
+
 // A GitHub comment's link as team dispatch writes it (the comment's html_url) as its repository and its id;
 // null for any other link (a new issue) or none (the checkout).
 function commentLink(link: string): { repo: string; id: string } | null {
@@ -1727,25 +1781,31 @@ async function isGone($: EngineInterface, cwd: string, link: string): Promise<bo
   return false
 }
 
-// The lines of the session's `wake` no wake has read yet (`wake-read` counts those it read), and how many
-// lines it holds.
-async function unreadOf($: EngineInterface, folder: string): Promise<{ count: number; unread: WakeLine[] }> {
+// The lines of the session's `wake`.
+async function linesOf($: EngineInterface, folder: string): Promise<WakeLine[]> {
   let wake = ''
   try {
     wake = await $.fs.read(`${folder}/wake`)
   } catch {
     wake = ''
   }
-  const lines = wake.split('\n').filter(line => line !== '')
+  return wake
+    .split('\n')
+    .filter(line => line !== '')
+    .map(line => {
+      const [time = '', from = '', what = '', link = '', kind = ''] = line.split('\t')
+      return { time: Number(time), from, link, text: `${from}: ${what}${link !== '' ? ` (${link})` : ''}`, kind }
+    })
+}
+
+// Those lines no wake has read yet (`wake-read` counts those it read), and how many lines `wake` holds.
+async function unreadOf($: EngineInterface, folder: string): Promise<{ count: number; unread: WakeLine[] }> {
+  const lines = await linesOf($, folder)
   let delivered = Number(await readText($, `${folder}/wake-read`)) || 0
   if (delivered > lines.length) {
     delivered = 0
   }
-  const unread = lines.slice(delivered).map(line => {
-    const [time = '', from = '', what = '', link = ''] = line.split('\t')
-    return { time: Number(time), from, link, text: `${from}: ${what}${link !== '' ? ` (${link})` : ''}` }
-  })
-  return { count: lines.length, unread }
+  return { count: lines.length, unread: lines.slice(delivered) }
 }
 
 // A done session's lines in `wake` no wake has read: marked read (`wake-read`), never delivered.
@@ -2025,11 +2085,13 @@ async function wakeUp($: EngineInterface, folder: string, role: string, status: 
 // ends. A tech lead that asked the user in its own chat waits on the user, who may answer on GitHub too: as a
 // prompt the user types, the user's comment ends that wait. A comment from anyone else leaves the wait: worked
 // for the turn, back to waiting after it. So does one of the tech lead's written before the question (the wait's
-// `since`), which is always delivered, late too. While markTurn keeps a wait for the turn's end (`resume_to`: the
-// one it was woken in, or one team comment recorded in the turn), that is the wait. Each `from` is a wake line's
-// as team dispatch writes it, "<author> on #<issue>". A done session waits on nobody, whatever team comment
-// recorded after team done: it stays done.
+// `since`), which is always delivered, late too, and any that leaves an agent's question to its author open
+// (openOf), as an --fyi that crossed it. While markTurn keeps a wait for the turn's end (`resume_to`: the one it
+// was woken in, or one team comment recorded in the turn), that is the wait. Each `from` is a wake line's as team
+// dispatch writes it, "<author> on #<issue>". A done session waits on nobody, whatever team comment recorded after
+// team done: it stays done.
 async function answered($: EngineInterface, folder: string, role: string, lines: { from: string; time?: number }[], now: number): Promise<void> {
+  const open = await openOf($, folder)
   const status = await readStatus($, folder)
   const wait = status.state !== 'done' && status.resume_to !== undefined ? status.resume_to : status
   const isTechLeadAsking = wait.state === 'you' && role === 'tech-lead'
@@ -2044,7 +2106,7 @@ async function answered($: EngineInterface, folder: string, role: string, lines:
     .filter(line => commentOf(line.from)?.author !== 'tech lead' || (line.time ?? 0) > since)
     .map(line => commentOf(line.from)?.author)
     .find(from => from === waitsOn)
-  if (author === undefined) {
+  if (author === undefined || open.some(question => question.to === author)) {
     return
   }
   status.state = 'working'

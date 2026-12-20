@@ -293,6 +293,102 @@ test('a tech lead comment older than the question a developer waits on, delivere
   expect(`${status.state} · ${status.detail} · ${status.waits_on}`).toBe('working · answered by tech lead · undefined')
 })
 
+// A question a developer asked the tech lead on GitHub ten minutes ago, as team comment records it in its
+// `questions`, and the wait it left in its status.
+const ASKED = NOW / 1000 - 600
+const QUESTION = `${ASKED}\t42\ttech lead\t${link(400)}\twhich table?\n`
+const WAIT = { role: 'dev', repo: 'acme/shop', issue: 42, state: 'others', detail: 'waits for tech lead: which table?', since: ASKED, waits_on: 'tech lead' }
+const WAITING = `others · waits for tech lead: which table? · ${ASKED} · tech lead`
+// GitHub out of reach: the developer's pane reads nothing, and no comment is found deleted.
+const noGitHub = (): Ran => ({ exitCode: 1, stderr: '' })
+const shown = (files: Map<string, string>) => {
+  const { state, detail, since, waits_on } = statusOf(files)
+  return `${state} · ${detail} · ${since} · ${waits_on}`
+}
+
+test('a developer woken by an --fyi that crossed its question ends its turn waiting, and is not stuck after 20 minutes', { timeoutMs: 30000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  const files = folder(on, { role: 'dev', status: JSON.stringify(WAIT), questions: QUESTION, wake: `${ASKED + 18}\ttech lead on #42\tla 43 è chiusa\t${link(401)}\tfyi\n` })
+  const seen = prompts(on)
+  const logs: string[] = []
+  engine(on, logs, '9.9.9', [], noGitHub)
+  turns(on)
+
+  await $.session.start(START)
+  await clock.advance(6000)
+  expect(seen).toEqual([`for you on GitHub: tech lead on #42: la 43 è chiusa (${link(401)})`])
+  expect(shown(files)).toBe(WAITING)
+  await wokenTurn($)
+  expect(shown(files)).toBe(WAITING)
+  await clock.advance(25 * 60 * 1000)
+  expect(shown(files)).toBe(WAITING)
+
+  // The answer, an --fyi too, minutes after the question: the wait is over.
+  files.set('wake', `${files.get('wake')}${ASKED + 1500}\ttech lead on #42\tla tabella users\t${link(402)}\tfyi\n`)
+  await clock.advance(6000)
+  expect(seen.length).toBe(2)
+  await wokenTurn($)
+  expect(logs).toEqual([])
+  expect(`${statusOf(files).state} · ${statusOf(files).detail} · ${statusOf(files).waits_on}`).toBe('working · answered by tech lead · undefined')
+})
+
+// What was written to a developer since its question, and whether it answers it: the same rule as team mentions.
+for (const { what, line, seen: record, isAnswer } of [
+  { what: 'an --fyi less than a minute after the question', line: `${ASKED + 59}\ttech lead on #42\tciao\t${link(401)}\tfyi\n`, seen: '', isAnswer: false },
+  { what: 'an --fyi a minute after it', line: `${ASKED + 60}\ttech lead on #42\tciao\t${link(401)}\tfyi\n`, seen: '', isAnswer: true },
+  { what: 'an --fyi written once the question was shown', line: `${ASKED + 40}\ttech lead on #42\tciao\t${link(401)}\tfyi\n`, seen: `${ASKED + 10}\t${link(400)}\n`, isAnswer: true },
+  { what: 'an --fyi written before it was shown', line: `${ASKED + 18}\ttech lead on #42\tciao\t${link(401)}\tfyi\n`, seen: `${ASKED + 30}\t${link(400)}\n`, isAnswer: false },
+  { what: 'a comment that is no --fyi, seconds after it', line: `${ASKED + 18}\ttech lead on #42\tciao\t${link(401)}\n`, seen: '', isAnswer: true },
+  { what: 'a note', line: `${ASKED + 300}\ttech lead on #42\tciao\t${link(401)}\tnote\n`, seen: '', isAnswer: false },
+  { what: 'a comment on another issue', line: `${ASKED + 300}\ttech lead on #43\tciao\t${link(401, 'issues/43')}\n`, seen: '', isAnswer: false },
+]) {
+  test(`${what} ${isAnswer ? 'answers' : 'does not answer'} the question of the developer it wakes`, async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    mock.env(on, { HOME: '/home/u' })
+    on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+    const files = folder(on, { role: 'dev', status: JSON.stringify(WAIT), questions: QUESTION, wake: line, seen: record })
+    const seen = prompts(on)
+    const logs: string[] = []
+    engine(on, logs, '9.9.9', [], noGitHub)
+    turns(on)
+
+    await $.session.start(START)
+    await clock.advance(6000)
+    expect(seen.length).toBe(1)
+    await wokenTurn($)
+    expect(logs).toEqual([])
+    expect(shown(files)).toBe(isAnswer ? `working · answered by tech lead · ${NOW / 1000 + 6} · undefined` : WAITING)
+  })
+}
+
+test('a developer whose question is open ends its turn waiting, whatever set its state since it asked; done stays done', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.env(on, { HOME: '/home/u' })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no surface in a test' } }))
+  // Two questions: the wait is for the last one open.
+  const second = `${ASKED + 60}\t42\tqa #42\t${link(403)}\tagain?\n`
+  const files = folder(on, { role: 'dev', status: JSON.stringify(WAIT), questions: QUESTION + second, wake: `${ASKED + 300}\tqa #42 on #42\tpassato\t${link(404)}\tfyi\n`, 'wake-read': '1\n' })
+  const logs: string[] = []
+  engine(on, logs, '9.9.9', [], noGitHub)
+  turns(on)
+  const turn = async (status: object) => {
+    await $.turn.start({ text: '', turnId: 't1' })
+    files.set('status', JSON.stringify(status))
+    await $.turn.complete({ answer: 'fatto', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+    return shown(files)
+  }
+
+  await $.session.start(START)
+  // As team status working, or a prompt of the user's, leaves it: no wait to put back.
+  expect(await turn({ role: 'dev', repo: 'acme/shop', issue: 42, state: 'working', detail: 'waits for CI', since: NOW / 1000, busy_until: NOW / 1000 + 2400 })).toBe(WAITING)
+  // As team review request leaves it: it waits already, on someone else.
+  expect(await turn({ role: 'dev', repo: 'acme/shop', issue: 42, state: 'others', detail: 'waits for the code review on #42', since: NOW / 1000 })).toBe(`others · waits for the code review on #42 · ${NOW / 1000} · undefined`)
+  expect(await turn({ role: 'dev', repo: 'acme/shop', issue: 42, state: 'done', detail: 'pushed', since: NOW / 1000 })).toBe(`done · pushed · ${NOW / 1000} · undefined`)
+  expect(logs).toEqual([])
+})
+
 test('a developer waiting on the tech lead, woken by someone else, is back to waiting after the turn', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { HOME: '/home/u' })

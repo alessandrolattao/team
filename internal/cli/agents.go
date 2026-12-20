@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/alessandrolattao/team/internal/clock"
 	"github.com/alessandrolattao/team/internal/fsx"
@@ -428,9 +429,11 @@ func qa(io run.IO, args []string) error {
 	return nil
 }
 
-// mention is one comment of the team's account, as team mentions reads it.
+// mention is one comment of the team's account, as team mentions reads it: created as GitHub writes it, time the
+// same in epoch seconds.
 type mention struct {
 	created, issue, link, text string
+	time                       int64
 	from, to                   *string
 	fyi                        bool
 	thread                     string
@@ -438,7 +441,8 @@ type mention struct {
 
 // mentions are the comments written to this tech lead (`**<who> → tech lead**`) in the last days that it has
 // not answered yet: no comment of its own to their author on the same thread after them, written before or
-// after the plugin showed it the comment. A thread closed since is not shown. Each one it lists has reached the
+// after the plugin showed it the comment; an --fyi that crossed one (crossed) does not answer it. A thread closed
+// since is not shown. Each one it lists has reached the
 // tech lead: it goes in the repository's `seen`, which the hooks module's wakes read.
 //
 //	team mentions [days, 7 by default]
@@ -489,6 +493,9 @@ func mentions(io run.IO, args []string) error {
 			}
 		}
 		m := &mention{created: c.String("created_at"), link: c.String("html_url")}
+		if at, err := time.Parse(time.RFC3339, m.created); err == nil {
+			m.time = at.Unix()
+		}
 		url := c.String("issue_url")
 		m.issue = url[strings.LastIndex(url, "/")+1:]
 		if len(lines) > 1 {
@@ -521,7 +528,9 @@ func mentions(io run.IO, args []string) error {
 	}
 
 	// Answered by a comment of its own to their author on the same thread written after it, whether written
-	// before or after the plugin showed it the comment: one read on the issue while busy in a turn counts too.
+	// before or after the plugin showed it the comment: one read on the issue while busy in a turn counts too. Not
+	// by an --fyi that crossed the question.
+	seen := seenBy(r.Full)
 	var waiting []*mention
 	for _, c := range all {
 		if !is(c.to, mine) || c.fyi {
@@ -529,7 +538,8 @@ func mentions(io run.IO, args []string) error {
 		}
 		answered := false
 		for _, w := range all {
-			if w.thread == c.thread && is(w.from, mine) && c.from != nil && is(w.to, *c.from) && w.created > c.created {
+			if w.thread == c.thread && is(w.from, mine) && c.from != nil && is(w.to, *c.from) && w.created > c.created &&
+				!crossed(w.fyi, w.time, c.time, c.link, seen) {
 				answered = true
 			}
 		}
@@ -561,7 +571,7 @@ func mentions(io run.IO, args []string) error {
 		io.Println("nothing waits for " + mine)
 		return nil
 	}
-	var seen strings.Builder
+	var listed strings.Builder
 	now := strconv.FormatInt(state.Now(), 10)
 	for _, c := range open {
 		when := c.created
@@ -574,9 +584,9 @@ func mentions(io run.IO, args []string) error {
 			from = *c.from
 		}
 		io.Println("#" + c.issue + " · " + from + " · " + when + " · " + c.text + " · " + c.link)
-		seen.WriteString(now + "\t" + c.link + "\n")
+		listed.WriteString(now + "\t" + c.link + "\n")
 	}
-	if err := fsx.Append(seenFile, seen.String()); err != nil {
+	if err := fsx.Append(seenFile, listed.String()); err != nil {
 		return io.Fail(1, err.Error())
 	}
 	return nil
