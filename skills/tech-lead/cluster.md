@@ -10,6 +10,8 @@ When a developer, reviewer or QA agent turns stuck (silent with nothing to wait 
 
 An issue stays In progress while a machine works on it; when the user sees one stuck there too long (a machine switched off, an agent that does not move), they ask you for a takeover: `team claim release <n> "takeover: <why, one line>"`. The issue is Todo again and the scheduler places it on a machine, which starts it from its pushed branch.
 
+An issue whose developer never started (its machine went down between the take and the session) needs no takeover: that machine gives it back by itself, 10 minutes after the take or once it is on again, and tells you (`**dispatcher · <machine> → tech lead** · fyi`); the scheduler places it again. When the plugin writes you instead that the session of `dev #<n>` runs there but was never recorded, or that the agent list there cannot be read, the issue stays taken and nobody follows that session: bring it to the user, who opens it in `claude agents` on that machine, or removes it (`claude rm <id>`), after which the machine gives the issue back.
+
 ## Stopped on the usage limit
 
 A session stopped on the usage limit is alive and goes on by itself when the limit resets: the plugin wakes it. Never `claude --bg --resume` it, which starts a copy in the same worktree. To wake one earlier, write to it on its issue.

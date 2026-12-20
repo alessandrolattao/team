@@ -107,10 +107,17 @@ type take struct {
 	host string
 }
 
-// takes are the takes of the issue still standing, oldest first. Only the team's own account counts, as for
-// the comments the daemon hands out.
+// takes are the takes of the issue still standing (standingTakes), none when GitHub cannot be read.
 func takes(io run.IO, r *repo.Repo, issue string) []take {
-	login := gh.Run(io.Cwd, "api", "user", "--jq", ".login").Out()
+	standing, _ := standingTakes(io, r, issue)
+	return standing
+}
+
+// standingTakes are the takes of the issue still standing, oldest first, and whether GitHub could be read. Only the
+// team's own account counts, as for the comments the daemon hands out.
+func standingTakes(io run.IO, r *repo.Repo, issue string) ([]take, bool) {
+	user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
+	login := user.Out()
 	list := gh.Run(io.Cwd, "api", "--paginate", "repos/"+r.Full+"/issues/"+issue+"/comments?per_page=100")
 	type comment struct {
 		id    any
@@ -151,7 +158,7 @@ func takes(io run.IO, r *repo.Repo, issue string) []take {
 			out = append(out, take{ojson.Text(c.id), m[1]})
 		}
 	}
-	return out
+	return out, user.OK() && list.OK()
 }
 
 // envSeconds is a wait of the command: def seconds, or the seconds in the environment variable name, which the

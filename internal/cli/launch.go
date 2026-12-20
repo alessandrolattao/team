@@ -233,7 +233,9 @@ func holdDir(dir string) func() {
 // worktree when missing, and starts a background session there with the developer's brief. After the take, a
 // GitHub call of the start that fails with a transient error is tried again (gh.Again). A start that fails
 // after its take with no session started gives the take back, as team claim release does, the reason what
-// failed (start failed on <machine>: ...), then says what failed, last. --workable refuses an issue that is not
+// failed (start failed on <machine>: ...), then says what failed, last. It marks its take in the repository's state
+// folder just before it (markTake), until its session is recorded or the take given back: the daemon gives back the
+// take of a start that never got there (team dispatch --starts). --workable refuses an issue that is not
 // workable now (the scheduler's own placements), and reads it again once the take is confirmed: one no longer
 // workable then (blocked, a question, the label removed while the take waited) is given back, the reason what
 // keeps it, and starts no session.
@@ -301,8 +303,16 @@ func startDev(io run.IO, args []string) error {
 	}
 	release := holdDir(starting)
 	defer release()
+	mark, err := markTake(r, issue)
+	if err != nil {
+		return io.Fail(1, "issue "+issue+" is not started: its take cannot be marked: "+err.Error())
+	}
+	if mark == nil {
+		return io.Fail(1, "a developer of issue "+issue+" is being started right now")
+	}
 
 	if claim(io, []string{"take", issue}) != nil {
+		mark.remove() // another machine has it, or none
 		return run.Exit(1)
 	}
 	// From the take on, what the start says on its error output is held back: when it fails with no session
@@ -311,8 +321,11 @@ func startDev(io run.IO, args []string) error {
 	held := io
 	held.Err = &said
 	started, err := startTaken(held, r, issue, base, remote, workable)
-	if err != nil && !started {
-		giveBack(io, issue, said.String())
+	// A take GitHub does not let it give back, or one whose session may run unrecorded, keeps its mark.
+	if err == nil || (!started && giveBack(io, issue, said.String())) {
+		mark.remove()
+	} else {
+		mark.close()
 	}
 	io.ErrRaw(said.String())
 	return err
@@ -320,13 +333,13 @@ func startDev(io run.IO, args []string) error {
 
 // giveBack ends this machine's take of an issue whose start failed after it, as team claim release does (the
 // issue Todo again, and its cards), the reason what failed. It says nothing but GitHub's refusal, and refused,
-// the take stands.
-func giveBack(io run.IO, issue, failed string) {
+// the take stands: it returns whether it was given back.
+func giveBack(io run.IO, issue, failed string) bool {
 	why := "start failed on " + machineHost()
 	if failed = strings.TrimSpace(failed); failed != "" {
 		why += ": " + failed
 	}
-	_ = claim(muted(io), []string{"release", issue, why}) // refused, it has said why on the error output
+	return claim(muted(io), []string{"release", issue, why}) == nil // refused, it has said why on the error output
 }
 
 // startTaken starts the developer of an issue this machine has just taken: with workable, the issue read again

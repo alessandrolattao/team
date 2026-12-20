@@ -137,7 +137,7 @@ func Root() *cobra.Command {
 		}),
 	)...)
 	root.AddCommand(hidden(
-		command("dispatch [--comments]", "One cycle of a repository on this machine, which the daemon runs", dispatch),
+		command("dispatch [--comments | --starts]", "One cycle of a repository on this machine, which the daemon runs", dispatch),
 		command("resume-agents", "Resumes the agents whose session died", resumeAgents),
 		command("start-review <issue>", "Starts the reviewer of an issue", startReview),
 		command("start-qa <issue>", "Starts the QA agent of an issue", startQA),

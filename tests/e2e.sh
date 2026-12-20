@@ -425,6 +425,12 @@ case "$*" in
 		[ ! -f "$G/blocked-on-take-$n" ] || ! grep -q "takes #$n\$" "$G/comments/$n".* 2>/dev/null || b=true
 		queue | jq -c --argjson n "$n" --argjson b "$b" 'select(.number == $n) | .state = (.state // "OPEN") | .assignees = (.assignees // {nodes: [{login: "tester"}]})
 			| if $b then .blockedBy = {nodes: [{number: 12, state: "OPEN", repository: {nameWithOwner: "test/repo"}}]} else . end' ;;
+	# One issue's state and status, as the queue has it (closed with closed-<n>), through the caller's --jq filter:
+	# what the daemon reads of an issue whose start never finished.
+	*"state status {"*)
+		n=$(F=i field "$@") s=OPEN
+		[ ! -f "$G/closed-$n" ] || s=CLOSED
+		J=$(queue | jq -c --argjson n "$n" --arg s "$s" 'select(.number == $n) | {data: {repository: {issue: {state: $s, status: .status}}}}') answer "$@" ;;
 	# An issue's node id: I_<its number>.
 	*"issue(number"*) echo "I_$(F=i field "$@")" ;;
 	# A "blocked by" relationship added or taken away: the mutation and the two issues, in blocks.
@@ -434,9 +440,10 @@ case "$*" in
 # An issue's linked branches, and a branch made for it from a base (<n>-made, on origin, then its linked branch).
 # Each call in develop.log. With list-fails-<n> each listing of issue <n> fails, and with make-fails-<n> each
 # branch made for it, with the file's first line, taken off, while it has lines; with make-lands-<n>, GitHub
-# makes the branch all the same.
+# makes the branch all the same. With develop-slow-<n>, each call on issue <n> takes 5 seconds.
 "issue develop "*)
 	echo "$*" >>"$G/develop.log"
+	[ ! -f "$G/develop-slow-$3" ] || sleep 5
 	f="$G/make-fails-$3"
 	[ "$4" != --list ] || f="$G/list-fails-$3"
 	if [ -s "$f" ]; then
@@ -760,7 +767,7 @@ Sessions: who works on what
 Machines and the plugin"
 ok "with every command the sessions and the user run, and none in no group" "$(printf '%s\n' "$out" | grep -c -E '^  [a-z-]+ +[A-Z]') $(printf '%s\n' "$out" | grep -c -e '^Available Commands:' -e '^Additional Commands:')" "36 0"
 ok "none of those only the daemon, the hooks and other team commands run" "$(printf '%s\n' "$out" | grep -c -E '^  (dispatch|resume-agents|start-review|start-qa|hook) ')" "0"
-ok "which still answer, their help too" "$(for c in dispatch resume-agents start-review start-qa hook; do team "$c" --help | sed -n 4p; done)" "  team dispatch [--comments]
+ok "which still answer, their help too" "$(for c in dispatch resume-agents start-review start-qa hook; do team "$c" --help | sed -n 4p; done)" "  team dispatch [--comments | --starts]
   team resume-agents
   team start-review <issue>
   team start-qa <issue>
@@ -1179,7 +1186,7 @@ printf '124\t%s\ttester\t43\thttps://x/43#c124\t-\t**tech lead → dev #43**\tso
 team dispatch --comments >/dev/null 2>&1
 ok "team dispatch --comments, what a nudge runs, reads the comments only: one wakes its reader, the question in the chat stays" "$(grep -c 'c124' "$S/$DEV2/wake") $(wc -l <"$G/rest.log" | tr -d ' ') $([ -f "$S/$DEV2/asked.told" ] && echo told || echo stays)" "1 0 stays"
 out=$(team dispatch --all 2>&1); code=$?
-ok "team dispatch takes --comments, nothing else" "$code | $out" "2 | usage: team dispatch [--comments]"
+ok "team dispatch takes --comments or --starts, nothing else" "$code | $out" "2 | usage: team dispatch [--comments | --starts]"
 rm -f "$G/repo-comments.tsv"
 team dispatch >/dev/null 2>&1
 last=$(ls -t "$G/comments" | head -1)
@@ -3807,6 +3814,104 @@ for n in 85 87 88; do id=$(started_dev "$n"); [ -z "$id" ] || rm -rf "${S:?}/$id
 for b in 85-flaky 87-made 88-made; do git -C "$ROOT" worktree remove --force "$WT/$b"; done
 for n in 85 86 87 88 89; do sed -i.t '/"number":'"$n"',/d' "$G/queue" && rm -f "$G/queue.t"; rm -f "$G/decided-$n" "$G/develop-$n" "$G/list-fails-$n" "$G/make-fails-$n"; done
 rm -f "$G/live-status" "$T/bg-unique" "$G/make-lands-88" "$G/blocked-on-take-89"
+printf '%s\n' "$saved_agents" >"$T/agents.json"
+
+echo "== team dispatch --starts: the take of a start that never finished is given back"
+# Issues 121 to 128 in the queue, ready and decided, GitHub's queue following their status (live-status). Each start
+# is killed after its take, as by a machine that goes down: kill -9, or the SIGTERM of a shutdown.
+cd "$ROOT" || exit 1
+saved_agents=$(cat "$T/agents.json")
+touch "$G/live-status"
+for n in 121 122 123 124 125 126 127 128; do
+	decide "$n"
+	echo '{"number":'"$n"',"title":"Cut off","status":{"name":"Todo","category":{"key":"unstarted"}},"labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >>"$G/queue"
+done
+# cut_off <n> <signal> <take's wait> <until>: a start of issue <n>, its take waiting that many seconds, killed once
+# the command <until> succeeds.
+cut_off() {
+	env TEAM_MACHINE=$me_host CLAIM_WAIT="$3" team start-dev "$1" --here >/dev/null 2>&1 &
+	cut=$!
+	waits 20 eval "$4"
+	kill "-$2" "$cut"
+	wait "$cut" 2>/dev/null
+}
+# taking <n>: cut_off while its take waits, the issue still Todo.
+taking() { cut_off "$1" "${2:-KILL}" 30 "grep -q ' takes #$1\$' \"\$G/comments/$1\".* 2>/dev/null"; }
+# later <n>: 10 minutes went by since the daemon last looked at the issue's mark; looked: what it does of the marks.
+later() { touch -d '11 minutes ago' "$R/taken.$1"; }
+looked() { TEAM_MACHINE=$me_host team dispatch --starts 2>&1; }
+marked() { [ -f "$R/taken.$1" ] && echo marked || echo "no mark"; }
+# to_lead <n>: the comments on the issue to the tech lead, one line each: its first line, then its text.
+to_lead() { told "$1" | grep '→ tech lead\*\*'; }
+taking 121
+ok "a start killed while its take waits: the take stands, the issue still Todo, and its mark stays" "$(team claim who 121) | $(queued 121) | $(marked 121)" "$me_host | Todo true | marked"
+out=$(looked)
+ok "before 10 minutes nothing happens" "$out[$(team claim who 121)] $(marked 121)" "[$me_host] marked"
+later 121
+out=$(looked)
+ok "10 minutes later its machine gives the take back, the reason that its developer never started" "$out | $(released 121 | tr '\n' '|')[$(team claim who 121)] $(marked 121)" "gave back #121: its developer never started on $me_host | **dispatcher · $me_host** releases #121|its developer never started on $me_host|[] no mark"
+ok "Todo again, the tech lead told, with no answer owed" "$(queued 121) | $(to_lead 121)" "Todo true | **dispatcher · $me_host → tech lead** · fyi | Its developer never started on $me_host: the issue is released, Todo again, and the scheduler places it."
+touch "$G/develop-slow-122"
+cut_off 122 TERM 0 'grep -q "^issue develop 122 " "$G/develop.log"'
+ok "a start ended by a SIGTERM once its take is won: the issue In progress, the take and its mark there" "$(team claim who 122) | $(queued 122) | $(marked 122)" "$me_host | In progress false | marked"
+later 122
+out=$(looked)
+ok "given back too: Todo again, the tech lead told" "$(released 122 | head -1) [$(team claim who 122)] | $(queued 122) | $(to_lead 122 | wc -l | tr -d ' ') $(marked 122)" "**dispatcher · $me_host** releases #122 [] | Todo true | 1 no mark"
+rm -f "$G/develop-slow-122"
+# Its session started, then the start was killed before it recorded it: the agent list has it by its name.
+taking 123
+jq -c --arg cwd "$WT/123-cut-off" '. + [{id: "lost1230", sessionId: "22222222-0000-0000-0000-000000000123", name: "repo · dev #123 · in progress · Cut off", status: "running", state: "working", cwd: $cwd}]' "$T/agents.json" >"$T/agents.t" && mv "$T/agents.t" "$T/agents.json"
+later 123
+out=$(looked)
+later 123
+out=$out$(looked)
+ok "a session of its developer in the agent list: never given back, the tech lead told once" "$out[$(team claim who 123)] $(marked 123) | $(to_lead 123)" "[$me_host] marked | **dev #123 → tech lead** | Written by the plugin, not by the agent: #123 is taken by $me_host, where the start of its developer never finished, and its session runs there but was never recorded (lost1230 in claude agents): the issue is not given back, or a second developer could start on it."
+printf '%s\n' "$saved_agents" >"$T/agents.json"
+later 123
+looked >/dev/null
+ok "that session gone, the take is given back" "[$(team claim who 123)] $(queued 123) $(marked 123)" "[] Todo true no mark"
+# A take with no mark: an older version's, or one made by hand.
+TEAM_MACHINE=$me_host team claim take 124 >/dev/null
+looked >/dev/null
+ok "a take with no mark: left as it is" "$(team claim who 124) | $(queued 124) | $(to_lead 124)" "$me_host | In progress false | "
+# Its developer recorded, stuck or done: no longer a start that never finished.
+for n in 125 126; do
+	taking "$n"
+	(cd "$ROOT" && team role "22222222-0000-0000-0000-000000000$n" dev "$n" "$n-cut-off" >/dev/null)
+	later "$n"
+done
+jq '.state = "stuck" | .detail = "session ended"' "$S/22222222-0000-0000-0000-000000000125/status" >"$T/st.t" && mv "$T/st.t" "$S/22222222-0000-0000-0000-000000000125/status"
+jq '.state = "done"' "$S/22222222-0000-0000-0000-000000000126/status" >"$T/st.t" && mv "$T/st.t" "$S/22222222-0000-0000-0000-000000000126/status"
+out=$(looked)
+ok "a developer recorded, stuck or ended: the take is left as it is, only the mark goes" "$out[$(team claim who 125) $(team claim who 126)] $(to_lead 125)$(to_lead 126) $(marked 125) $(marked 126)" "[$me_host $me_host]  no mark no mark"
+# Taken over meanwhile: released by the tech lead, taken by another machine.
+taking 127
+CLAUDE_CODE_SESSION_ID=$TL1 team claim release 127 "takeover: the machine is off" >/dev/null
+TEAM_MACHINE=other-1234 team claim take 127 >/dev/null
+later 127
+out=$(looked)
+ok "another machine's take: left as it is, only the mark goes" "$out[$(team claim who 127)] | $(queued 127) | $(cat "$G/comments/127".* | grep -c ' releases #127$') $(to_lead 127)| $(marked 127)" "[other-1234] | In progress false | 1 | no mark"
+# box-f, whose only session of test/repo would have been the developer its start never got to: its daemon runs no
+# cycle of the repository, and looks at the mark all the same.
+failed_before=$fail
+mkdir -p "$M/box-f/state" "$M/box-f/data"
+as_machine box-f env CLAIM_WAIT=30 sh -c 'echo $$ >"$0" && exec team start-dev 128 --here' "$M/box-f/start.pid" >/dev/null 2>&1 &
+cut=$!
+waits 20 eval 'grep -q " takes #128\$" "$G/comments/128".* 2>/dev/null'
+kill -9 "$(cat "$M/box-f/start.pid")"
+wait "$cut" 2>/dev/null
+touch -d '11 minutes ago' "$M/box-f/state/team/repos/test_repo/taken.128"
+start_daemon box-f
+waits 30 eval '[ ! -f "$M/box-f/state/team/repos/test_repo/taken.128" ]'
+ok "a machine with no session of the repository: its daemon gives the take back and tells the tech lead" "$(released 128 | tr '\n' '|')[$(team claim who 128)] | $(to_lead 128 | cut -d'|' -f1)| $(dlog box-f | grep -c 'test/repo: gave back #128: its developer never started on box-f$')" "**dispatcher · box-f** releases #128|its developer never started on box-f|[] | **dispatcher · box-f → tech lead** · fyi | 1"
+ok "with no cycle of the repository run there" "$([ -f "$M/box-f/state/team/repos/test_repo/board.json" ] && echo cycle || echo none) $([ -f "$M/box-f/state/team/repos/test_repo/taken.128" ] && echo marked || echo "no mark")" "none no mark"
+p=$(cat "$M/box-f/state/team/cluster/daemon.pid" 2>/dev/null)
+[ -z "$p" ] || kill "$p" 2>/dev/null
+waits 10 eval '! kill -0 "$p" 2>/dev/null'
+dump_logs "$failed_before" box-f
+rm -rf "${S:?}/22222222-0000-0000-0000-000000000125" "${S:?}/22222222-0000-0000-0000-000000000126"
+for n in 121 122 123 124 125 126 127 128; do sed -i.t '/"number":'"$n"',/d' "$G/queue" && rm -f "$G/queue.t"; rm -f "$G/decided-$n" "$G/status-$n"; done
+rm -f "$G/live-status"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 
 echo "== team issue-status and team project: boards"

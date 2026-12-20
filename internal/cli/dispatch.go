@@ -78,10 +78,13 @@ type cycle struct {
 //
 //	team dispatch               (from the main checkout)
 //	team dispatch --comments    only 1, the new comments: what a nudge runs at once (team daemon)
+//	team dispatch --starts      none of them: gives back the takes whose start never finished (takemark.go), which
+//	                            the daemon runs when there is one, with a session of the repository here or not
 func dispatch(io run.IO, args []string) error {
 	onlyComments := len(args) == 1 && args[0] == "--comments"
-	if len(args) > 0 && !onlyComments {
-		return io.Fail(2, "usage: team dispatch [--comments]")
+	onlyStarts := len(args) == 1 && args[0] == "--starts"
+	if len(args) > 0 && !onlyComments && !onlyStarts {
+		return io.Fail(2, "usage: team dispatch [--comments | --starts]")
 	}
 	r, err := repo.Resolve(io, "team dispatch")
 	if err != nil {
@@ -115,6 +118,10 @@ func dispatch(io run.IO, args []string) error {
 		_ = fsx.Write(loginFile, login+"\n") // asked again at the next run
 	}
 	c := &cycle{io: io, r: r, login: login, now: clock.Unix()}
+	if onlyStarts {
+		c.unfinishedStarts()
+		return nil
+	}
 	r.Listing() // the agent list, read once for the whole cycle
 
 	c.comments()

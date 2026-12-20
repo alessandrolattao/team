@@ -515,8 +515,8 @@ func (d *daemonState) writeCluster() {
 }
 
 // cycles is the daemon's minute (DAEMON_CYCLE, in seconds, for the tests): the members list, every
-// repository's cycle here, the starts waiting (handed to the scheduler beside it), and the scheduler when this
-// machine runs it, once it has heard the others. A signal stops it at the next step (cycleSteps).
+// repository's cycle here, the takes whose start never finished here, the starts waiting (handed to the scheduler
+// beside it), and the scheduler when this machine runs it, once it has heard the others. A signal stops it at the next step (cycleSteps).
 func (d *daemonState) cycles() error {
 	path := self()
 	alive := func() { _ = fsx.Write(clusterFile("daemon.alive"), strconv.FormatInt(clock.Unix(), 10)+"\n") } // the next cycle writes it again
@@ -527,7 +527,7 @@ func (d *daemonState) cycles() error {
 			d.say("now on team " + disk + ": the service starts it")
 			return nil
 		}
-		if !cycleSteps(d.ctx, d.refreshMembers, d.refreshAccounts, d.checkPaths, d.checkTrust, d.repoCycles, alive,
+		if !cycleSteps(d.ctx, d.refreshMembers, d.refreshAccounts, d.checkPaths, d.checkTrust, d.repoCycles, d.unfinishedStarts, alive,
 			func() { d.handStarts(d.sendStarts) }, d.scheduleHere) {
 			return nil
 		}
