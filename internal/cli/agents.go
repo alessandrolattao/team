@@ -441,8 +441,9 @@ type mention struct {
 
 // mentions are the comments written to this tech lead (`**<who> → tech lead**`) in the last days that it has
 // not answered yet: no comment of its own to their author on the same thread after them, written before or
-// after the plugin showed it the comment; an --fyi that crossed one (crossed) does not answer it. A thread closed
-// since is not shown. Each one it lists has reached the
+// after the plugin showed it the comment; an --fyi that crossed one (crossed) does not answer it. A note of the
+// plugin's that an agent is stuck waits only while that agent is stuck (stuckNoteOver). A thread closed since is not
+// shown. Each one it lists has reached the
 // tech lead: it goes in the repository's `seen`, which the hooks module's wakes read.
 //
 //	team mentions [days, 7 by default]
@@ -546,6 +547,11 @@ func mentions(io run.IO, args []string) error {
 		if !answered {
 			waiting = append(waiting, c)
 		}
+	}
+	// A note that an agent is stuck, once that agent works or waits again: the agents' states, read only for those.
+	if slices.ContainsFunc(waiting, func(c *mention) bool { return c.from != nil && strings.HasPrefix(c.text, stuckNote) }) {
+		states := agentStates(r)
+		waiting = slices.DeleteFunc(waiting, func(c *mention) bool { return stuckNoteOver(c, states) })
 	}
 
 	// A thread closed since waits for nobody.

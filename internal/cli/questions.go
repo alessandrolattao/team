@@ -5,8 +5,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/alessandrolattao/team/internal/cluster"
 	"github.com/alessandrolattao/team/internal/fsx"
 	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/repo"
 	"github.com/alessandrolattao/team/internal/state"
 )
 
@@ -14,6 +16,7 @@ import (
 // one who asked, on the same thread. A note is written to nobody, and an --fyi that crossed the question (crossed)
 // was written without it: neither answers. team mentions applies it to what waits for the tech lead; an agent (any
 // session but a tech lead) to what it asked, which it waits on until it is answered (hooks/sessions.tsx openOf).
+// A note of the plugin's that an agent is stuck waits for the tech lead only while that agent is (stuckNoteOver).
 
 // crossing is how long after a question, in seconds, an --fyi may have been written by someone who had not read it.
 const crossing = 60
@@ -86,4 +89,70 @@ func linkOf(answer string) string {
 		return ""
 	}
 	return o.String("html_url")
+}
+
+// stuckNote opens the line of a comment the plugin writes to the tech lead, in an agent's name, when the agent is
+// stuck (tellStuck): `<stuckNote><address> is stuck on <machine>, <cause>.`
+const stuckNote = "Written by the plugin, not by the agent: "
+
+// agentState is a session's state and since when it has been in it (epoch seconds).
+type agentState struct {
+	state string
+	since int64
+}
+
+// statesOf are the states of the repository's sessions, by address ("dev #42"), as the machines' presences give
+// them: none of a gone machine, nor of a dead session.
+func statesOf(ms []listed, full string) map[string][]agentState {
+	states := map[string][]agentState{}
+	for _, m := range ms {
+		if m.Status == cluster.Away || m.Presence == nil {
+			continue
+		}
+		for _, r := range m.Presence.Repos {
+			if !strings.EqualFold(r.Repo, full) {
+				continue
+			}
+			for _, s := range r.Sessions {
+				if !s.Dead {
+					address := s.Role + " #" + s.Issue
+					states[address] = append(states[address], agentState{s.State, s.Since})
+				}
+			}
+		}
+	}
+	return states
+}
+
+// agentStates are the states of the repository's developers, reviewers and QA agents, by address: on every
+// machine of the cluster, from the presences the daemon here knows; with no daemon answering at once (not waited
+// for while it restarts), this machine's.
+func agentStates(r *repo.Repo) map[string][]agentState {
+	if c, err := dialDaemon(); err == nil {
+		if ans, err := askOn(c, request{Op: "list"}, nudgeAsk); err == nil {
+			return statesOf(ans.Machines, r.Full)
+		}
+	}
+	states := map[string][]agentState{}
+	for _, kind := range []string{"dev", "review", "qa"} {
+		for _, id := range r.SessionsOf(kind, "") {
+			st := state.Status(id)
+			since, _ := st.Int("since")
+			address := repo.AddressOfStatus(st)
+			states[address] = append(states[address], agentState{st.String("state"), since})
+		}
+	}
+	return states
+}
+
+// stuckNoteOver tells whether the comment is a note of the plugin that an agent is stuck, and that agent is stuck
+// no longer: a session of its address that works or waits again (working, others, you), in that state since the
+// note or after it.
+func stuckNoteOver(m *mention, states map[string][]agentState) bool {
+	if m.from == nil || !strings.HasPrefix(m.text, stuckNote+*m.from+" is stuck on ") {
+		return false
+	}
+	return slices.ContainsFunc(states[*m.from], func(a agentState) bool {
+		return slices.Contains([]string{"working", "others", "you"}, a.state) && a.since >= m.time
+	})
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +78,61 @@ func TestEndWaitOpenQuestion(t *testing.T) {
 			endWait(id, "dev", unreadComments(id), 400)
 			if got := strings.TrimSpace(string(must(os.ReadFile(state.File(id, "status"))))); got != c.want {
 				t.Errorf("got  %s\nwant %s", got, c.want)
+			}
+		})
+	}
+}
+
+// A note of the plugin's that an agent is stuck waits for the tech lead only while that agent is stuck: once a
+// session of its address is in another state, since the note or after it, it waits no longer. Read from the
+// machines' presences, a dead session left out.
+func TestStuckNoteOver(t *testing.T) {
+	from := "dev #56"
+	note := func(text string) *mention { return &mention{time: 1000, from: &from, text: text} }
+	stuck := note("Written by the plugin, not by the agent: dev #56 is stuck on box-a, waits for a permission: Bash.")
+	var ms []listed
+	if err := json.Unmarshal([]byte(`[
+	  {"machine": "box-a", "status": "on", "here": true, "presence": {"repos": [{"repo": "acme/api", "sessions": [
+	    {"role": "dev", "issue": "56", "state": "working", "since": 1100},
+	    {"role": "dev", "issue": "57", "state": "stuck", "since": 1100},
+	    {"role": "dev", "issue": "58", "state": "working", "since": 900},
+	    {"role": "dev", "issue": "59", "state": "working", "since": 1100, "dead": true},
+	    {"role": "qa", "issue": "60", "state": "others", "since": 1000},
+	    {"role": "dev", "issue": "65", "state": "you", "since": 1100},
+	    {"role": "dev", "issue": "66", "state": "done", "since": 1100}
+	  ]}, {"repo": "acme/web", "sessions": [{"role": "dev", "issue": "61", "state": "working", "since": 1100}]}]}},
+	  {"machine": "box-b", "status": "on", "presence": {"repos": [{"repo": "Acme/API", "sessions": [{"role": "review", "issue": "62", "state": "working", "since": 1100}]}]}},
+	  {"machine": "box-c", "status": "gone", "presence": {"repos": [{"repo": "acme/api", "sessions": [{"role": "dev", "issue": "63", "state": "working", "since": 1100}]}]}}
+	]`), &ms); err != nil {
+		t.Fatal(err)
+	}
+	now := statesOf(ms, "acme/api")
+	for _, c := range []struct {
+		name, from, text string
+		over             bool
+	}{
+		{"its agent works again", "dev #56", "", true},
+		{"still stuck", "dev #57", "", false},
+		{"in another state since before the note: a presence not read again yet", "dev #58", "", false},
+		{"dead", "dev #59", "", false},
+		{"waiting, since the second of the note", "qa #60", "", true},
+		{"of another repository", "dev #61", "", false},
+		{"on another machine", "review #62", "", true},
+		{"on a gone machine", "dev #63", "", false},
+		{"no session of it anywhere", "dev #64", "", false},
+		{"waiting on the user", "dev #65", "", true},
+		{"done", "dev #66", "", false},
+		{"no stuck note: a question", "dev #56", "Which table?", false},
+		{"another agent's note", "dev #56", "Written by the plugin, not by the agent: dev #57 is stuck on box-a, session ended.", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := note(strings.Replace(stuck.text, "dev #56", c.from, 1))
+			m.from = &c.from
+			if c.text != "" {
+				m.text = c.text
+			}
+			if got := stuckNoteOver(m, now); got != c.over {
+				t.Errorf("got %v, want %v", got, c.over)
 			}
 		})
 	}

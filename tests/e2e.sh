@@ -3782,7 +3782,7 @@ jq -n --argjson q "$question" --rawfile b "$reply" \
 out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
 ok "answered with team comment <n> \"tech lead of <owner/name>\", it is not" "$out" "nothing waits for tech lead"
 
-echo "== team mentions: the plugin's comment on a stuck agent waits until the tech lead writes to the agent"
+echo "== team mentions: the plugin's comment on a stuck agent waits until the tech lead writes to the agent, or the agent works or waits again"
 # The comments the dispatcher wrote in the agents' name (team dispatch's section), as GitHub lists them: each one
 # dated from its own id, a minute apart per id from 2026-11-25 10:00 UTC, so the one written later is dated later
 # whatever order they are read in (the second one to dev #56 last). Never from an order sort gives them: uutils'
@@ -3798,6 +3798,22 @@ told_listed() { printf '%s\n' "$out" | grep "^#$1 · $2 · " | grep -c -F "· Wr
 ok "each is listed, in the agent's name, with its cause" \
 	"$(told_listed 56 'dev #56' 'silent for 20m with nothing to wait for.') $(told_listed 57 'review #57' 'the model refused.') $(told_listed 58 'qa #58' 'API error.') $(told_listed 63 'dev #63' 'API error.') $(told_listed 64 'dev #64' 'waits for a permission: Bash.') $(told_listed 65 'dev #65' 'session stopped.') $(told_listed 69 'qa #69' 'session ended.') $(printf '%s\n' "$out" | wc -l | tr -d ' ')" \
 	"2 1 1 1 1 1 1 8"
+# Four of those agents on this machine, no daemon answering: dev #64 works again and qa #58 waits again, since after
+# their comments; review #57 is still stuck; dev #65 works, but since before its comment.
+# agent_since <id> <role> <issue> <state> <since>: a session of that agent, in that state since then.
+agent_since() {
+	mkdir -p "$S/$1"
+	jq -n --arg r "$2" --argjson n "$3" --arg s "$4" --argjson t "$5" \
+		'{role: $r, repo: "test/repo", issue: $n, state: $s, since: $t}' >"$S/$1/status"
+}
+agent_since "$K64" dev 64 working "$(date +%s)"
+agent_since "$K58" qa 58 others "$(date +%s)"
+agent_since "$K57" review 57 stuck "$(date +%s)"
+agent_since "$K65" dev 65 working 1795600800
+out=$(CLAUDE_CODE_SESSION_ID=$TL1 team mentions 2>&1)
+ok "a stuck note leaves once its agent works or waits again after it, with no comment of the tech lead; still stuck, or in that state since before it, it stays" \
+	"$(printf '%s\n' "$out" | sed 's/ · .*//' | sort | uniq -c | awk '{printf "%s:%s ", $2, $1}')" "#56:2 #57:1 #63:1 #65:1 #69:1 "
+rm -rf "${S:?}/$K64" "${S:?}/$K58" "${S:?}/$K57" "${S:?}/$K65"
 # The tech lead writes to each of those agents 30 seconds before the second comment to dev #56: after each other one.
 jq '([.[] | select(.issue_url == "https://x/56") | .created_at | fromdate] | max - 30 | todate) as $at
 	| . + ([.[] | {n: (.issue_url | sub(".*/"; "")), a: (.body | capture("^\\*\\*(?<a>[^*]+) → ").a)}] | unique

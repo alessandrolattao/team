@@ -642,7 +642,7 @@ func (c *cycle) tellStuck() {
 				continue
 			}
 			address, issue := repo.AddressOfStatus(st), repo.ToString(st.Get("issue"))
-			body := "**" + address + " → tech lead**\n\nWritten by the plugin, not by the agent: " + address + " is stuck on " +
+			body := "**" + address + " → tech lead**\n\n" + stuckNote + address + " is stuck on " +
 				machineHost() + ", " + causeOf(id, detail) + ".\n"
 			if !gh.RestBody(c.io.Cwd, body, "repos/"+c.r.Full+"/issues/"+issue+"/comments").OK() {
 				continue
