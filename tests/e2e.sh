@@ -848,6 +848,17 @@ before=$(jq -c . "$S/$DEV/status")
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team done -h 2>&1); code=$?
 ok "team done -h prints its usage line and ends nothing" "$code | $(printf '%s\n' "$out" | sed -n 4p) | $(jq -c . "$S/$DEV/status")" "0 |   team done \"<how it ended, one line>\" | $before"
 ok "team help <command> the same" "$(team help done | sed -n 4p)" '  team done "<how it ended, one line>"'
+ok "team review --help lists its subcommands, each with what it does" "$(team review --help | grep -c -E '^  (needed|request|pass|fail) +[A-Z]')" "4"
+ok "and each one's own help says it, above its usage line" "$(for c in needed request pass fail; do team review "$c" --help | sed -n '1p;4p'; done)" 'Prints yes when the issue carries the label review, no otherwise
+  team review needed <issue>
+The developer: asks for a code review of its pushed head, and the plugin starts a reviewer on it
+  team review request <issue>
+The reviewer: records the pass for the head it reviews, the one team push and team merge need
+  team review pass <issue> "<what the reviewer checked>"
+The reviewer: records the fail for the head it reviews, in place of a pass recorded for it, so team push and team merge refuse that head
+  team review fail <issue> "<what blocks>"'
+out=$(team review 2>&1); code=$?
+ok "team review with no subcommand: its usage error, as before" "$code | $out" "2 | team review: request, pass, fail or needed"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team status done "it ended" 2>&1); code=$?
 ok "team status done is no more: refused, the state as it was" "$code | $out | $(jq -c . "$S/$DEV/status")" "2 | unknown state 'done': working or waiting | $before"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team status you "a login" 2>&1); code=$?
@@ -865,7 +876,7 @@ echo "== team status: waiting, and others, the same state"
 cp "$S/$DEV/status" "$T/dev-status"
 for word in waiting others; do
 	out=$(CLAUDE_CODE_SESSION_ID=$DEV team status "$word" "the tech lead"); code=$?
-	ok "team status $word: waiting, purple" "$code | $out | $(jq -c '{state, detail}' "$S/$DEV/status")" '0 | state: others | {"state":"others","detail":"the tech lead"}'
+	ok "team status $word: waiting, purple, answered by the name its help shows" "$code | $out | $(jq -c '{state, detail}' "$S/$DEV/status")" '0 | state: waiting | {"state":"others","detail":"the tech lead"}'
 	cp "$T/dev-status" "$S/$DEV/status"
 done
 rm -f "$T/dev-status"
@@ -1977,6 +1988,15 @@ out=$(CLAUDE_CODE_SESSION_ID=$DEV team review request 42 2>&1); code=$?
 ok "another request while a reviewer is at work: refused" "$code $(printf '%s' "$out" | grep -c 'a code review of issue #42 is at work') $(cut -f1 "$R/review/42")" "1 1 reviewing"
 CLAUDE_CODE_SESSION_ID=$REV team review pass 42 "codice conforme" >/dev/null
 ok "the reviewer records the pass by issue, at the pushed head it read, with its time" "$(cut -f1,3 "$R/review/42") $(cut -f2 "$R/review/42" | grep -c "$stamp")" "$reviewed	codice conforme 1"
+# A pass recorded by mistake: before ending its turn the reviewer finds a blocking problem in the same head.
+out=$(CLAUDE_CODE_SESSION_ID=$REV team review fail 42 "manca il test del caso vuoto" 2>&1); code=$?
+ok "then a fail on that head: recorded in place of the pass, which it says is withdrawn" "$code | $out | $(cut -f1,2,4 "$R/review/42") $(cut -f3 "$R/review/42" | grep -c "$stamp")" "0 | code review failed for issue #42 at ${reviewed%"${reviewed#???????}"}: the pass recorded for it is withdrawn | fail	$reviewed	manca il test del caso vuoto 1"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+ok "team push refuses the head: it has no code review pass" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: issue #42 carries the label review and the code review has not passed the current head: push it, then team review request 42$') $(on_main)" "1 1 not-pushed"
+out=$(CLAUDE_CODE_SESSION_ID=$REV team review fail 42 2>&1); code=$?
+ok "a fail with nothing that blocks: refused, the fail as it was" "$code | $out | $(cut -f1,2,4 "$R/review/42")" "2 | team review: one line: what blocks | fail	$reviewed	manca il test del caso vuoto"
+CLAUDE_CODE_SESSION_ID=$REV team review pass 42 "codice conforme" >/dev/null
+ok "a pass on it again replaces the fail" "$(cut -f1,3 "$R/review/42")" "$reviewed	codice conforme"
 CLAUDE_CODE_SESSION_ID=$REV team done "code review passed on #42" >/dev/null
 ok "then it is done" "$(st "$REV" state)" "done"
 rm -rf "${S:?}/$REV"
@@ -2073,6 +2093,13 @@ rm -f "$G/comments-broken"
 echo yes >"$G/review-42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "one with it and no pass: refused" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: issue #42 carries the label review and the code review has not passed the current head: push it, then team review request 42$') $(past_checks "$out")" "1 1 0"
+review_passed
+out=$(team review fail 42 "il caso vuoto non torna" 2>&1); code=$?
+ok "a fail from a session with no head of its own: on the head the pass names, in its place" "$code | $out | $(cut -f1,2,4 "$R/review/42")" "0 | code review failed for issue #42 at ${reviewed%"${reviewed#???????}"}: the pass recorded for it is withdrawn | fail	$reviewed	il caso vuoto non torna"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+ok "refused the same way" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: issue #42 carries the label review and the code review has not passed the current head: push it, then team review request 42$') $(past_checks "$out")" "1 1 0"
+out=$(team review pass 42 "codice conforme" 2>&1); code=$?
+ok "no pass on it from there: a fail is no request" "$code | $out | $(cut -f1 "$R/review/42")" "1 | no head to record: no code review of issue #42 was asked for (team review request 42) | fail"
 touch "$G/labels-broken"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "labels that cannot be read refuse the push" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: could not read the labels of #42: try again$') $(past_checks "$out")" "1 1 0"

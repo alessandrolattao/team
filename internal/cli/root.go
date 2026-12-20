@@ -109,7 +109,7 @@ func Root() *cobra.Command {
 		command("stage in progress|testing|code review|QA|pushing|CI", "Sets this session's stage, the step of its issue's work", stage),
 		command("checkout-scheduler checkout-request [--as-is] --minutes N | checkout-release | checkout-status | checkout-schedule",
 			"The main checkout's lock and queue: checkout-release gives it back, or leaves the queue", checkoutScheduler),
-		command(`review needed|request <issue> | pass <issue> "<what the reviewer checked>"`, "The code review of an issue with the label review", review),
+		reviewCommand(),
 		command("qa needed|request|pass|fail <issue>", "QA of an issue with the label qa", qa),
 		command("push <issue> [--tag <name>]", "Pushes an issue's work to the default branch", push),
 		command("merge <pr> [--merge|--rebase|--squash] [--tag <name>]", "Merges the pull request of an issue with the label pr", merge),
@@ -144,6 +144,26 @@ func Root() *cobra.Command {
 		hookCommand(),
 	)...)
 	return root
+}
+
+// reviewCommand is `team review`: its subcommands, each with a help that says what it does, run review; given
+// with none of them, review answers with its usage line.
+func reviewCommand() *cobra.Command {
+	c := command(`review needed|request <issue> | pass <issue> "<what the reviewer checked>" | fail <issue> "<what blocks>"`,
+		"The code review of an issue with the label review", review)
+	sub := func(use, short string) *cobra.Command {
+		action, _, _ := strings.Cut(use, " ")
+		return command(use, short, func(io run.IO, args []string) error {
+			return review(io, append([]string{action}, args...))
+		})
+	}
+	c.AddCommand(
+		sub("needed <issue>", "Prints yes when the issue carries the label review, no otherwise"),
+		sub("request <issue>", "The developer: asks for a code review of its pushed head, and the plugin starts a reviewer on it"),
+		sub(`pass <issue> "<what the reviewer checked>"`, "The reviewer: records the pass for the head it reviews, the one team push and team merge need"),
+		sub(`fail <issue> "<what blocks>"`, "The reviewer: records the fail for the head it reviews, in place of a pass recorded for it, so team push and team merge refuse that head"),
+	)
+	return c
 }
 
 // hookCommand is `team hook <name>`: what the plugin's hooks run.

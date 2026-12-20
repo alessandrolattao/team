@@ -27,7 +27,7 @@ import (
 //	    --for: a wait of yours in the background (CI, a long build) that may last that long; until then a
 //	    silent session is not taken for a stuck one
 //	team status waiting "<who or what you wait for>"
-//	    others is accepted too, the state's own name
+//	    others is accepted too, the state's own name; either answers state: waiting
 func status(io run.IO, args []string) error {
 	const prog = "team status"
 	st, err := need(io, prog, args, 0, "working or waiting")
@@ -62,8 +62,13 @@ func status(io run.IO, args []string) error {
 		until := state.Now() + minutes*60
 		state.StatusSet(id, func(o *ojson.Object) { o.Set("busy_until", state.Num(until)) })
 	}
-	// The state it is in now: a done session stays done (state.Set).
-	io.Println("state: " + state.Field(id, "state"))
+	// The state it is in now, others by the name its help gives it, waiting: a done session stays done
+	// (state.Set).
+	now := state.Field(id, "state")
+	if now == "others" {
+		now = "waiting"
+	}
+	io.Println("state: " + now)
 	return nil
 }
 

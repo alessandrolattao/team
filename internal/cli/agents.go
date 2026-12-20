@@ -217,14 +217,18 @@ func branchHere(io run.IO, me string) (string, error) {
 //	                              (stopOnUnread)
 //	team review pass <issue> "<what the reviewer checked>"
 //	                              the reviewer: records the pass on the head its round started on
+//	team review fail <issue> "<what blocks>"
+//	                              the reviewer: records the fail on that head, in place of a pass recorded for
+//	                              it, so team push and team merge refuse it as a head with no pass
 //
 // The record is the repository's state folder's review/<issue>:
 // `requested\t<head>\t<issue>\t<session>\t<branch>\t<remote>\t<base>` while asked for (`reviewing` once a
-// reviewer is at work), `<head>\t<when>\t<summary>` once passed. <remote>/<base> is the base the reviewer reads
-// the head against, the remote's default branch the branch was cut from (repo.ReviewBase).
+// reviewer is at work), `<head>\t<when>\t<summary>` once passed, `fail\t<head>\t<when>\t<what blocks>` once
+// failed. <remote>/<base> is the base the reviewer reads the head against, the remote's default branch the branch
+// was cut from (repo.ReviewBase).
 func review(io run.IO, args []string) error {
 	const prog = "team review"
-	action, err := need(io, prog, args, 0, "request, pass or needed")
+	action, err := need(io, prog, args, 0, "request, pass, fail or needed")
 	if err != nil {
 		return err
 	}
@@ -275,29 +279,56 @@ func review(io run.IO, args []string) error {
 			state.SetStage(me, "code review")
 		}
 		io.Println("code review requested for issue #" + issue + " on " + branch + " at " + run.Short(head) + ": the plugin starts a reviewer")
-	case "pass":
-		summary, err := need(io, prog, args, 2, "one line: what the reviewer checked")
+	case "pass", "fail":
+		what := "one line: what the reviewer checked"
+		if action == "fail" {
+			what = "one line: what blocks"
+		}
+		summary, err := need(io, prog, args, 2, what)
 		if err != nil {
 			return err
 		}
 		// The head the reviewer read: the one its round started on (team start-review records it in its
-		// status), else the one the request names.
+		// status), else the one the request names; for a fail, also the one a pass or a fail already names.
 		head := state.Field(me, "head")
 		if head == "" {
-			switch field(record, 1) {
+			switch first := field(record, 1); first {
 			case "requested", "reviewing":
 				head = field(record, 2)
+			case "":
+			case "fail":
+				if action == "fail" {
+					head = field(record, 2)
+				}
+			default: // a pass, which names its head first
+				if action == "fail" {
+					head = first
+				}
 			}
 		}
 		if head == "" {
 			return io.Fail(1, "no head to record: no code review of issue #"+issue+" was asked for (team review request "+issue+")")
 		}
-		if err := fsx.Write(record, head+"\t"+utcNow()+"\t"+summary+"\n"); err != nil {
+		if action == "pass" {
+			if err := fsx.Write(record, head+"\t"+utcNow()+"\t"+summary+"\n"); err != nil {
+				return io.Fail(1, err.Error())
+			}
+			io.Println("code review passed for issue #" + issue + " at " + run.Short(head))
+			return nil
+		}
+		// A fail goes in place of whatever the record holds: a pass of that head is withdrawn with it, and team
+		// push and team merge, which take only a pass, refuse the head.
+		withdrawn := field(record, 1) == head
+		if err := fsx.Write(record, "fail\t"+head+"\t"+utcNow()+"\t"+summary+"\n"); err != nil {
 			return io.Fail(1, err.Error())
 		}
-		io.Println("code review passed for issue #" + issue + " at " + run.Short(head))
+		said := "code review failed for issue #" + issue + " at " + run.Short(head)
+		if withdrawn {
+			said += ": the pass recorded for it is withdrawn"
+		}
+		io.Println(said)
 	default:
-		return io.Fail(2, `usage: team review request|needed <issue> | team review pass <issue> "<what the reviewer checked>"`)
+		return io.Fail(2, `usage: team review needed|request <issue> | team review pass <issue> "<what the reviewer checked>" | team review fail <issue> "<what blocks>"`)
 	}
 	return nil
 }
