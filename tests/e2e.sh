@@ -156,6 +156,12 @@ case "$*" in
 	rmdir "$G/gists.lock"
 	echo "{\"id\":\"$id\"}" ;;
 "issue view "*" --json title --jq .title") echo "Title $3" ;;
+# An issue's assignees, through the caller's --jq filter: the logins in assignees-<n>, one per line (an empty file
+# for nobody), tester without it.
+"issue view "*" -R test/repo --json assignees --jq "*)
+	J='{"assignees":[{"login":"tester"}]}'
+	[ ! -f "$G/assignees-$3" ] || J=$(jq -R -s -c '{assignees: [split("\n")[] | select(. != "") | {login: .}]}' "$G/assignees-$3")
+	answer "$@" ;;
 "issue view "*" --json id --jq .id") echo "I_$3" ;;
 "api repos/"*"/issues/"*"/comments "*)
 	# With releases-refused, GitHub refuses a release of an issue's takes.
@@ -460,13 +466,20 @@ case "$*" in
 		[ ! -f "$G/boards-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
 		cat "$G/boards.json" 2>/dev/null || echo '{"data":{"repository":{"projectsV2":{"nodes":[]}}}}' ;;
 	*"projectV2(number"*) cat "$G/board.json" 2>/dev/null || echo null ;;
-	# One issue as the queue has it, open and assigned to the user: what team start-dev --workable reads. With
-	# blocked-on-take-<n>, issue <n> is blocked by #12 as soon as a machine has taken it.
+	# The queue's issues, as GitHub filters them: the ones assigned to the user, those in queue, each assigned to
+	# tester unless it names its assignees; and the ones with the label ready for development, those of queue and
+	# of labelled (issues assigned to nobody or to other accounts), whoever they are assigned to.
+	*"filterBy: {assignee: "*) queue | jq -c '.assignees = (.assignees // {nodes: [{login: "tester"}]})' ;;
+	*"filterBy: {labels: "*)
+		{ queue | jq -c '.assignees = (.assignees // {nodes: [{login: "tester"}]})'; cat "$G/labelled" 2>/dev/null; } |
+			jq -c 'select(any((.labels.nodes // [])[]; .name == "ready for development"))' ;;
+	# One issue as the queue has it, open and assigned to the user, or as labelled has it: what team start-dev
+	# --workable reads. With blocked-on-take-<n>, issue <n> is blocked by #12 as soon as a machine has taken it.
 	*"assignees(first"*)
 		n=$(F=n field "$@")
 		b=false
 		[ ! -f "$G/blocked-on-take-$n" ] || ! grep -q "takes #$n\$" "$G/comments/$n".* 2>/dev/null || b=true
-		queue | jq -c --argjson n "$n" --argjson b "$b" 'select(.number == $n) | .state = (.state // "OPEN") | .assignees = (.assignees // {nodes: [{login: "tester"}]})
+		{ queue; cat "$G/labelled" 2>/dev/null; } | jq -c --argjson n "$n" --argjson b "$b" 'select(.number == $n) | .state = (.state // "OPEN") | .assignees = (.assignees // {nodes: [{login: "tester"}]})
 			| if $b then .blockedBy = {nodes: [{number: 12, state: "OPEN", repository: {nameWithOwner: "test/repo"}}]} else . end' ;;
 	# One issue's state and status, as the queue has it (closed with closed-<n>), through the caller's --jq filter:
 	# what the daemon reads of an issue whose start never finished.
@@ -973,6 +986,16 @@ echo "2026-01-01T00:00:00Z someone" >"$G/decided-95"
 out=$(echo "x" | team comment 95 dev --fyi)
 ok "decisions written by another account count as none: the reason it is not workable" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "no technical decisions from tester: not workable"
 rm -f "$G/decided-95"
+# Issue 96: ready for development and assigned to nobody, 97 to another account only: the queue lists them, and
+# says whom each is assigned to.
+printf '%s\n' '{"number":96,"title":"Nobody","assignees":{"nodes":[]},"labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
+	'{"number":97,"title":"Elsewhere","assignees":{"nodes":[{"login":"someone"}]},"labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/labelled"
+decide 96 97
+out=$(echo "x" | team comment 96 dev --fyi)
+ok "a ready issue assigned to nobody: the reason it is not workable" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "assigned to nobody: not workable"
+out=$(echo "x" | team comment 97 dev --fyi)
+ok "a ready issue assigned to another account only: whom" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "assigned to someone, not to tester: not workable"
+rm -f "$G/labelled" "$G/decided-96" "$G/decided-97"
 out=$(echo "x" | team comment 93 dev --fyi)
 ok "an issue the queue does not list: not assigned to the user" "$(printf '%s\n' "$out" | sed -n 2p | sed 's/.*(\(.*\)).*/\1/')" "not assigned to tester: not workable"
 touch "$G/closed-93"
@@ -2700,6 +2723,18 @@ out=$(team start-dev 45 --here --workable 2>&1); code=$?
 ok "--workable: an issue not workable now is neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^45\.')" "1 | issue 45 is not started: $not_workable | 0"
 rm -f "$G/decided-45"
 sed -i.t '/"number":45,/d' "$G/queue" && rm -f "$G/queue.t"
+# Issue 46: labelled ready for development, with decisions, assigned to nobody; 47 to another account only. The queue
+# lists them, not workable, with their assignees; the scheduler places neither, and --workable starts neither.
+printf '%s\n' '{"number":46,"title":"Nobody","assignees":{"nodes":[]},"labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' \
+	'{"number":47,"title":"Elsewhere","assignees":{"nodes":[{"login":"someone"}]},"labels":{"nodes":[{"name":"ready for development"}]},"blockedBy":{"nodes":[]},"issueFieldValues":{"nodes":[]}}' >"$G/labelled"
+decide 46 47
+ok "team queue lists a ready issue assigned to nobody or to another account only: its assignees, not workable, its comments not read" "$(team queue | jq -c 'select(.number == 46 or .number == 47) | [.number, .assignees, .ready, .decisions, .workable]' | paste -sd' ' -)" '[46,[],true,null,false] [47,["someone"],true,null,false]'
+ok "and the assignees of an issue assigned to the team's account" "$(team queue | jq -c 'select(.number == 44) | .assignees')" '["tester"]'
+team dispatch >/dev/null 2>&1
+ok "the board counts neither ready, and still names #44 the next one" "$(jq -r '.queue.next' "$R/board.json") $(jq -r '.queue.ready' "$R/board.json")" "#44 1"
+out=$(team start-dev 46 --here --workable 2>&1); code=$?
+ok "--workable: one assigned to nobody is neither started nor taken" "$code | $out | $(ls "$G/comments" | grep -c '^46\.')" "1 | issue 46 is not started: it is not assigned to tester | 0"
+rm -f "$G/labelled" "$G/decided-46" "$G/decided-47"
 # Started with a PATH of its own, as the daemon's service has one: Claude Code's background process may hold another.
 : >"$T/bg-settings.log"
 PATH="$T/own-path:$PATH" team start-dev 44 --here --workable >/dev/null 2>&1
@@ -4623,6 +4658,15 @@ rm -f "$G/fail-next"
 echo "== team ready: the label through the REST API"
 echo "2026-01-01T00:00:00Z someone" >"$G/decided-42"
 : >"$G/rest.log"
+# An issue no developer takes: assigned to nobody, or to other accounts only.
+: >"$G/assignees-42"
+out=$(team ready 42 2>&1); code=$?
+ok "an issue assigned to nobody: refused, with what to do, and no label" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ') $(grep -c '^42 ready for development$' "$G/labels-added" 2>/dev/null)" "1 | issue 42 is assigned to nobody, so no developer will take it: assign it with gh issue edit 42 --add-assignee tester, then mark it ready | 0 0"
+echo someone >"$G/assignees-42"
+out=$(team ready 42 2>&1); code=$?
+ok "an issue assigned to another account only: refused the same way, naming it" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ') $(grep -c '^42 ready for development$' "$G/labels-added" 2>/dev/null)" "1 | issue 42 is assigned to someone, not to tester, so no developer will take it: assign it with gh issue edit 42 --add-assignee tester, then mark it ready | 0 0"
+# Assigned to the team's account among others, from here on: as assigned to it alone.
+printf 'someone\ntester\n' >"$G/assignees-42"
 out=$(team ready 42 2>&1); code=$?
 ok "decisions written by another account only: refused, and no label" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ') $(grep -c '^42 ready for development$' "$G/labels-added" 2>/dev/null)" "1 | issue 42 has no '## Technical decisions' comment written by tester yet: post the decisions first, then mark it ready | 0 0"
 echo "2026-01-02T00:00:00Z tester" >>"$G/decided-42"
@@ -4641,7 +4685,7 @@ ok "--remove after the issue number takes the label away too" "$code $(grep -c '
 : >"$G/rest.log"
 out=$(team ready 42 extra 2>&1); code=$?
 ok "an argument it does not expect: its usage, and nothing changes" "$code $(printf '%s' "$out" | grep -c '^usage: team ready') $(wc -l <"$G/rest.log") $(grep -c '^42 ready for development$' "$G/labels-added")" "2 1 0 0"
-rm -f "$G/decided-42" "$G/fail-next"
+rm -f "$G/decided-42" "$G/fail-next" "$G/assignees-42"
 
 echo "== team block"
 out=$(team block 42 43 extra 2>&1); code=$?

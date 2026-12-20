@@ -122,3 +122,20 @@ func TestDeveloperOn(t *testing.T) {
 		}
 	}
 }
+
+// What keeps an issue of the queue from being workable, as the line of a comment to its developer says it: first
+// whom it is assigned to, when it is not the team's account, then what else keeps it; its decisions only when
+// nothing else does.
+func TestWhyNotWorkable(t *testing.T) {
+	for text, want := range map[string]string{
+		`{"assignees":[],"backlog":false,"blockedBy":[],"decisions":null}`:                        "assigned to nobody",
+		`{"assignees":["octocat"],"backlog":false,"blockedBy":[],"decisions":null}`:               "assigned to octocat, not to tester",
+		`{"assignees":["octocat","hubot"],"backlog":false,"blockedBy":[12],"decisions":null}`:     "assigned to octocat, hubot, not to tester, blocked by #12",
+		`{"assignees":["octocat","tester"],"backlog":false,"blockedBy":[],"decisions":false}`:     "no technical decisions from tester",
+		`{"assignees":["tester"],"backlog":true,"blockedBy":[],"question":true,"decisions":null}`: "not ready for development, label question",
+	} {
+		if got := whyNotWorkable(row(t, text), "tester"); got != want {
+			t.Errorf("whyNotWorkable(%s) = %q, want %q", text, got, want)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package cli
 import (
 	stdio "io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -294,7 +295,7 @@ func comment(io run.IO, args []string) error {
 		return nil
 	}
 	// Why not: what the queue says of the issue, or why it does not list it (it lists only the open issues
-	// assigned to the user).
+	// assigned to the user, and the open ones with the label ready for development).
 	var why string
 	switch {
 	case row != nil:
@@ -330,9 +331,21 @@ func developerOn(full, issue string, ms []listed) string {
 }
 
 // whyNotWorkable is what keeps a row of the queue from being workable, as its parts say it; login is the team's
-// account, whose technical decisions the issue lacks when nothing else keeps it.
+// account, the one a workable issue is assigned to, whose technical decisions the issue lacks when nothing else
+// keeps it.
 func whyNotWorkable(row queueRow, login string) string {
 	var parts []string
+	var assignees []string
+	list, _ := row.Get("assignees").([]any)
+	for _, a := range list {
+		assignees = append(assignees, ojson.Text(a))
+	}
+	switch {
+	case len(assignees) == 0:
+		parts = append(parts, "assigned to nobody")
+	case !slices.Contains(assignees, login):
+		parts = append(parts, "assigned to "+strings.Join(assignees, ", ")+", not to "+login)
+	}
 	if row.Truthy("backlog") {
 		parts = append(parts, "not ready for development")
 	}

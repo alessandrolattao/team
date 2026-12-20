@@ -342,6 +342,9 @@ func openIssue(io run.IO, args []string) error {
 //	team ready <issue-number>           the issue enters the queue: the scheduler starts a developer on it
 //	team ready --remove <issue-number>  back to the backlog
 //
+// It refuses an issue no developer would take, and says what to do: one assigned to nobody, or not to the team's
+// account (gh's), and one with no `## Technical decisions` comment written by that account.
+//
 // --remove may come anywhere among the arguments. Any other argument is refused with the usage, and nothing
 // changes on the issue.
 func ready(io run.IO, args []string) error {
@@ -379,13 +382,28 @@ func ready(io run.IO, args []string) error {
 		io.Println("issue " + issue + ": back to the backlog")
 		return nil
 	}
-	// The label lets a developer take the issue: never before its technical decisions are posted by the team's
-	// account (the one the issues are assigned to); decisions by any other author count as none.
+	// The label lets a developer take the issue: only one assigned to the team's account (gh's), which the scheduler
+	// reads the queue of, among other assignees or not; one assigned to nobody, or to other accounts only, no
+	// developer ever takes.
 	user := gh.Run(io.Cwd, "api", "user", "--jq", ".login")
 	io.ErrRaw(user.Stderr)
 	if !user.OK() {
 		return run.Exit(user.Code)
 	}
+	who := gh.Run(io.Cwd, "issue", "view", issue, "-R", r.Full, "--json", "assignees", "--jq", "[.assignees[].login] | join(\" \")")
+	io.ErrRaw(who.Stderr)
+	if !who.OK() {
+		return run.Exit(who.Code)
+	}
+	if logins := strings.Fields(who.Out()); !slices.Contains(logins, user.Out()) {
+		to := "nobody"
+		if len(logins) > 0 {
+			to = strings.Join(logins, ", ") + ", not to " + user.Out()
+		}
+		return io.Fail(1, "issue "+issue+" is assigned to "+to+", so no developer will take it: assign it with gh issue edit "+issue+" --add-assignee "+user.Out()+", then mark it ready")
+	}
+	// Never before its technical decisions are posted by the team's account; decisions by any other author count as
+	// none.
 	res := decisions(io.Cwd, r.Full, issue, user.Out())
 	io.ErrRaw(res.Stderr)
 	if !res.OK() {
