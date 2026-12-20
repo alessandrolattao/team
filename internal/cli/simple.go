@@ -26,10 +26,11 @@ import (
 //	team status working "<what you are doing>" [--for <minutes>]
 //	    --for: a wait of yours in the background (CI, a long build) that may last that long; until then a
 //	    silent session is not taken for a stuck one
-//	team status others "<who or what you wait for>"
+//	team status waiting "<who or what you wait for>"
+//	    others is accepted too, the state's own name
 func status(io run.IO, args []string) error {
 	const prog = "team status"
-	st, err := need(io, prog, args, 0, "working or others")
+	st, err := need(io, prog, args, 0, "working or waiting")
 	if err != nil {
 		return err
 	}
@@ -43,8 +44,10 @@ func status(io run.IO, args []string) error {
 	}
 	switch st {
 	case "working", "others":
+	case "waiting":
+		st = "others"
 	default:
-		return io.Fail(2, "unknown state '"+st+"': working or others")
+		return io.Fail(2, "unknown state '"+st+"': working or waiting")
 	}
 	state.Set(id, st, oneLine(detail))
 	if arg(args, 2) == "--for" {

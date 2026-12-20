@@ -1449,7 +1449,7 @@ function reloadedText(root: string, version: string, role: string): string {
       ? "If you were waiting for the user's answer, end your turn with that question again, whole, with its options, in its last line."
       : role === 'spike'
         ? 'Go on with your analysis.'
-        : `If you are waiting for something (another agent, the checkout, CI), declare it with team status <others|working> "<what you wait for>" [--for <minutes>] and end your turn.`
+        : `If you are waiting for something (another agent, the checkout, CI), declare it with team status <waiting|working> "<what you wait for>" [--for <minutes>] and end your turn.`
   return `The team plugin was updated to ${version} and this session reloaded it in place. Your role's rules may have changed: read ${told} again now, whole, and follow ${lead ? 'it' : 'them'} from here on (${lead ? 'its' : 'their'} {{...}} placeholders stand for what you already know: your issue, branch, worktree, repository). Then go on from where you were. ${waiting}`
 }
 

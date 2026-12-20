@@ -119,7 +119,7 @@ func Root() *cobra.Command {
 		command("start-dev <issue> [--on <machine>]", "Has the scheduler start the developer of an issue", startDev),
 		command("agents", "The agents of every machine of the cluster, with their state and stage", agentsList),
 		command(`claim take|who <issue> | release <issue> "<why>"`, "Which machine works on an issue", claim),
-		command(`status working "<what you are doing>" [--for <minutes>] | others "<who or what you wait for>"`, "Sets this session's state", status),
+		command(`status working "<what you are doing>" [--for <minutes>] | waiting "<who or what you wait for>"`, "Sets this session's state", status),
 		command(`done "<how it ended, one line>"`, "Ends this session's work", done),
 		command(`role <session-id> tech-lead | dev|review|qa <issue> [<branch> [<started>]] | spike "<topic>"`,
 			"Records what a session is in the team and gives it its name", role),

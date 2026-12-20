@@ -242,7 +242,7 @@ test('loaded by a reload to its version, the session is told to read its role\'s
   expect(prompts[0]).toMatch(
     /^The team plugin was updated to 1\.2\.10 and this session reloaded it in place\. Your role's rules may have changed: read (\S+)\/briefs\/dev\.md and \1\/briefs\/common\.md again now, whole, and follow them from here on \(their/,
   )
-  expect(prompts[0]).toMatch(/Then go on from where you were\. If you are waiting for something \(another agent, the checkout, CI\), declare it with team status <others\|working>/)
+  expect(prompts[0]).toMatch(/Then go on from where you were\. If you are waiting for something \(another agent, the checkout, CI\), declare it with team status <waiting\|working>/)
   // What only a restart needs: its background commands and subagents go on.
   expect(prompts[0]).not.toContain('background')
   expect(prompts[0]).not.toContain('Subagents')

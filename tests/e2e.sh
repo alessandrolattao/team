@@ -815,9 +815,9 @@ out=$(CLAUDE_CODE_SESSION_ID=$DEV team done -h 2>&1); code=$?
 ok "team done -h prints its usage line and ends nothing" "$code | $(printf '%s\n' "$out" | sed -n 4p) | $(jq -c . "$S/$DEV/status")" "0 |   team done \"<how it ended, one line>\" | $before"
 ok "team help <command> the same" "$(team help done | sed -n 4p)" '  team done "<how it ended, one line>"'
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team status done "it ended" 2>&1); code=$?
-ok "team status done is no more: refused, the state as it was" "$code | $out | $(jq -c . "$S/$DEV/status")" "2 | unknown state 'done': working or others | $before"
+ok "team status done is no more: refused, the state as it was" "$code | $out | $(jq -c . "$S/$DEV/status")" "2 | unknown state 'done': working or waiting | $before"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team status you "a login" 2>&1); code=$?
-ok "nor team status you" "$code | $out" "2 | unknown state 'you': working or others"
+ok "nor team status you" "$code | $out" "2 | unknown state 'you': working or waiting"
 out=$(team inbox list 2>&1); code=$?
 ok "nor team inbox list" "$code | $out" "2 | usage: team inbox read"
 out=$(team claim host 2>&1); code=$?
@@ -826,6 +826,16 @@ for gone in mode automode; do
 	out=$(team "$gone" 2>&1); code=$?
 	ok "nor team $gone: an unknown command" "$code | $(printf '%s\n' "$out" | head -1)" "2 | team: unknown command \"$gone\" for \"team\""
 done
+
+echo "== team status: waiting, and others, the same state"
+cp "$S/$DEV/status" "$T/dev-status"
+for word in waiting others; do
+	out=$(CLAUDE_CODE_SESSION_ID=$DEV team status "$word" "the tech lead"); code=$?
+	ok "team status $word: waiting, purple" "$code | $out | $(jq -c '{state, detail}' "$S/$DEV/status")" '0 | state: others | {"state":"others","detail":"the tech lead"}'
+	cp "$T/dev-status" "$S/$DEV/status"
+done
+rm -f "$T/dev-status"
+ok "waiting is the form its help shows" "$(team status --help | sed -n 4p)" '  team status working "<what you are doing>" [--for <minutes>] | waiting "<who or what you wait for>"'
 
 echo "== team stage: the step of the issue's work, which the board shows"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team stage testing)

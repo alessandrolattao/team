@@ -282,7 +282,7 @@ func (u *updater) look(id string) bool {
 		if role == "review" {
 			told = roleFiles(plugin, "reviewer.md")
 		}
-		waiting = `If you are waiting for something (another agent, the checkout, CI), declare it with team status <others|working> "<what you wait for>" [--for <minutes>] and end your turn.`
+		waiting = `If you are waiting for something (another agent, the checkout, CI), declare it with team status <waiting|working> "<what you wait for>" [--for <minutes>] and end your turn.`
 	}
 	// Waiting in the queue for the main checkout, which may have been freed for it around the restart.
 	if queued(id) {
