@@ -5155,15 +5155,16 @@ CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-request --minutes 3
 ok "checkout-request puts the main checkout on the branch as origin has it" "$code $(git -C "$ROOT" rev-parse HEAD)" "0 $forked"
 newmain=$(commit_on "$(git -C "$T/landed" rev-parse origin/main)" main)
 CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-release >/dev/null 2>&1; code=$?
-ok "checkout-release pulls the default branch from origin" "$code $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD)" "0 main $newmain"
-# A pull that fails: the main checkout's main has a commit origin's has not, and origin's main another one.
+ok "checkout-release updates the default branch from origin" "$code $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD)" "0 main $newmain"
+# An update that fails: the main checkout's main has a commit origin's has not, and origin's main another one, so
+# the fast-forward fails each of its three tries.
 CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-request --minutes 30 >/dev/null 2>&1
 mine=$(git -C "$ROOT" -c user.email=t@t -c user.name=t commit-tree -p main -m "not pushed" "main^{tree}")
 git -C "$ROOT" update-ref refs/heads/main "$mine"
 commit_on "$newmain" main >/dev/null
 out=$(CLAUDE_CODE_SESSION_ID=$FRK team checkout-scheduler checkout-release 2>&1); code=$?
-ok "a pull that fails: the checkout given back on the default branch as it was, and the command fails saying so" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD) | $(printf '%s\n' "$out" | tail -1)" "1 free main $mine | given back, but not updated: git pull of main from origin failed, so the checkout is on main as it was"
-ok "after git's own error" "$(printf '%s\n' "$out" | grep -c '^fatal: ')" "1"
+ok "an update that fails: the checkout given back on the default branch as it was, and the command fails saying what failed" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) $(git -C "$ROOT" rev-parse HEAD) | $(printf '%s\n' "$out" | tail -1)" "1 free main $mine | given back, but not updated: git merge --ff-only of origin/main failed, so the checkout is on main as it was"
+ok "after git's own error, once for each try" "$(printf '%s\n' "$out" | grep -c '^fatal: ')" "3"
 ok "and the giver is back in its worktree" "$(st "$FRK" place) | $(st "$FRK" detail)" "worktree 80 | gave the checkout back"
 # Each command's first call, the one that resolves the repository, names it: GH_REPO is set from its answer.
 ok "every gh call of the section works on origin's repository: GH_REPO, or gh repo view naming it" "$(grep -v -e '^test/repo ' -e '^none repo view test/repo ' "$G/gh-repo.log" | sort -u) $(grep -c ' repo view --json' "$G/gh-repo.log")" " 0"
