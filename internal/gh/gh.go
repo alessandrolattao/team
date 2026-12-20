@@ -3,7 +3,8 @@
 // Every write that has a REST endpoint (a comment, an issue, a label, an assignee) goes through Rest, not
 // through `gh issue comment`, `gh issue create` or `gh issue edit`: those go through GitHub's GraphQL API, which
 // fails on a long body that the REST API takes. GraphQL stays only where REST has no endpoint (an issue's
-// status, a project's fields).
+// status, a project's fields), and a comment with files attached goes through `gh issue comment --attach` or
+// `gh pr comment --attach` (Comment): the REST API uploads no file.
 package gh
 
 import (
@@ -114,6 +115,23 @@ func Again(dir string, undone func() bool, args ...string) proc.Result {
 			return r
 		}
 	}
+}
+
+// Comment posts body as a comment on the issue or pull request n of the repository full, with the files attached,
+// each `<file>#<alt text>` or `<file>`, its path relative to dir: `gh issue comment --attach`, or `gh pr comment
+// --attach` on a pull request, the body on its input. gh uploads each file and puts it where body references it
+// (`![<alt text>](<file>)`), else at the end of the comment, after body. Tried once. Its output is the comment's
+// link.
+func Comment(dir, full, n, body string, files []string) proc.Result {
+	kind := "issue"
+	if Run(dir, "pr", "view", n, "-R", full, "--json", "number").OK() {
+		kind = "pr"
+	}
+	args := []string{kind, "comment", n, "-R", full, "--body-file", "-"}
+	for _, f := range files {
+		args = append(args, "--attach", f)
+	}
+	return RunIn(dir, strings.NewReader(body), args...)
 }
 
 // RestBody is Rest with the body sent from a file (-F body=@<file>) holding body.

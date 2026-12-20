@@ -603,14 +603,14 @@ func leave(target, kind, from, body string) error {
 
 // note is a comment for the record, written to nobody in particular: an issue's `## Technical decisions`,
 // findings, what was settled. It goes out with the user's GitHub account, as every comment of the team, so a
-// hidden last line signs it (`<!-- team · <address> -->`): the plugin then knows it is not the user's, wakes
-// nobody for its author, and tells the developer of that issue; one that starts with `## Technical decisions`
-// also its reviewer and QA agent, whom the decisions concern. Their machines are nudged (daemonnudge.go). The
-// session's `commented` records it (state.CommentedOn): a wake for a comment written on that thread before is
-// not delivered, unless the tech lead wrote it, always delivered to the other sessions; in a tech lead, only for
-// one of the user's.
+// hidden line after its text signs it (`<!-- team · <address> -->`), the last one but for the files --attach puts
+// after it: the plugin then knows it is not the user's, wakes nobody for its author, and tells the developer of
+// that issue; one that starts with `## Technical decisions` also its reviewer and QA agent, whom the decisions
+// concern. Their machines are nudged (daemonnudge.go). The session's `commented` records it (state.CommentedOn):
+// a wake for a comment written on that thread before is not delivered, unless the tech lead wrote it, always
+// delivered to the other sessions; in a tech lead, only for one of the user's.
 //
-//	team note <issue-or-pr> [--repo <owner/name>] [--close | --reply-to <id>] <<'EOF'
+//	team note <issue-or-pr> [--repo <owner/name>] [--close | --reply-to <id>] [--attach '<file>#<alt text>']... <<'EOF'
 //	## Technical decisions
 //	...
 //	EOF
@@ -624,6 +624,11 @@ func leave(target, kind, from, body string) error {
 //	                      "Create a reply for a review comment"); with --repo, on that repository's pull request.
 //	                      The plugin reads no review comment, so it records nothing on the session and nudges
 //	                      nobody. Not with --close.
+//	--attach '<file>#<alt text>'
+//	                      an image or a video in the note, its path relative to the current folder, the alt text
+//	                      optional; repeatable. gh uploads it (gh.Comment) and puts it where the note references
+//	                      it (`![<alt text>](<file>)`), else after the signature. Not with --reply-to: no
+//	                      documented way puts a file in a reply inside a review thread.
 //
 // Prints the comment's link, then `closed #<issue>`.
 func note(io run.IO, args []string) error {
@@ -633,8 +638,16 @@ func note(io run.IO, args []string) error {
 		return err
 	}
 	elsewhere, closeIt, replyTo := "", false, ""
+	var attach []string
 	for rest := args[1:]; len(rest) > 0; {
 		switch rest[0] {
+		case "--attach":
+			v, err := need(io, prog, rest, 1, "file to attach, '<file>#<alt text>'")
+			if err != nil {
+				return err
+			}
+			attach = append(attach, v)
+			rest = rest[2:]
 		case "--repo":
 			v, err := need(io, prog, rest, 1, "owner/name of the other repository")
 			if err != nil {
@@ -662,6 +675,9 @@ func note(io run.IO, args []string) error {
 	if replyTo != "" && closeIt {
 		return io.Fail(2, "--reply-to answers in a review thread: not with --close")
 	}
+	if replyTo != "" && len(attach) > 0 {
+		return io.Fail(2, "--attach is not with --reply-to: no documented way puts a file in a reply inside a review thread; put it in a top-level comment of the pull request, team note "+target+" --attach")
+	}
 	r, err := repo.Resolve(io, prog)
 	if err != nil {
 		return err
@@ -681,7 +697,7 @@ func note(io run.IO, args []string) error {
 		if replyTo != "" {
 			return replyInThread(io, elsewhere, target, replyTo, body, r.SignerElsewhere())
 		}
-		res := gh.RestBody(io.Cwd, body+"\n\n<!-- team · "+r.SignerElsewhere()+" -->\n", "repos/"+elsewhere+"/issues/"+target+"/comments", "--jq", ".html_url")
+		res := postComment(io.Cwd, elsewhere, target, body+"\n\n<!-- team · "+r.SignerElsewhere()+" -->\n", attach)
 		io.OutRaw(res.Stdout)
 		io.ErrRaw(res.Stderr)
 		if res.OK() {
@@ -692,7 +708,7 @@ func note(io run.IO, args []string) error {
 	if replyTo != "" {
 		return replyInThread(io, r.Full, target, replyTo, body, repo.AddressOf(me))
 	}
-	res := gh.RestBody(io.Cwd, body+"\n\n<!-- team · "+repo.AddressOf(me)+" -->\n", "repos/"+r.Full+"/issues/"+target+"/comments", "--jq", ".html_url")
+	res := postComment(io.Cwd, r.Full, target, body+"\n\n<!-- team · "+repo.AddressOf(me)+" -->\n", attach)
 	io.OutRaw(res.Stdout)
 	io.ErrRaw(res.Stderr)
 	if !res.OK() {

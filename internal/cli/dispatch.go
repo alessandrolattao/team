@@ -20,7 +20,7 @@ import (
 )
 
 // commentRows is each comment of the repository's listing as a row: id, when it was written (epoch seconds),
-// author, issue, link, who signed it (team note's hidden last line, "-" when none), its first two non-empty
+// author, issue, link, who signed it (team note's hidden signature line, "-" when none), its first two non-empty
 // lines. The listing also returns the comments edited since the cursor: one written before it is an edit.
 const commentRows = `.[]
 	| select(.created_at >= env.since) | [

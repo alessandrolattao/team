@@ -30,7 +30,7 @@ type message struct {
 	Issue  string `json:"issue"` // the issue or pull request it is on
 	Author string `json:"author"`
 	Link   string `json:"link"`
-	Signed string `json:"signed,omitempty"` // team note's hidden last line, `<!-- team · <from> -->`; "" when none
+	Signed string `json:"signed,omitempty"` // team note's hidden signature line, `<!-- team · <from> -->`; "" when none
 	First  string `json:"first"`            // its first two non-empty lines
 	Second string `json:"second,omitempty"`
 }

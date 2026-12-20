@@ -61,7 +61,7 @@ func TestHeaderReadsBack(t *testing.T) {
 
 // Who team comment writes to, and how it is called: refused with the usage before anything is read or written.
 func TestCommentArguments(t *testing.T) {
-	const usage = `usage: team comment <issue-or-pr> <you|"tech lead"|dev|review|qa|"dev #<n>"|"review #<n>"|"qa #<n>"|"tech lead of <owner/name>"> [--fyi] [--repo <owner/name>] <<'EOF' ... EOF`
+	const usage = `usage: team comment <issue-or-pr> <you|"tech lead"|dev|review|qa|"dev #<n>"|"review #<n>"|"qa #<n>"|"tech lead of <owner/name>"> [--fyi] [--repo <owner/name>] [--attach '<file>#<alt text>']... <<'EOF' ... EOF`
 	cases := []struct {
 		args []string
 		said string
@@ -75,6 +75,7 @@ func TestCommentArguments(t *testing.T) {
 		{[]string{"42", "tech lead", "qa"}, "one issue or pull request and one recipient: 'qa' is one too many\n" + usage},
 		{[]string{"42", "tech lead", "--loud"}, "unknown option '--loud'\n" + usage},
 		{[]string{"42", "tech lead", "--repo"}, "team comment: owner/name of the other repository"},
+		{[]string{"42", "tech lead", "--attach"}, "team comment: file to attach, '<file>#<alt text>'"},
 	}
 	for _, c := range cases {
 		var out, errs bytes.Buffer

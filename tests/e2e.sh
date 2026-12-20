@@ -169,6 +169,26 @@ case "$*" in
 	echo "$n.$id $(echo "$2" | cut -d/ -f2,3)" >>"$G/comment-repos"
 	echo "$n.$id $(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$G/comment-times"
 	J=$(jq -n --arg u "https://github.com/test/repo/issues/$n#issuecomment-$id" '{html_url: $u}') answer "$@" ;;
+# A comment with files attached, through gh issue comment, or gh pr comment on a pull request: the call in
+# attach.log, its body (the input) in comments/<n>.<id>, then each file, which must be there, as gh puts one the body
+# does not reference, its alt text after "#" (else the file's name); its repository in comment-repos. Its link.
+"issue comment "* | "pr comment "*)
+	echo "$*" >>"$G/attach.log"
+	n=$3 r=$5 id=$(next_id) body=$(cat) files="" prev=""
+	for a in "$@"; do
+		if [ "$prev" = --attach ]; then
+			f=${a%%#*} alt=${a#*#}
+			[ "$alt" != "$a" ] || alt=${f##*/}
+			[ -f "$f" ] || { echo "open $f: no such file or directory" >&2; exit 1; }
+			files="$files
+![$alt](https://github.com/user-attachments/assets/$id-${f##*/})"
+		fi
+		prev=$a
+	done
+	printf '%s%s\n' "$body" "$files" >"$G/comments/$n.$id"
+	echo "$n.$id $r" >>"$G/comment-repos"
+	echo "$n.$id $(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$G/comment-times"
+	if [ "$1" = pr ]; then echo "https://github.com/$r/pull/$n#issuecomment-$id"; else echo "https://github.com/$r/issues/$n#issuecomment-$id"; fi ;;
 # A reply in a review thread of a pull request: its body in replies/<pr>.<id of the comment it answers>, the
 # repository it went to in reply-repos.
 "api repos/"*"/pulls/"*"/comments/"*"/replies "*)
@@ -213,6 +233,8 @@ case "$*" in
 "pr view 50 --json number") echo '{"number":50}' ;;
 # 92 is a pull request only while closes-92 says what it closes: an issue of the queue has its number too.
 "pr view 92 --json number") [ -f "$G/closes-92" ] || exit 1; echo '{"number":92}' ;;
+# Whether a number is a pull request, its repository named: as without it.
+"pr view "*" -R "*" --json number") exec "$0" pr view "$3" --json number ;;
 "pr view "*" --json number") exit 1 ;;
 # The branch of a pull request and the issues it closes, through the caller's --jq filter: 52 closes 43 too, listed
 # before the issue its branch is named after.
@@ -2403,6 +2425,41 @@ out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 92 --reply-to 5501 --
 ok "never with --close: nothing posted" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ')" "2 | --reply-to answers in a review thread: not with --close | 0"
 out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 92 --reply-to r5501 2>&1); code=$?
 ok "the id of a review comment, digits only: nothing posted" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ')" "2 | --reply-to takes the id of a review comment, not 'r5501' | 0"
+
+echo "== team note and team comment --attach: an image or a video in a signed comment, through gh"
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+printf 'png' >a.png
+printf 'mp4' >b.mp4
+: >"$G/rest.log"
+out=$(printf 'Prima del fix\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 42 --attach './a.png#before'); code=$?
+last=$(ls -t "$G/comments" | head -1)
+ok "team note --attach passes the file and its text to gh issue comment, the note on its input" "$code | $(tail -1 "$G/attach.log")" "0 | issue comment 42 -R test/repo --body-file - --attach ./a.png#before"
+ok "as written, signed, the image after the signature as gh puts it" "$(head -1 "$G/comments/$last") | $(tail -2 "$G/comments/$last" | head -1) | $(tail -1 "$G/comments/$last")" "Prima del fix | <!-- team · dev #42 --> | ![before](https://github.com/user-attachments/assets/${last#*.}-a.png)"
+ok "it prints the comment's link, nothing through the REST API" "$out | $(wc -l <"$G/rest.log" | tr -d ' ')" "https://github.com/test/repo/issues/42#issuecomment-${last#*.} | 0"
+ok "it is recorded on its thread, to nobody" "$(tail -1 "$S/$DEV/commented" | cut -f2,3)" "42${tab}"
+out=$(printf 'Dopo il fix\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 42 --attach ./a.png --attach b.mp4 --close); code=$?
+ok "repeatable, the alt text optional; with --close, the note then the close" "$code | $(tail -1 "$G/attach.log") | $(grep -c '^api -X PATCH repos/test/repo/issues/42 -f state=closed -f state_reason=completed$' "$G/rest.log") | $(printf '%s\n' "$out" | tail -1)" "0 | issue comment 42 -R test/repo --body-file - --attach ./a.png --attach b.mp4 | 1 | closed #42"
+rm -f "$G/closed-42"
+printf 'Ecco lo stato\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 50 --attach './a.png#stato' >/dev/null; code=$?
+ok "on a pull request, through gh pr comment" "$code | $(tail -1 "$G/attach.log")" "0 | pr comment 50 -R test/repo --body-file - --attach ./a.png#stato"
+out=$(printf 'Guarda qui\n' | CLAUDE_CODE_SESSION_ID=$DEV team comment 42 "tech lead" --fyi --attach './a.png#errore'); code=$?
+last=$(ls -t "$G/comments" | head -1)
+ok "team comment --attach: through gh, its header first, the image after the message" "$code | $(tail -1 "$G/attach.log") | $(head -1 "$G/comments/$last") | $(tail -1 "$G/comments/$last") | $out" "0 | issue comment 42 -R test/repo --body-file - --attach ./a.png#errore | **dev #42 → tech lead** · fyi | ![errore](https://github.com/user-attachments/assets/${last#*.}-a.png) | https://github.com/test/repo/issues/42#issuecomment-${last#*.}"
+printf 'Il bug da noi\n' | CLAUDE_CODE_SESSION_ID=$TL1 team comment 7 "tech lead" --repo someone/else --attach './a.png#bug' >/dev/null; code=$?
+last=$(ls -t "$G/comments" | head -1)
+ok "with --repo, on that repository, signed with this one" "$code | $(tail -1 "$G/attach.log") | $(tail -2 "$G/comments/$last" | head -1)" "0 | issue comment 7 -R someone/else --body-file - --attach ./a.png#bug | <!-- team · tech lead of test/repo -->"
+printf 'Il bug da noi\n' | CLAUDE_CODE_SESSION_ID=$TL1 team note 7 --repo someone/else --attach './a.png#bug' >/dev/null; code=$?
+ok "team note --repo --attach too" "$code | $(tail -1 "$G/attach.log")" "0 | issue comment 7 -R someone/else --body-file - --attach ./a.png#bug"
+: >"$G/rest.log"
+n=$(wc -l <"$G/attach.log" | tr -d ' ')
+out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 92 --reply-to 5501 --attach ./a.png 2>&1); code=$?
+ok "never with --reply-to: nothing posted" "$code | $out | $(wc -l <"$G/rest.log" | tr -d ' ') $(wc -l <"$G/attach.log" | tr -d ' ')" "2 | --attach is not with --reply-to: no documented way puts a file in a reply inside a review thread; put it in a top-level comment of the pull request, team note 92 --attach | 0 $n"
+out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 42 --attach 2>&1); code=$?
+ok "--attach names a file" "$code | $out" "2 | team note: file to attach, '<file>#<alt text>'"
+before=$(ls "$G/comments" | wc -l)
+out=$(printf 'x\n' | CLAUDE_CODE_SESSION_ID=$DEV team note 42 --attach './c.png#manca' 2>&1); code=$?
+ok "a file that is not there: gh's error, nothing posted" "$code | $out | $(ls "$G/comments" | wc -l)" "1 | open ./c.png: no such file or directory | $before"
+rm -f a.png b.mp4
 
 echo "== team done"
 (cd "$ROOT/.claude/worktrees/42-feature" && CLAUDE_CODE_SESSION_ID=$DEV team done "pushata" >/dev/null)

@@ -9,6 +9,7 @@ import (
 	"github.com/alessandrolattao/team/internal/cluster"
 	"github.com/alessandrolattao/team/internal/gh"
 	"github.com/alessandrolattao/team/internal/ojson"
+	"github.com/alessandrolattao/team/internal/proc"
 	"github.com/alessandrolattao/team/internal/repo"
 	"github.com/alessandrolattao/team/internal/run"
 	"github.com/alessandrolattao/team/internal/state"
@@ -23,6 +24,15 @@ var recipientWithIssue = regexp.MustCompile(`^(dev|review|qa) #[0-9]+$`)
 
 // blankLine is a line of blanks only.
 var blankLine = regexp.MustCompile(`^[ \t\n\v\f\r]*$`)
+
+// postComment writes body as a comment on the issue or pull request n of the repository full (team comment, team
+// note): through the REST API, or through gh with the files attached (gh.Comment). Its output is the comment's link.
+func postComment(dir, full, n, body string, attach []string) proc.Result {
+	if len(attach) > 0 {
+		return gh.Comment(dir, full, n, body, attach)
+	}
+	return gh.RestBody(dir, body, "repos/"+full+"/issues/"+n+"/comments", "--jq", ".html_url")
+}
 
 // recipientAddress is how a comment names its recipient <to>: @<login> for the user, "dev #<issue>" (review,
 // qa) for the agent of the comment's issue, any other as it is given.
@@ -51,7 +61,7 @@ func headerOf(from, to string, fyi bool) string {
 // next. A session's machine reads it at once, nudged by the daemon here (daemonnudge.go), or at its minute's
 // cycle.
 //
-//	team comment <issue-or-pr> <to> [--fyi] [--repo <owner/name>] <<'EOF'
+//	team comment <issue-or-pr> <to> [--fyi] [--repo <owner/name>] [--attach '<file>#<alt text>']... <<'EOF'
 //	the message
 //	EOF
 //
@@ -61,14 +71,17 @@ func headerOf(from, to string, fyi bool) string {
 // --fyi: an answer is not expected; the comment sets no wait. Without it the writer waits on its recipient
 // (others, or you for the user): at once between turns; written during a turn, from when the turn ends.
 // --repo <owner/name>: on ANOTHER repository's issue, from a tech lead only, to its tech lead only.
+// --attach '<file>#<alt text>': an image or a video in the comment, its path relative to the current folder, the
+// alt text optional; repeatable. gh uploads it (gh.Comment).
 // Prints the comment's link. A comment to a developer with no session on this machine says where it runs, as the
 // cluster's presence says it, or, when it runs nowhere, whether one starts.
 func comment(io run.IO, args []string) error {
 	const prog = "team comment"
 	usage := func() error {
-		return io.Fail(2, `usage: team comment <issue-or-pr> <you|"tech lead"|dev|review|qa|"dev #<n>"|"review #<n>"|"qa #<n>"|"tech lead of <owner/name>"> [--fyi] [--repo <owner/name>] <<'EOF' ... EOF`)
+		return io.Fail(2, `usage: team comment <issue-or-pr> <you|"tech lead"|dev|review|qa|"dev #<n>"|"review #<n>"|"qa #<n>"|"tech lead of <owner/name>"> [--fyi] [--repo <owner/name>] [--attach '<file>#<alt text>']... <<'EOF' ... EOF`)
 	}
 	target, to, fyi, elsewhere := "", "", false, ""
+	var attach []string
 	for rest := args; len(rest) > 0; {
 		a := rest[0]
 		switch {
@@ -81,6 +94,13 @@ func comment(io run.IO, args []string) error {
 				return err
 			}
 			elsewhere = v
+			rest = rest[2:]
+		case a == "--attach":
+			v, err := need(io, prog, rest, 1, "file to attach, '<file>#<alt text>'")
+			if err != nil {
+				return err
+			}
+			attach = append(attach, v)
 			rest = rest[2:]
 		case strings.HasPrefix(a, "-"):
 			io.Errln("unknown option '" + a + "'")
@@ -155,8 +175,7 @@ func comment(io run.IO, args []string) error {
 			return io.Fail(2, "on another repository you write to its tech lead only: team comment "+target+` "tech lead" --repo `+elsewhere)
 		}
 		signer := r.SignerElsewhere()
-		res := gh.RestBody(io.Cwd, headerOf(signer, "tech lead", fyi)+"\n\n"+body+"\n\n<!-- team · "+signer+" -->\n",
-			"repos/"+elsewhere+"/issues/"+target+"/comments", "--jq", ".html_url")
+		res := postComment(io.Cwd, elsewhere, target, headerOf(signer, "tech lead", fyi)+"\n\n"+body+"\n\n<!-- team · "+signer+" -->\n", attach)
 		io.OutRaw(res.Stdout)
 		io.ErrRaw(res.Stderr)
 		if res.OK() {
@@ -174,7 +193,7 @@ func comment(io run.IO, args []string) error {
 	login := user.Out()
 	address := recipientAddress(to, issue, login)
 
-	res := gh.RestBody(io.Cwd, headerOf(from, address, fyi)+"\n\n"+body+"\n", "repos/"+r.Full+"/issues/"+target+"/comments", "--jq", ".html_url")
+	res := postComment(io.Cwd, r.Full, target, headerOf(from, address, fyi)+"\n\n"+body+"\n", attach)
 	io.ErrRaw(res.Stderr)
 	if !res.OK() {
 		return run.Exit(res.Code)

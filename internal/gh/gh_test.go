@@ -261,3 +261,39 @@ func TestEnvWithoutRepo(t *testing.T) {
 		t.Errorf("Env gave %q, want the environment as it is", got)
 	}
 }
+
+// A comment with files attached goes through gh issue comment, or gh pr comment on a pull request, run in the
+// caller's folder (the files' paths are relative to it), the body on its input; the comment's link is its output.
+func TestCommentAttaches(t *testing.T) {
+	dir := t.TempDir()
+	calls, input := filepath.Join(dir, "calls"), filepath.Join(dir, "input")
+	script := `#!/bin/sh
+case "$*" in
+"pr view 7 -R test/repo --json number") echo '{"number":7}'; exit 0 ;;
+"pr view "*) exit 1 ;;
+esac
+echo "$(pwd) $*" >>"` + calls + `"
+cat >"` + input + `"
+echo "https://github.com/test/repo/issues/$3#issuecomment-1"
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	work := t.TempDir()
+	for _, c := range []struct{ n, want string }{
+		{"42", work + " issue comment 42 -R test/repo --body-file - --attach ./a.png#before --attach b.mp4"},
+		{"7", work + " pr comment 7 -R test/repo --body-file - --attach ./a.png#before --attach b.mp4"},
+	} {
+		r := Comment(work, "test/repo", c.n, "the note\n\n<!-- team · dev #42 -->\n", []string{"./a.png#before", "b.mp4"})
+		if !r.OK() || r.Out() != "https://github.com/test/repo/issues/"+c.n+"#issuecomment-1" {
+			t.Errorf("#%s: got %d %q %q", c.n, r.Code, r.Stdout, r.Stderr)
+		}
+		if got := callsIn(t, calls); got[len(got)-1] != c.want {
+			t.Errorf("#%s: called %q, want %q", c.n, got[len(got)-1], c.want)
+		}
+		if b, err := os.ReadFile(input); err != nil || string(b) != "the note\n\n<!-- team · dev #42 -->\n" {
+			t.Errorf("#%s: its input %q (%v)", c.n, b, err)
+		}
+	}
+}
