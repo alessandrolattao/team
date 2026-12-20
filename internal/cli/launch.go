@@ -710,30 +710,49 @@ func spike(io run.IO, args []string) error {
 	return waitSpike(inFolder(io, r.Root), id, report, minutes)
 }
 
-// agentField is a field of the first agent of the whole list (claude agents --json --all) whose job id or
-// session id is id, "" when none is listed.
-func agentField(io run.IO, id, key string) string {
-	list, _ := repo.Agents(proc.Claude(io.Cwd, "agents", "--json", "--all").Stdout)
+// listedAgent is the first agent of the whole list (claude agents --json --all, completed sessions included)
+// whose job id or session id is id, nil when none is listed; read tells whether the list was read, a list
+// that could not be read telling nothing of the session.
+func listedAgent(io run.IO, id string) (agent *ojson.Object, read bool) {
+	res := proc.Claude(io.Cwd, "agents", "--json", "--all")
+	if !res.OK() {
+		return nil, false
+	}
+	list, isList := repo.Agents(res.Stdout)
+	if !isList {
+		return nil, false
+	}
 	for _, a := range list {
 		if (a.String("id") == id && a.Get("id") != nil) || (a.String("sessionId") == id && a.Get("sessionId") != nil) {
-			return a.String(key)
+			return a, true
 		}
 	}
-	return ""
+	return nil, true
 }
 
 // waitSpike waits until the spike's session ends, then prints its report. A session waiting on a permission
-// prompt (blocked) stops the wait without ending the spike.
+// prompt (blocked) stops the wait without ending the spike. A session Claude Code no longer lists is over, as
+// one done: the daemon removes a spike's session once it has run team done.
 func waitSpike(io run.IO, id, report, minutes string) error {
 	m, err := strconv.ParseInt(minutes, 10, 64)
 	if err != nil {
 		return io.Fail(2, "team spike: "+minutes+": not a number of minutes")
 	}
 	end := clock.Unix() + m*60
-	how := ""
+	// how is the spike's state at the last look that read the list, "gone" once it lists it no more, "" while
+	// no look read it.
+	how, full := "", ""
 	for clock.Unix() < end {
 		_ = clock.Sleep(io.Context(), envSeconds("SPIKE_LOOK", 20)) // as sleep 20: a signal ends the command
-		how = agentField(io, id, "state")
+		a, read := listedAgent(io, id)
+		if !read {
+			continue
+		}
+		if a == nil {
+			how = "gone"
+			break
+		}
+		how, full = a.String("state"), a.String("sessionId")
 		if how == "done" || how == "blocked" || how == "failed" || how == "stopped" {
 			break
 		}
@@ -741,20 +760,26 @@ func waitSpike(io run.IO, id, report, minutes string) error {
 	again := "  team spike --wait " + id + ` "` + report + `"`
 	switch how {
 	case "done", "failed", "stopped":
+		io.Println("spike " + id + ": " + how)
+		// Its work is over: the board drops it and the daemon removes the session.
+		if full != "" {
+			state.Set(full, "done", "report ready")
+		}
+	case "gone":
+		io.Println("spike " + id + ": over, its session no longer listed")
 	case "blocked":
 		io.Println("spike " + id + " waits on a permission prompt in its own session: only the user can answer it there. It is not over:")
 		io.Println("its session stays, and writes its report once the permission is granted; then wait again with:")
+		io.Println(again)
+		return nil
+	case "":
+		io.Println("spike " + id + ": the agent list could not be read in " + minutes + " minutes; wait again with:")
 		io.Println(again)
 		return nil
 	default:
 		io.Println("spike " + id + " still at work after " + minutes + " minutes; wait again with:")
 		io.Println(again)
 		return nil
-	}
-	io.Println("spike " + id + ": " + how)
-	// Its work is over: the board drops it and the daemon removes the session.
-	if full := agentField(io, id, "sessionId"); full != "" {
-		state.Set(full, "done", "report ready")
 	}
 	if fsx.NonEmpty(report) {
 		io.Println("report " + report)

@@ -2603,7 +2603,21 @@ SPG=abcd9999-0000-0000-0000-000000000003
 echo '[{"id":"abcd9999","sessionId":"'"$SPG"'","state":"done"}]' >"$T/agents.json"
 out=$(SPIKE_LOOK=0 team spike --wait abcd9999 "$report" 1 2>&1); code=$?
 ok "a spike already removed: its report, and no folder made for it" "$code $(printf '%s\n' "$out" | tail -1) $([ -e "$S/$SPG" ] && echo folder || echo none)" "0 Il report none"
-rm -rf "${S:?}/$SPB" "$report"
+# A spike whose session leaves the agent list while the wait looks, as the daemon removes a spike's session once
+# it ran team done: the wait ends with its report, never at its limit saying the spike is still at work. Looks
+# once a second (SPIKE_LOOK); the list changes after two of them, the first one done with the session listed.
+SPL=abcd7777-0000-0000-0000-000000000004
+echo '[{"id":"abcd7777","sessionId":"'"$SPL"'","status":"running","state":"working"}]' >"$T/agents.json"
+looks=$(grep -c ' agents --json --all$' "$T/claude-gh-repo.log")
+SPIKE_LOOK=1 team spike --wait abcd7777 "$report" 1 >"$T/spike-wait.out" 2>&1 &
+spk=$!
+n=0
+while [ "$(grep -c ' agents --json --all$' "$T/claude-gh-repo.log")" -lt $((looks + 2)) ] && [ "$n" -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
+echo '[]' >"$T/agents.json"
+wait "$spk"; code=$?
+spk=""
+ok "a spike whose session leaves the list while it waits: over, with its report" "$code $(head -1 "$T/spike-wait.out") | $(tail -1 "$T/spike-wait.out") | $(grep -c 'still at work' "$T/spike-wait.out")" "0 spike abcd7777: over, its session no longer listed | Il report | 0"
+rm -rf "${S:?}/$SPB" "$report" "$T/spike-wait.out"
 printf '%s\n' "$saved_agents" >"$T/agents.json"
 CLAUDE_CODE_SESSION_ID=$QA team done "fatto" >/dev/null 2>&1; code=$?
 ok "done without an outcome is refused" "$code" "1"
