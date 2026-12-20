@@ -338,6 +338,8 @@ func rowOf(n *ojson.Object, full string, decided func(issue string) bool) queueR
 //
 //	issue 42: In review (board "Roadmap" has no "In Review" status: its card stays in "In Progress")
 //
+// Cards that cannot be read or moved are said on the error output, after that line, as team project says them;
+// the issue's own status is set all the same, and it exits 0.
 // The developer, the reviewer and the QA agent of the issue on this machine are renamed with the new status.
 // in_progress also sets the developer's stage back to in progress: it fixes what a code review or a QA failed.
 func issueStatus(io run.IO, args []string) error {
@@ -403,8 +405,8 @@ func issueStatus(io run.IO, args []string) error {
 	if !set.OK() {
 		return run.Exit(set.Code)
 	}
-	var moves bytes.Buffer
-	_ = project(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: &moves, Err: stdio.Discard}, []string{issue, board}) // what moved is in its output, whatever its status
+	var moves, unmoved bytes.Buffer
+	_ = project(run.IO{Cwd: io.Cwd, In: strings.NewReader(""), Out: &moves, Err: &unmoved}, []string{issue, board}) // what moved is in its output, what did not in its error output
 	// The boards that lack the option, one part each, inside the parentheses of the same line.
 	var lacks, others []string
 	for l := range strings.SplitSeq(moves.String(), "\n") {
@@ -423,6 +425,7 @@ func issueStatus(io run.IO, args []string) error {
 	for _, l := range others {
 		io.Println(l)
 	}
+	io.ErrRaw(unmoved.String())
 	// The developer, reviewer and QA agent of the issue on this machine say the new status in their names; back
 	// in progress, the developer's stage is too.
 	for _, roleName := range []string{"dev", "review", "qa"} {
@@ -457,7 +460,9 @@ func issueStatus(io run.IO, args []string) error {
 //
 //	team project <issue-number> "<status, e.g. In Progress>"
 //	    sets the issue's Status on every board it is on, when the board has that option; for a board that
-//	    lacks it, says so with the status its card stays in
+//	    lacks it, says so with the status its card stays in. When its cards cannot be read, or one cannot be
+//	    moved, it says so on the error output with GitHub's words and exits 1: with a GitHub token that lacks the
+//	    project scope, with the command that adds it
 //	team project check
 //	    prints each board linked to the repository whose Status field lacks one of the statuses the plugin
 //	    sets (Todo, In Progress, In Review, Done), with what it lacks and, when the user was already asked
@@ -506,13 +511,12 @@ func projectMove(io run.IO, r *repo.Repo, issue, status string) error {
 		fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
 		project { id title field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } } } } } } } }`,
 		"-F", "o="+owner, "-F", "n="+name, "-F", "i="+issue)
+	// A token without the project scope, or GitHub failing: gh fails printing GitHub's words, and the answer it
+	// printed holds no cards.
 	data, err := ojson.ParseValue([]byte(res.Stdout))
-	if err != nil {
-		return nil
-	}
 	items, ok := path(data, "data", "repository", "issue", "projectItems", "nodes").([]any)
-	if !ok {
-		return nil
+	if !res.OK() || err != nil || !ok {
+		return cardsNotMoved(io, "issue "+issue+`: its cards on the project boards cannot be read, so none moved to "`+status+`"`, res)
 	}
 	for _, e := range items {
 		item, ok := e.(*ojson.Object)
@@ -535,9 +539,8 @@ func projectMove(io run.IO, r *repo.Repo, issue, status string) error {
 	projectId: $p, itemId: $i, fieldId: $f, value: {singleSelectOptionId: $o}}) { clientMutationId } }`,
 				"-f", "p="+ojson.Text(path(item, "project", "id")), "-f", "i="+item.String("id"),
 				"-f", "f="+ojson.Text(path(item, "project", "field", "id")), "-f", "o="+ojson.Text(opt))
-			io.ErrRaw(mv.Stderr)
 			if !mv.OK() {
-				return run.Exit(mv.Code)
+				return cardsNotMoved(io, "issue "+issue+`: its card on "`+title+`" cannot be moved to "`+status+`"`, mv)
 			}
 			io.Println("issue " + issue + ": " + status + " on " + title)
 			continue
@@ -549,6 +552,25 @@ func projectMove(io run.IO, r *repo.Repo, issue, status string) error {
 		}
 	}
 	return nil
+}
+
+// cardsNotMoved says on the error output, in one line, what was not done and GitHub's words, gh's first line of
+// error; when GitHub refused for the token's scopes, the command that adds the project scope first. It exits 1.
+func cardsNotMoved(io run.IO, what string, res proc.Result) error {
+	words := strings.TrimPrefix(firstLineOf(res), "gh: ")
+	if lacksProjectScope(res) {
+		io.Errln(what + ": the GitHub token lacks the project scope, add it with gh auth refresh -h github.com -s project (GitHub: " + words + ")")
+	} else {
+		io.Errln(what + ": " + words)
+	}
+	return run.Exit(1)
+}
+
+// lacksProjectScope tells whether GitHub refused a call on the project boards for the token's scopes: its error is
+// of the type INSUFFICIENT_SCOPES, or names the scope it asks for, read:project or project.
+func lacksProjectScope(res proc.Result) bool {
+	text := res.Stderr + res.Stdout
+	return strings.Contains(text, "INSUFFICIENT_SCOPES") || strings.Contains(text, "'read:project'") || strings.Contains(text, "'project'")
 }
 
 func projectCheck(io run.IO, r *repo.Repo) error {

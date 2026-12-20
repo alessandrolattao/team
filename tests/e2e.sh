@@ -416,10 +416,28 @@ case "$*" in
 		echo '{}' ;;
 	# The boards: what is sent to add a Status option is kept, and the field comes back with the ids sent.
 	*"--input -"*) cat >"$G/add-status-sent"; jq -c '[.variables.o[] | {id: (.id // "OPT_NEW"), name}]' "$G/add-status-sent" ;;
-	*projectItems*) cat "$G/items.json" 2>/dev/null || echo '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}' ;;
+	# An issue's cards, in items.json, none without it. With no-project-scope the token lacks read:project: GitHub
+	# answers an error for each field asked, which gh prints, and the answer it printed holds no cards. With
+	# items-broken, gh fails another way.
+	*projectItems*)
+		if [ -f "$G/no-project-scope" ]; then
+			echo '{"data":{"repository":{"issue":{"projectItems":null}}},"errors":[{"type":"INSUFFICIENT_SCOPES","message":"Your token has not been granted the required scopes to execute this query."}]}'
+			for f in projectItems id project title; do
+				echo "gh: Your token has not been granted the required scopes to execute this query. The '$f' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['gist', 'read:org', 'repo'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens." >&2
+			done
+			exit 1
+		fi
+		[ ! -f "$G/items-broken" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+		cat "$G/items.json" 2>/dev/null || echo '{"data":{"repository":{"issue":{"projectItems":{"nodes":[]}}}}}' ;;
 	# A card moved: the option sent, in card-moves. GitHub takes $o as a String: an option id sent typed (-F)
-	# that is all digits reaches it as a number, and is refused.
+	# that is all digits reaches it as a number, and is refused. With no-project-write the token has read:project
+	# but not project: GitHub refuses the move for its scopes, gh printing its error.
 	*updateProjectV2ItemFieldValue*)
+		if [ -f "$G/no-project-write" ]; then
+			echo '{"data":{"updateProjectV2ItemFieldValue":null},"errors":[{"type":"INSUFFICIENT_SCOPES","message":"Your token has not been granted the required scopes to execute this query."}]}'
+			echo "gh: Your token has not been granted the required scopes to execute this query. The 'updateProjectV2ItemFieldValue' field requires one of the following scopes: ['project'], but your token has only been granted the: ['gist', 'read:org', 'read:project', 'repo'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens." >&2
+			exit 1
+		fi
 		prev="" opt=""
 		for a in "$@"; do
 			case "$prev $a" in "-F o="*)
@@ -4199,6 +4217,33 @@ out=$(team project 42 "Done" 2>&1); code=$?
 ok "an option id all in digits (Done, for a closed issue): sent as a string, the card moves" "$code | $out | $(cat "$G/card-moves" 2>/dev/null)" "0 | issue 42: Done on Roadmap | 98236657"
 rm -f "$G/items.json"
 ok "an issue on no board: its status alone" "$(team issue-status 42 in_review 2>&1)" "issue 42: In review"
+# A token without the project scope: its cards cannot be read; with read:project only, a card cannot be moved.
+scope="the GitHub token lacks the project scope, add it with gh auth refresh -h github.com -s project"
+words="Your token has not been granted the required scopes to execute this query."
+touch "$G/no-project-scope"
+rm -f "$G/status-last"
+team issue-status 42 in_review >"$T/is.out" 2>"$T/is.err"; code=$?
+ok "cards that cannot be read for the token's scope: the issue's own status is set and said, exit 0" "$code | $(cat "$T/is.out") | $(cat "$G/status-last")" "0 | issue 42: In review | S_REV"
+ok "and the error output says, in one line, that none moved, with the command that adds the scope and GitHub's words" "$(cat "$T/is.err")" "issue 42: its cards on the project boards cannot be read, so none moved to \"In Review\": $scope (GitHub: $words The 'projectItems' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['gist', 'read:org', 'repo'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.)"
+out=$(team project 42 "In Review" 2>&1); code=$?
+ok "team project says the same, and fails" "$code | $out" "1 | $(cat "$T/is.err")"
+rm -f "$G/no-project-scope"
+cat >"$G/items.json" <<'EOF'
+{"data":{"repository":{"issue":{"projectItems":{"nodes":[{"id":"ITEM_1","fieldValueByName":{"name":"In Progress"},
+ "project":{"id":"P_1","title":"Roadmap","field":{"id":"F_1","options":[{"id":"OPT_PROG","name":"In Progress"},{"id":"OPT_REV","name":"In Review"}]}}}]}}}}}
+EOF
+touch "$G/no-project-write"
+rm -f "$G/card-moves"
+team issue-status 42 in_review >"$T/is.out" 2>"$T/is.err"; code=$?
+ok "a card GitHub refuses to move for the token's scope: the issue's status set and said, exit 0" "$code | $(cat "$T/is.out") | $(cat "$G/card-moves" 2>/dev/null)" "0 | issue 42: In review | "
+ok "and the error output names the board, the command that adds the scope and GitHub's words" "$(cat "$T/is.err")" "issue 42: its card on \"Roadmap\" cannot be moved to \"In Review\": $scope (GitHub: $words The 'updateProjectV2ItemFieldValue' field requires one of the following scopes: ['project'], but your token has only been granted the: ['gist', 'read:org', 'read:project', 'repo'] scopes. Please modify your token's scopes at: https://github.com/settings/tokens.)"
+out=$(team project 42 "In Review" 2>&1); code=$?
+ok "team project: the same line, and it fails" "$code | $out" "1 | $(cat "$T/is.err")"
+rm -f "$G/no-project-write"
+touch "$G/items-broken"
+out=$(team project 42 "In Review" 2>&1); code=$?
+ok "cards that cannot be read another way: GitHub's words, no scope to add, and it fails" "$code | $out" '1 | issue 42: its cards on the project boards cannot be read, so none moved to "In Review": HTTP 502: Bad Gateway'
+rm -f "$G/items-broken" "$G/items.json" "$T/is.out" "$T/is.err"
 ok "check, with no board: nothing" "$(team project check 2>&1)" ""
 touch "$G/no-project-scope"
 out=$(team project check 2>&1); code=$?
