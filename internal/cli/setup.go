@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -30,19 +31,25 @@ const marketplace = "alessandrolattao/team"
 //     changes nothing and says what to open where another firewall runs.
 //  2. Lingering, on Linux: on for the user, so that systemd starts the user's manager, and the daemon's service
 //     with it, at boot, with nobody logged in; when it is off, sudo turns it on.
-//  3. gh's token, on Linux: the active github.com account's in gh's config file (hosts.yml), which the daemon reads
+//  3. The OOM policy, on Linux: systemd's user manager with DefaultOOMPolicy=continue, from a drop-in of its
+//     configuration, ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user.conf.d/team.conf, so that when the kernel's OOM
+//     killer kills a process, the other processes of its scope or service go on (a terminal's scope holds every
+//     session started from it); the drop-in written when it is missing or says something else, then the manager
+//     made to read it again (systemctl --user daemon-reexec), also when the drop-in is there but the manager says
+//     another policy.
+//  4. gh's token, on Linux: the active github.com account's in gh's config file (hosts.yml), which the daemon reads
 //     after a restart with no desktop login; one in the keyring or in an environment variable is left as it is, and
 //     how to log in again with the token in the config file said, as for gh not logged in to github.com.
-//  4. The accounts, the default one and the accounts file's: on each whose folder is here, the plugin when it is
+//  5. The accounts, the default one and the accounts file's: on each whose folder is here, the plugin when it is
 //     not installed (claude plugin install, on that account); then the two auto mode rules, for team push and team
 //     merge, in its settings.json when it lacks them (addRules), one line for each added; then whether each is
 //     logged in, and for one that is not, how to log in. One whose folder is missing is said so.
 //
-// macOS has neither step 2 nor 3: the daemon's launch agent starts at the user's login, when the keychain opens
+// macOS has none of steps 2, 3 and 4: the daemon's launch agent starts at the user's login, when the keychain opens
 // too.
 //
-// It exits 0 when the firewall, lingering, gh's token and every account are ready (folder here, plugin installed,
-// auto mode rules there, logged in), 1 otherwise, with what is left.
+// It exits 0 when the firewall, lingering, the OOM policy, gh's token and every account are ready (folder here,
+// plugin installed, auto mode rules there, logged in), 1 otherwise, with what is left.
 //
 //	team setup
 func setup(io run.IO, args []string) error {
@@ -60,6 +67,9 @@ func setup(io run.IO, args []string) error {
 	if runtime.GOOS == "linux" {
 		if !setupLinger(io) {
 			left = append(left, "lingering")
+		}
+		if !setupOOMPolicy(io) {
+			left = append(left, "the OOM policy")
 		}
 		if !setupGHToken(io) {
 			left = append(left, "gh's token")
@@ -147,11 +157,73 @@ func lingering(name string) bool {
 	return strings.TrimSpace(proc.Run("", "loginctl", "show-user", name, "-p", "Linger", "--value").Stdout) == "yes"
 }
 
+// oomDropIn is the drop-in of systemd's user manager's configuration that step 3 writes,
+// ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user.conf.d/team.conf: beside the user.conf.d folders of man
+// systemd-user.conf, the user manager reads the one in the user's own configuration folder, as it finds user.conf
+// there (manager_find_user_config_paths in systemd's src/core/main.c).
+func oomDropIn() string {
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		base = filepath.Join(os.Getenv("HOME"), ".config")
+	}
+	return filepath.Join(base, "systemd", "user.conf.d", "team.conf")
+}
+
+// oomDropInText is its text: the default of every unit's OOMPolicy, continue (man systemd.service, OOMPolicy=).
+const oomDropInText = `# Written by team setup: when the kernel's OOM killer kills a process, the other processes of its scope or
+# service go on.
+[Manager]
+DefaultOOMPolicy=continue
+`
+
+// setupOOMPolicy is step 3. It tells whether systemd's user manager says DefaultOOMPolicy=continue with the
+// drop-in there: as it found them, or once it wrote the drop-in and the manager read it again.
+func setupOOMPolicy(io run.IO) bool {
+	path := oomDropIn()
+	b, err := os.ReadFile(path)
+	there := err == nil && string(b) == oomDropInText
+	if there && userOOMPolicy() == "continue" {
+		io.Println("OOM policy: already continue in systemd's user manager (" + path + ")")
+		return true
+	}
+	if !there {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			io.Println("OOM policy: not set: " + err.Error())
+			return false
+		}
+		// A temporary name systemd does not read (*.conf only), moved onto the drop-in in one step.
+		if err := fsx.WriteAtomic(path, path+"."+strconv.Itoa(os.Getpid()), oomDropInText); err != nil {
+			io.Println("OOM policy: not set: " + err.Error())
+			return false
+		}
+	}
+	if r := service("systemctl", "--user", "daemon-reexec"); !r.OK() {
+		io.Println("OOM policy: systemd's user manager did not read " + path + " again: systemctl --user daemon-reexec: " + firstLineOf(r))
+		return false
+	}
+	if p := userOOMPolicy(); p != "continue" {
+		io.Println("OOM policy: systemd's user manager says DefaultOOMPolicy=" + p + " after reading " + path + " again: a file of its configuration read after it sets another one")
+		return false
+	}
+	io.Println("OOM policy: continue in systemd's user manager (" + path + "): when the kernel's OOM killer kills a process, the others of its scope or service go on")
+	return true
+}
+
+// userOOMPolicy is the default OOM policy systemd's user manager says it has (continue, stop or kill), "" when it
+// does not answer.
+func userOOMPolicy() string {
+	r := service("systemctl", "--user", "show", "-p", "DefaultOOMPolicy", "--value")
+	if !r.OK() {
+		return ""
+	}
+	return strings.TrimSpace(r.Stdout)
+}
+
 // ghLogin is the command that logs gh in to github.com with its token in gh's config file (hosts.yml), in plain
 // text, where the daemon reads it with no desktop login.
 const ghLogin = "gh auth login -h github.com -p ssh -w --insecure-storage"
 
-// setupGHToken is step 3. It tells whether the token of gh's active github.com account is in gh's config file:
+// setupGHToken is step 4. It tells whether the token of gh's active github.com account is in gh's config file:
 // gh auth status gives that file's path as its source. Nothing is said then.
 func setupGHToken(io run.IO) bool {
 	r := proc.Run("", "gh", "auth", "status", "--json", "hosts")
@@ -193,7 +265,7 @@ func activeGitHubToken(out string) (login, source string, ok bool) {
 	return "", "", false
 }
 
-// setupAccounts is step 4. It returns what is left of the accounts, none when every one is ready.
+// setupAccounts is step 5. It returns what is left of the accounts, none when every one is ready.
 func setupAccounts(io run.IO) []string {
 	var left []string
 	m, err := accounts.Read()

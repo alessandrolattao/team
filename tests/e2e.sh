@@ -651,7 +651,8 @@ EOF
 # whose version it records as the daemon does (cluster/daemon.version), only later with service-slow; stopped,
 # it is not active. With service-activating, it starts it again, none running: systemd's activating (the seconds
 # of RestartSec), launchd's launch agent loaded but not running. With systemd-quiet, systemd's user manager does
-# not answer.
+# not answer. Its user manager's default OOM policy is stop, or the one a reexec read from the last drop-in of
+# user.conf.d, in the user's configuration folder, that sets one (oom-policy).
 cat >"$T/bin/systemctl" <<'EOF'
 #!/bin/sh
 echo "systemctl $*" >>"$TT/service.log"
@@ -664,6 +665,13 @@ runs() {
 }
 case "$*" in
 "--user daemon-reload") [ ! -f "$TT/systemd-quiet" ] ;;
+"--user daemon-reexec")
+	[ ! -f "$TT/systemd-quiet" ] || { echo "Failed to connect to user scope bus via local transport: No such file or directory" >&2; exit 1; }
+	cat "$XDG_CONFIG_HOME"/systemd/user.conf.d/*.conf 2>/dev/null | sed -n 's/^DefaultOOMPolicy=//p' | tail -1 >"$TT/oom-policy" ;;
+"--user show -p DefaultOOMPolicy --value")
+	[ ! -f "$TT/systemd-quiet" ] || { echo "Failed to connect to user scope bus via local transport: No such file or directory" >&2; exit 1; }
+	p=$(cat "$TT/oom-policy" 2>/dev/null)
+	echo "${p:-stop}" ;;
 "--user is-active --quiet team.service") [ -f "$TT/service-active" ] ;;
 "--user is-active team.service")
 	if [ -f "$TT/service-active" ]; then echo active; elif [ -f "$TT/service-activating" ]; then echo activating; exit 3; else echo inactive; exit 3; fi ;;
@@ -4503,6 +4511,7 @@ Darwin)
 	unit="$XDG_CONFIG_HOME/systemd/user/team.service"
 	ok "a systemd user unit runs team daemon from where it installed team, restarted always, at login" "$(grep -cxF "ExecStart=\"$T/inst/team\" daemon" "$unit") $(grep -cx 'Restart=always' "$unit") $(grep -cx 'WantedBy=default.target' "$unit")" "1 1 1"
 	ok "and a stop or restart of it signals the daemon alone, the sessions it started left up" "$(grep -cx 'KillMode=process' "$unit")" "1"
+	ok "and when the kernel's OOM killer kills one of its processes, the others go on" "$(grep -cx 'OOMPolicy=continue' "$unit")" "1"
 	ok "with this PATH, and the state and data folders the sessions have" "$(grep -cxF "Environment=\"PATH=$PATH\"" "$unit") $(grep -cxF "Environment=\"XDG_STATE_HOME=$XDG_STATE_HOME\"" "$unit") $(grep -cxF "Environment=\"XDG_DATA_HOME=$XDG_DATA_HOME\"" "$unit")" "1 1 1"
 	ok "systemd reads it again, and the service restarts on the team installed" "$(tr '\n' '|' <"$T/service.log") $(cat "$XDG_STATE_HOME/team/cluster/daemon.version")" "systemctl --user daemon-reload|systemctl --user enable team.service|systemctl --user restart team.service| 0.9.0"
 	touch "$T/systemd-quiet"
@@ -5149,7 +5158,7 @@ out=$(cd / && PATH="$H/bin:$PATH" git -C "$HK/tests" push -q origin main 2>&1); 
 ok "and with git -C <folder> from anywhere" "$code $(hran)" "1 go-vet clone GIT_DIR=,go-test clone GIT_DIR=,golangci-lint-run clone GIT_DIR=,e2e clone GIT_DIR=,plugin-test. clone GIT_DIR=,plugin-validate. clone GIT_DIR="
 rm -f "$H/fails-e2e"
 
-echo "== team setup: the firewall, lingering, gh's token and the accounts of a new machine, in one step"
+echo "== team setup: the firewall, lingering, the OOM policy, gh's token and the accounts of a new machine, in one step"
 # A fake firewalld: it runs while fw/running is there; its default zone's rules, one per line ("service mdns",
 # "port 47100/tcp"), in fw/runtime, its permanent ones in fw/permanent, which a reload makes the runtime's. A change
 # needs root, which sudo gives (SUDO_USER). Each call in fw.log, sudo's too; with sudo-refuses, no password is given.
@@ -5198,7 +5207,8 @@ enable-linger)
 esac
 EOF
 chmod +x "$T/bin/firewall-cmd" "$T/bin/sudo" "$T/bin/loginctl"
-# Lingering and gh's token are checked on Linux only: on_linux <text> [<else>] is the text there, <else> elsewhere.
+# Lingering, the OOM policy and gh's token are checked on Linux only: on_linux <text> [<else>] is the text there,
+# <else> elsewhere.
 on_linux() { if [ "$(uname -s)" = Linux ]; then printf '%s' "$1"; else printf '%s' "${2:-}"; fi; }
 # The lines of team setup's output for lingering and gh's token.
 new_of() { printf '%s\n' "$1" | grep -e '^lingering: ' -e '^gh: '; }
@@ -5223,16 +5233,22 @@ on_new() { HOME="$SU/home" XDG_CONFIG_HOME="$SU/home/.config" XDG_STATE_HOME="$S
 # svc_since <line count>: the service manager's calls after that many lines of its log.
 svc_since() { tail -n +$(($1 + 1)) "$T/service.log"; }
 svc0=$(wc -l <"$T/service.log")
+# The drop-in of systemd's user manager's configuration team setup writes, on Linux.
+oom_conf="$SU/home/.config/systemd/user.conf.d/team.conf"
+# oom_line: the line of team setup's output for the OOM policy.
+oom_line() { printf '%s\n' "$1" | grep '^OOM policy: '; }
 out=$(on_new "$T/bin/team" setup); code=$?
 ok "team setup, rules missing: sudo adds mDNS and the port, TCP and UDP, permanently, and reloads firewalld" "$(grep '^sudo firewall-cmd ' "$T/fw.log") | $(tr '\n' ',' <"$T/fw/runtime")" "sudo firewall-cmd --permanent --add-service=mdns --add-port=47100/tcp --add-port=47100/udp
 sudo firewall-cmd --reload | port 47100/tcp,port 47100/udp,service mdns,"
 ok "then the daemon, running, restarts" "$(svc_since "$svc0" | grep -c '^systemctl --user restart team.service$')" "1"
 ok "lingering off: sudo turns it on for the user, and loginctl says it is on; gh's token in its config file: nothing said of it" "$(grep -e '^sudo loginctl ' -e '^loginctl ' "$T/fw.log" | tr '\n' ',') | $(new_of "$out")" "$(on_linux "loginctl show-user $me -p Linger --value,sudo loginctl enable-linger $me,loginctl enable-linger $me,loginctl show-user $me -p Linger --value, | lingering: turned on for $me: the daemon starts at boot, with nobody logged in" " | ")"
+ok "the OOM policy: the drop-in in the user's configuration folder sets continue, and systemd's user manager reads it again" "$(sed -n '/^\[Manager\]/,$p' "$oom_conf" 2>/dev/null | tr '\n' ',') | $(svc_since "$svc0" | grep -c '^systemctl --user daemon-reexec$')" "$(on_linux "[Manager],DefaultOOMPolicy=continue, | 1" " | 0")"
 ok "the plugin installed on each account without it, with its CLAUDE_CONFIG_DIR, none for the default account" "$(cat "$T/plugin-install.log")" "default plugin install team --marketplace alessandrolattao/team
 $SU/home/.claude-work plugin install team --marketplace alessandrolattao/team"
 ok "one line per step, how to log in to the account that is not, and what is left: exit 1" "$code | $out" "1 | firewall: mDNS and port 47100 (TCP and UDP) opened in firewalld's default zone
 daemon: restarted on the new rules$(on_linux "
-lingering: turned on for $me: the daemon starts at boot, with nobody logged in")
+lingering: turned on for $me: the daemon starts at boot, with nobody logged in
+OOM policy: continue in systemd's user manager ($oom_conf): when the kernel's OOM killer kills a process, the others of its scope or service go on")
 account ~/.claude: plugin installed (1.0.0)
 account ~/.claude-work: plugin installed (1.0.0)
 account ~/.claude: auto mode rule for team push added
@@ -5248,19 +5264,47 @@ rm "$SU/home/.claude-work/logged-out"
 : >"$T/fw.log"
 : >"$T/plugin-install.log"
 svc0=$(wc -l <"$T/service.log")
+# inode_of <file>: its inode, which a write of it in one step (a temporary file moved onto it) changes.
+inode_of() { ls -i "$1" 2>/dev/null | awk '{ print $1 }'; }
+oom_inode=$(inode_of "$oom_conf")
 out=$(on_new "$T/bin/team" setup); code=$?
-ok "run again once logged in: rules there, nothing runs; plugin there, nothing installed; auto mode rules there, none added; exit 0" "$code | $(grep -c '^sudo ' "$T/fw.log") $(svc_since "$svc0" | grep -c restart) $(grep -c . "$T/plugin-install.log") $(cmp -s "$SU/home/.claude-work/settings.json" "$T/work-settings" && echo same || echo changed) | $out" "0 | 0 0 0 same | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone$(on_linux "
-lingering: already on for $me")
+ok "run again once logged in: rules there, nothing runs; OOM policy set, its drop-in not written again and no reexec; plugin there, nothing installed; auto mode rules there, none added; exit 0" "$code | $(grep -c '^sudo ' "$T/fw.log") $(svc_since "$svc0" | grep -c restart) $([ "$(inode_of "$oom_conf")" = "$oom_inode" ] && echo kept || echo written) $(svc_since "$svc0" | grep -c daemon-reexec) $(grep -c . "$T/plugin-install.log") $(cmp -s "$SU/home/.claude-work/settings.json" "$T/work-settings" && echo same || echo changed) | $out" "0 | 0 0 kept 0 0 same | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone$(on_linux "
+lingering: already on for $me
+OOM policy: already continue in systemd's user manager ($oom_conf)")
 account ~/.claude: plugin already installed (1.0.0)
 account ~/.claude-work: plugin already installed (1.0.0)
 account ~/.claude: logged in
 account ~/.claude-work: logged in
 ready: this machine is set up for the cluster"
+# The OOM policy, on Linux. A drop-in that says another policy, systemd's user manager not answering: the drop-in
+# written again, the manager not reading it said and left.
+if [ "$(uname -s)" = Linux ]; then
+	printf '[Manager]\nDefaultOOMPolicy=stop\n' >"$oom_conf"
+	rm -f "$T/oom-policy"
+	touch "$T/systemd-quiet"
+	svc0=$(wc -l <"$T/service.log")
+	out=$(on_new "$T/bin/team" setup); code=$?
+	rm "$T/systemd-quiet"
+	ok "OOM policy: a drop-in that says another policy is written again; a user manager that does not answer said, and left: exit 1" "$code | $(sed -n '/^\[Manager\]/,$p' "$oom_conf" | tr '\n' ',') | $(svc_since "$svc0" | grep -c '^systemctl --user daemon-reexec$') | $(oom_line "$out") | $(printf '%s\n' "$out" | tail -1)" "1 | [Manager],DefaultOOMPolicy=continue, | 1 | OOM policy: systemd's user manager did not read $oom_conf again: systemctl --user daemon-reexec: Failed to connect to user scope bus via local transport: No such file or directory | left: the OOM policy"
+	# The drop-in there, the manager still saying stop: the next run has it read the drop-in, without writing it.
+	oom_inode=$(inode_of "$oom_conf")
+	svc0=$(wc -l <"$T/service.log")
+	out=$(on_new "$T/bin/team" setup); code=$?
+	ok "the next run, the drop-in there and the manager saying stop: read again, the drop-in not written, ready: exit 0" "$code | $([ "$(inode_of "$oom_conf")" = "$oom_inode" ] && echo kept || echo written) $(svc_since "$svc0" | grep -c '^systemctl --user daemon-reexec$') | $(oom_line "$out") | $(printf '%s\n' "$out" | tail -1)" "0 | kept 1 | OOM policy: continue in systemd's user manager ($oom_conf): when the kernel's OOM killer kills a process, the others of its scope or service go on | ready: this machine is set up for the cluster"
+	# A drop-in sorted after team.conf sets another policy: the manager still says it after the reexec, said and left.
+	printf '[Manager]\nDefaultOOMPolicy=stop\n' >"${oom_conf%/*}/zz-local.conf"
+	rm -f "$T/oom-policy"
+	out=$(on_new "$T/bin/team" setup); code=$?
+	rm "${oom_conf%/*}/zz-local.conf"
+	ok "a drop-in read after it sets stop: said after the reexec, and left: exit 1" "$code | $(oom_line "$out") | $(printf '%s\n' "$out" | tail -1)" "1 | OOM policy: systemd's user manager says DefaultOOMPolicy=stop after reading $oom_conf again: a file of its configuration read after it sets another one | left: the OOM policy"
+	on_new "$T/bin/team" setup >/dev/null
+fi
 # gh's token in the keyring: left as it is, how to log in again with it in gh's config file said, and counted.
 echo keyring >"$G/token-source"
 out=$(on_new "$T/bin/team" setup); code=$?
-ok "gh's token in the keyring: said so after lingering, with the login to run, and left: exit 1" "$code | $out" "$(on_linux "1 | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
+ok "gh's token in the keyring: said so after lingering and the OOM policy, with the login to run, and left: exit 1" "$code | $out" "$(on_linux "1 | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone
 lingering: already on for $me
+OOM policy: already continue in systemd's user manager ($oom_conf)
 gh: the token of tester on github.com is in the keyring, which the daemon cannot read after a restart with no desktop login: run gh auth login -h github.com -p ssh -w --insecure-storage
 account ~/.claude: plugin already installed (1.0.0)
 account ~/.claude-work: plugin already installed (1.0.0)
@@ -5321,7 +5365,8 @@ touch "$T/install-fails"
 out=$(on_new "$T/bin/team" setup); code=$?
 rm "$T/install-fails"
 ok "folders missing (the default account's too) said so, nothing installed there; an install that fails said why; exit 1" "$code | $(cat "$T/plugin-install.log") | $out" "1 | $SU/home/.claude-new plugin install team --marketplace alessandrolattao/team | firewall: mDNS and port 47100 (TCP and UDP) already open in firewalld's default zone$(on_linux "
-lingering: already on for $me")
+lingering: already on for $me
+OOM policy: already continue in systemd's user manager ($oom_conf)")
 account ~/.claude: its folder is missing, nothing set up on it
 account ~/.claude-gone: its folder is missing, nothing set up on it
 account ~/.claude-new: plugin not installed: Failed to add marketplace: could not reach github.com

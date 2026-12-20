@@ -182,6 +182,8 @@ linux)
 			echo "RestartSec=5"
 			# A stop or restart signals the daemon alone: the Claude sessions and processes it started stay up.
 			echo "KillMode=process"
+			# When the kernel's OOM killer kills one of its processes, the others go on.
+			echo "OOMPolicy=continue"
 			echo "Environment=\"PATH=$(unit_value "$(service_path "$was")")\""
 			# The team's state and data folders, where the sessions have them.
 			for v in XDG_STATE_HOME XDG_DATA_HOME; do
