@@ -268,7 +268,8 @@ func updateBase(ctx context.Context, git func(args ...string) bool, remote, base
 //	    (GRANTED); N is your estimate of how long you hold it, in minutes. When another agent holds it, or it is
 //	    kept for the one chosen next, you join the queue (QUEUED, exit 3): the plugin wakes you when it is yours.
 //	    A fetch or a switch that fails (another fetch there, a git command still holding the index, a
-//	    checkout-release finishing) is tried again twice, a few seconds apart.
+//	    checkout-release finishing) is tried again twice, a few seconds apart. When the head of your worktree
+//	    is another commit (one not pushed), a line after GRANTED says so, with both commits.
 //	team checkout-scheduler checkout-request --as-is --minutes N
 //	    holds it the same way, without changing what is checked out there: to try what already runs in it (your
 //	    change, pushed, on a stack running on the default branch)
@@ -476,6 +477,13 @@ func (s *scheduler) request(holder, remote, minutes string, asIs bool) error {
 	short := s.gitOut("rev-parse", "--short", "HEAD").Out()
 	if !asIs {
 		io.Println("GRANTED: the main checkout " + r.Root + " is on " + branch + " at " + short + ", detached; test there, then team checkout-scheduler checkout-release")
+		// A developer's worktree whose head is another commit (one not pushed, a merge not pushed yet): the answer
+		// says so, with both. A session with no worktree (a QA agent, in the main checkout) has none to compare.
+		if cwd := fsx.Read(state.File(me, "cwd")); r.IsWorktree(cwd) {
+			if own := proc.Run(cwd, "git", "rev-parse", "HEAD"); own.OK() && own.Out() != tested {
+				io.Println(short + " is " + branch + " as pushed, not the head of your worktree, " + proc.Run(cwd, "git", "rev-parse", "--short", "HEAD").Out())
+			}
+		}
 	} else {
 		io.Println("GRANTED as-is: the main checkout " + r.Root + " stays on " + branch + " at " + short + "; test there, then team checkout-scheduler checkout-release")
 	}

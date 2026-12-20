@@ -1795,6 +1795,35 @@ git -C "$ROOT" update-ref refs/remotes/origin/main "$root_origin_main"
 git -C "$ROOT" reset -q --hard "$root_main"
 rm -rf "$T/moves-main" "$T/stop-fetching"
 
+echo "== team checkout-scheduler checkout-request: a worktree whose head is not the branch as pushed"
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+date +%s >"$S/$DEV/alive"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-request --minutes 5); code=$?
+ok "a worktree on its branch as pushed: the GRANTED line alone" "$code $(printf '%s\n' "$out" | wc -l | tr -d ' ') $(printf '%s\n' "$out" | grep -c '^GRANTED: ')" "0 1 1"
+CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-release >/dev/null
+# A commit of the developer's, not pushed.
+pushed_head=$(git rev-parse HEAD)
+git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "not pushed"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-request --minutes 5); code=$?
+ok "a worktree with a commit not pushed: the GRANTED line as it is, then one with both commits" "$code | $(printf '%s\n' "$out" | head -1 | grep -c '^GRANTED: the main checkout .* is on 42-feature at [0-9a-f]*, detached; test there, then team checkout-scheduler checkout-release$') | $(printf '%s\n' "$out" | tail -n +2)" "0 | 1 | $(git rev-parse --short "$pushed_head") is 42-feature as pushed, not the head of your worktree, $(git rev-parse --short HEAD)"
+ok "and the main checkout on the branch as pushed" "$(git -C "$ROOT" rev-parse HEAD)" "$pushed_head"
+CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-release >/dev/null
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-request --as-is --minutes 5); code=$?
+ok "--as-is answers as before: its GRANTED line alone" "$code $(printf '%s\n' "$out" | wc -l | tr -d ' ') $(printf '%s\n' "$out" | grep -c '^GRANTED as-is: ')" "0 1 1"
+CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-release >/dev/null
+# A QA agent of issue 42, which runs in the main checkout: no worktree of its own to compare with.
+Q42=99999999-0000-0000-0000-000000000142
+mkdir -p "$S/$Q42" && date +%s >"$S/$Q42/alive"
+echo '{"role":"qa","repo":"test/repo","issue":42,"branch":"42-feature","state":"working"}' >"$S/$Q42/status"
+printf '%s\n' "$ROOT" >"$S/$Q42/cwd"
+out=$(cd "$ROOT" && CLAUDE_CODE_SESSION_ID=$Q42 team checkout-scheduler checkout-request --minutes 5); code=$?
+ok "a QA agent, in the main checkout: the GRANTED line alone" "$code $(printf '%s\n' "$out" | wc -l | tr -d ' ') $(printf '%s\n' "$out" | grep -c '^GRANTED: ')" "0 1 1"
+(cd "$ROOT" && CLAUDE_CODE_SESSION_ID=$Q42 team checkout-scheduler checkout-release >/dev/null)
+# As before: the worktree on its branch as pushed, no QA agent.
+git reset -q --hard "$pushed_head"
+rm -rf "${S:?}/$Q42"
+afresh
+
 echo "== code review, QA and push: on the pushed branch, before the push to the default branch"
 stamp='^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$'
 # The repository's pre-push hook, which the main checkout and its worktrees share: each push to main it sees
