@@ -178,9 +178,44 @@ func mergeTree(cwd, ours, theirs string) (tree string, clean bool, files []strin
 	return tree, res.Code == 0, files, ""
 }
 
+// lastLandingMerge is the branch's latest merge of a landing commit, among its merges the default branch lacks
+// (onto..head, descendants first): a merge whose tree is the tree of one of its other parents, that parent a commit
+// of onto's first-parent history. It is the merge team push makes right after a landing (takeLanding): the commit
+// landed held all the branch had, so the merge changes nothing on its side. A merge of the default branch into a
+// branch that holds nothing more counts as well: the commits before it bring nothing either. None: "".
+func lastLandingMerge(cwd, onto, head string) string {
+	var trunk map[string]bool
+	for line := range strings.SplitSeq(proc.Run(cwd, "git", "log", "--merges", "--topo-order", "--format=%H %T %P", onto+".."+head).Out(), "\n") {
+		ids := strings.Fields(line)
+		if len(ids) < 4 {
+			continue
+		}
+		args := []string{"rev-parse"}
+		for _, other := range ids[3:] {
+			args = append(args, other+"^{tree}")
+		}
+		trees := strings.Fields(proc.Run(cwd, "git", args...).Out())
+		for i, other := range ids[3:] {
+			if i >= len(trees) || trees[i] != ids[1] {
+				continue
+			}
+			if trunk == nil {
+				trunk = map[string]bool{}
+				for c := range strings.SplitSeq(proc.Run(cwd, "git", "rev-list", "--first-parent", onto).Out(), "\n") {
+					trunk[c] = true
+				}
+			}
+			if trunk[other] {
+				return ids[0]
+			}
+		}
+	}
+	return ""
+}
+
 // landingMessage is the message of the commit team push lands: the subject, then, after a blank line, the whole
-// message (subject and body) of each of the branch's commits other than merges, oldest first, a blank line between
-// them, as git merge --squash prepares its message without its header and commit ids. log is what
+// message (subject and body) of each commit the landing brings, oldest first, a blank line between them, as
+// git merge --squash prepares its message without its header and commit ids. log is what
 // git log --no-merges --reverse -z --format=%B printed: each message ended by a NUL.
 func landingMessage(subject, log string) string {
 	var msgs []string
@@ -227,9 +262,11 @@ func landingMessage(subject, log string) string {
 //     the commit pushed, and how to delete the branch.
 //
 // The commit's message: the subject `<issue title> (#<issue>)`, or --message's, then the whole message (subject and
-// body) of each of the branch's commits other than merges, oldest first, a blank line between them, as git merge
-// --squash prepares its message without its header and commit ids (landingMessage). No closing keyword: the issue
-// is closed once its run is green.
+// body) of each commit the landing brings, oldest first, a blank line between them, as git merge --squash prepares
+// its message without its header and commit ids (landingMessage): the branch's commits other than merges made since
+// its latest merge of a landing commit (lastLandingMerge), or since it was cut when it has none, so a follow-up
+// landing lists the follow-up only, never again what an earlier landing listed. No closing keyword: the issue is
+// closed once its run is green.
 // A red default branch stops nobody: it is red for many reasons, most of them someone else's.
 // The session's status keeps the commit pushed and when (pushed, pushed_at): team done tells the tech lead, the
 // developer's pane shows it, team main-ci starts its 5 minutes from it. Its stage is pushing once the passes are
@@ -246,7 +283,7 @@ func landingMessage(subject, log string) string {
 //	                     with how to push it, and exits 1.
 //	--message <subject>  the commit's subject in place of `<issue title> (#<issue>)`, when the repository's
 //	                     instructions ask a format for commit messages. It replaces the subject only: the
-//	                     messages of the branch's commits follow it all the same.
+//	                     messages of the commits the landing brings follow it all the same.
 func push(io run.IO, args []string) error {
 	const prog = "team push"
 	issue, err := need(io, prog, args, 0, "issue number")
@@ -384,7 +421,13 @@ func push(io run.IO, args []string) error {
 		if err != nil {
 			return err
 		}
-		log := gitOut(io, "log", "--no-merges", "--reverse", "-z", "--format=%B", onto+".."+head)
+		// What the landing brings: the branch's commits since its latest merge of a landing commit, or since it was
+		// cut; the commits of the default branch it merged after that left out.
+		brings := []string{"log", "--no-merges", "--reverse", "-z", "--format=%B", onto + ".." + head}
+		if took := lastLandingMerge(io.Cwd, onto, head); took != "" {
+			brings = append(brings, "^"+took)
+		}
+		log := gitOut(io, brings...)
 		made := []string{"commit-tree", tree, "-p", onto}
 		if sign {
 			made = append(made, "-S")

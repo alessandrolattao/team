@@ -28,8 +28,8 @@ func TestParseMergeTree(t *testing.T) {
 	}
 }
 
-// The landing commit's message: the subject, then after a blank line the whole message of each of the branch's
-// commits, as git log -z --format=%B prints them (each ended by a NUL), a blank line between them, their trailing
+// The landing commit's message: the subject, then after a blank line the whole message of each commit the landing
+// brings, as git log -z --format=%B prints them (each ended by a NUL), a blank line between them, their trailing
 // blank lines dropped; the subject alone when the branch has none but merges.
 func TestLandingMessage(t *testing.T) {
 	cases := []struct{ name, log, want string }{
@@ -111,5 +111,96 @@ func TestMergeTree(t *testing.T) {
 	tree, clean, files, said = mergeTree(dir, "work", "nosuch")
 	if tree != "" || clean || files != nil || !strings.Contains(said, "nosuch") {
 		t.Errorf("no such commit: got %q %v %q %q", tree, clean, files, said)
+	}
+}
+
+// The branch's latest merge of a landing commit, where the commits a landing lists start: a merge whose tree is the
+// tree of its other parent, that parent on the default branch's first-parent history; none for a merge of the
+// default branch into a branch that holds more than it, nor for a merge of a commit off that history.
+func TestLastLandingMerge(t *testing.T) {
+	dir := t.TempDir()
+	sh := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(file, msg string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(msg+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sh("add", file)
+		sh("commit", "-q", "-m", msg)
+	}
+	// land: the commit team push makes of the branch on main, main moved to it.
+	land := func() string {
+		t.Helper()
+		tree, clean, _, said := mergeTree(dir, "work", "main")
+		if !clean {
+			t.Fatalf("landing: %q", said)
+		}
+		landed := sh("commit-tree", tree, "-p", "main", "-m", "landed")
+		sh("update-ref", "refs/heads/main", landed)
+		return landed
+	}
+	onMain := func(file string) {
+		t.Helper()
+		sh("checkout", "-q", "main")
+		commit(file, file)
+		sh("checkout", "-q", "work")
+	}
+	sh("init", "-q", "-b", "main")
+	commit("base", "base")
+	sh("checkout", "-q", "-b", "work")
+	commit("a", "A")
+	onMain("x")
+	sh("merge", "-q", "--no-edit", "main")
+	commit("b", "B")
+	if got := lastLandingMerge(dir, "main", "work"); got != "" {
+		t.Errorf("never landed, main merged into the branch's work: got %q, want none", got)
+	}
+
+	landed := land()
+	sh("merge", "-q", "--no-edit", landed)
+	took := sh("rev-parse", "HEAD")
+	commit("f", "F")
+	if got := lastLandingMerge(dir, "main", "work"); got != took {
+		t.Errorf("landed, the landing merged in, then a follow-up: got %q, want the merge %q", got, took)
+	}
+	onMain("y")
+	sh("merge", "-q", "--no-edit", "main")
+	if got := lastLandingMerge(dir, "main", "work"); got != took {
+		t.Errorf("main merged in again, the branch holding more: got %q, want the merge of the landing %q", got, took)
+	}
+	if got := sh("log", "--no-merges", "--reverse", "--format=%s", "main..work", "^"+took); got != "F" {
+		t.Errorf("listed from there: got %q, want F", got)
+	}
+
+	// A commit of a side branch merged into main, off main's first-parent history, with the branch's tree, merged
+	// into the branch: not a landing.
+	side := sh("commit-tree", "work^{tree}", "-p", "main", "-m", "side")
+	sh("checkout", "-q", "main")
+	sh("merge", "-q", "--no-ff", "--no-edit", side)
+	sh("checkout", "-q", "work")
+	sh("merge", "-q", "--no-ff", "--no-edit", side)
+	if got := sh("rev-parse", "HEAD^{tree}"); got != sh("rev-parse", side+"^{tree}") {
+		t.Fatalf("the merge of the side commit: tree %q, want its own", got)
+	}
+	if got := lastLandingMerge(dir, "main", "work"); got != took {
+		t.Errorf("a commit off main's first-parent history merged in: got %q, want the merge of the landing %q", got, took)
+	}
+
+	landed = land()
+	sh("merge", "-q", "--no-edit", landed)
+	again := sh("rev-parse", "HEAD")
+	if got := lastLandingMerge(dir, "main", "work"); got != again {
+		t.Errorf("landed again: got %q, want the latest merge of a landing %q", got, again)
 	}
 }

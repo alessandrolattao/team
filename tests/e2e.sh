@@ -2269,6 +2269,9 @@ out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 pushed=$(main_at)
 ok "a follow-up commit on a file the branch landed: the second team push lands it with no conflict" "$code $(on_main) $(printf '%s' "$out" | grep -c 'conflicts with main')" "0 pushed 0"
 ok "main holds both, the follow-up on top of the first landing" "$(git show "$pushed:small.txt" | paste -sd' ' -) | $(git rev-parse "$pushed~1")" "small small fix | $first"
+ok "the second landing's message lists the follow-up only, never again the commits the first one landed" "$(git log -1 --format=%B "$pushed")" "Title 42 (#42)
+
+small fix"
 # The branch's merge with the commit pushed fails, refused by a hook of the repository: undone and said, the
 # landing standing.
 printf '#!/bin/sh\necho "pre-merge-commit: refused" >&2\nexit 1\n' >"$ROOT/.git/hooks/pre-merge-commit"
