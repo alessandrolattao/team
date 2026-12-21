@@ -6,7 +6,7 @@ This plugin does process and coordination, not security: protection is Claude Co
 
 ## Before pushing
 
-The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout's root before every push that carries commits, and any failure stops the push; a push that only deletes remote refs runs none. Once per clone, `git config core.hooksPath .githooks` enables it for the main checkout and every worktree.
+The versioned pre-push hook, `.githooks/pre-push`, runs these from the checkout's root before every push that brings commits, and any failure stops the push; a push that brings none the remote lacks (one that only deletes remote refs, or a tag on a commit the remote has already) runs none. Once per clone, `git config core.hooksPath .githooks` enables it for the main checkout and every worktree.
 
 - `go vet ./...`;
 - `go test ./...`: the Go unit tests of the `team` command (`internal/...`), the timing of its waits on a fake clock among them;
@@ -28,7 +28,7 @@ When the hooks module changes, run its type-check yourself before pushing, as th
 
 ## Versioning
 
-Except the push a release rides on (see Releases), a push never changes `version` in `.claude-plugin/plugin.json`, nor `.claude-plugin/marketplace.json`, and its commit messages carry no version. Commits are rebased on `main` and pushed to it: no pull request, and `main` is never merged into a branch.
+Except the push a release rides on (see Releases), a push never changes `version` in `.claude-plugin/plugin.json`, nor `.claude-plugin/marketplace.json`, and its commit messages carry no version. `team push` lands an issue's branch on `main` as one commit: no pull request. A branch is never rewritten: `main` comes into it only with a merge, pushed with a plain `git push`, never a rebase or a forced push.
 
 ## Releases
 
@@ -37,7 +37,7 @@ For the tech lead and the developers of this repository.
 - The user decides when to release, with the tech lead. The tech lead proposes the number (patch for fixes only, minor when something new is in) with the list of what was pushed since the last `v*` tag.
 - A release has no issue of its own: on the user's yes, it rides on the push of one issue of the batch, which the tech lead names and blocks (`team block`) by the other issues of the batch, so it is pushed last. The tech lead writes it and the version in that issue's `## Technical decisions`.
 - That issue's developer commits the version: `version` in `.claude-plugin/plugin.json` set to `<version>`, and the marketplace's plugin entry in `.claude-plugin/marketplace.json` set to `"source": { "source": "github", "repo": "alessandrolattao/team", "ref": "v<version>" }`.
-- The release's push is `team push <issue> --tag v<version>`: it tags `v<version>` the head it pushes and pushes the default branch and the tag in one atomic push, so the marketplace on the default branch never names a tag that does not exist.
+- The release's push is `team push <issue> --tag v<version>`: it lands the branch on the default branch as one commit, tags that commit `v<version>` and pushes the tag only once the default branch took it, so the tag's run never starts for a push the remote refused; when the tag's push fails, it says so with the command that pushes it.
 - The tag's push starts the release's workflow, `.github/workflows/release.yml`. Before any check, the tag must be `v` + `version` of `.claude-plugin/plugin.json` and the marketplace's plugin entry must name it; then it runs the checks of "Before pushing", and only when all of them pass it builds `team` for the four platforms (`linux` and `darwin`, `amd64` and `arm64`) with their checksums, which `install.sh` checks, creates the GitHub release with them attached, the subjects of the commits since the previous `v*` tag as its notes, and checks on its runner that `install.sh <version>` installs it and `team version` prints the version. `install.sh` installs from that release: a plugin whose release has no binaries cannot install its `team`.
 - The developer follows the tag's run with `team main-ci <sha> --wait`, the commit `team push` pushed, and closes the issue once it is GREEN: the release is published and installs.
 - Until the first release the marketplace keeps `"source": "./"`; the first release switches it to the tag.

@@ -1884,9 +1884,10 @@ stamp='^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$'
 # The repository's pre-push hook, which the main checkout and its worktrees share: each push to main it sees
 # is a line of hook-runs, each ref it sees deleted a line of hook-deletes; it refuses every push while hook-refuses
 # is there. With race, the first push to main
-# it sees finds main moved meanwhile: another clone pushed to it.
+# it sees finds main moved meanwhile: another clone pushed to it. With hook-cuts, the push it runs for is cut off:
+# the team push that runs the git push that runs it is killed, and the push refused.
 git clone -q "$T/test/repo.git" "$T/landed" 2>/dev/null
-# The developer's identity, which a rebase needs for the commits it writes.
+# The developer's identity, which team push needs for the commit it lands.
 git -C "$ROOT" config user.email t@t
 git -C "$ROOT" config user.name t
 cat >"$ROOT/.git/hooks/pre-push" <<'EOF'
@@ -1896,6 +1897,11 @@ while read -r lref lsha rref rsha; do
 	[ "$rref" != refs/heads/main ] || [ "$lref" = "(delete)" ] || echo "$lsha" >>"$G/hook-runs"
 done
 [ ! -f "$G/hook-refuses" ] || { echo "pre-push: the checks failed" >&2; exit 1; }
+if [ -f "$G/hook-cuts" ]; then
+	rm -f "$G/hook-cuts"
+	kill -9 "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
+	exit 1
+fi
 if [ -f "$G/race" ]; then
 	rm -f "$G/race"
 	# git hands a hook the variables of the repository it runs in: the other clone is another one.
@@ -1918,8 +1924,11 @@ landed() {
 	git -C "$T/landed" push -q origin main
 	git -C "$T/landed" rev-parse HEAD
 }
-# on_main: whether main on origin is the worktree's HEAD.
-on_main() { [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ] && echo pushed || echo not-pushed; }
+# on_main: whether main on origin holds everything the worktree's HEAD changes: merged with HEAD, its tree is its
+# own.
+on_main() { git fetch -q origin main 2>/dev/null; [ "$(git merge-tree --write-tree HEAD origin/main 2>/dev/null)" = "$(git rev-parse 'origin/main^{tree}')" ] && echo pushed || echo not-pushed; }
+# main_at: the commit main is at on origin.
+main_at() { git ls-remote origin refs/heads/main | cut -f1; }
 # past_checks <output>: team push went past its own checks, to the push the hook refused.
 past_checks() { printf '%s' "$1" | grep -c '^NOT PUSHED: the push to main was refused: git says why above$'; }
 # to_dev <issue> <id> <text>: a comment of the tech lead's to the developer of the issue, which the daemon reads
@@ -2025,7 +2034,7 @@ printf 'pass\t%s\n' "$reviewed" >"$R/qa/42"
 touch "$G/hook-refuses"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "a code review and a QA passed on the branch: past team push's checks, to the repository's pre-push hook" "$code $(past_checks "$out") $(printf '%s' "$out" | grep -c '^pre-push: the checks failed$') $(on_main)" "1 1 1 not-pushed"
-ok "main had not moved: the rebase left the head as it was" "$(git rev-parse HEAD)" "$reviewed"
+ok "the worktree as it was: its head, on its branch, never rewritten" "$(git rev-parse HEAD) $(git rev-parse --abbrev-ref HEAD)" "$reviewed 42-feature"
 ok "the hook's refusal is not taken for main moving: no second try" "$(printf '%s' "$out" | grep -c 'pushed again')" "0"
 
 echo "== team push: Technical decisions newer than the code review or the QA"
@@ -2108,7 +2117,7 @@ review_passed
 printf 'pass\t%s\n' "$reviewed" >"$R/qa/42"
 echo yes >"$G/qa-42"
 
-echo "== team push: rebased on the default branch and pushed to it"
+echo "== team push: the branch landed on the default branch as one commit"
 rm -f "$G/hook-refuses"
 : >"$G/hook-runs"
 echo pr >"$G/pr-42"
@@ -2123,44 +2132,34 @@ git checkout -q -- work.txt
 out=$(cd "$ROOT" && CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "from the main checkout, on main: refused" "$code | $out" "1 | NOT PUSHED: this is main: run it in your worktree, on your issue's branch"
 ok "refused before its passes are checked: the stage as it was" "$(st "$DEV" stage)" "testing"
-# Another developer pushed to main a commit that touches the same line: the rebase conflicts.
+# Another developer pushed to main a commit that touches the same line: the merge conflicts.
 landed work.txt "theirs" >/dev/null
+# conflict_line <before team push>: the refusal of that conflict, with what comes before team push again.
+conflict_line() { printf 'NOT PUSHED: 42-feature conflicts with main (work.txt): nothing is pushed. Merge origin/main into your branch (git merge origin/main), resolve the conflicts, test, push your branch (git push origin 42-feature)%s, then team push 42 again' "$1"; }
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-ok "a conflict: refused, naming its files, the rebase undone; with review and qa, the branch on origin with a commit of its own the rebase rewrites: its push with --force-with-lease" "$code $(printf '%s' "$out" | grep -c '^NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts and push your branch (git push --force-with-lease origin 42-feature); the new head needs its code review and its QA again, where the issue carries them; then team push 42 again$') $(git rev-parse HEAD) $([ -d "$(git rev-parse --git-dir)/rebase-merge" ] && echo rebasing || echo clean) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "1 1 $reviewed clean 0"
+ok "a conflict: refused, naming its files; merge main into the branch, push it plainly, then the code review and the QA of the new head" "$code $(printf '%s\n' "$out" | grep -c -x -F "$(conflict_line ", get the code review and the QA of its new head, where the issue carries them")") $(printf '%s' "$out" | grep -c -i -e rebase -e force)" "1 1 0"
+ok "the worktree never touched: its head, on its branch, no merge under way, nothing changed" "$(git rev-parse HEAD) $(git rev-parse --abbrev-ref HEAD) $([ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "$reviewed 42-feature clean 0"
 ok "nothing reaches main, and the passes stay on the head they were for" "$(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ') $(cut -f1 "$R/review/42") $(cut -f2 "$R/qa/42")" "not-pushed 0 $reviewed $reviewed"
 ok "its passes checked, it was pushing: the stage says so" "$(st "$DEV" stage)" "pushing"
-# conflict_line <push>: the refusal of that conflict, naming the push of the branch it needs.
-conflict_line() { printf 'NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts and push your branch (%s); the new head needs its code review and its QA again, where the issue carries them; then team push 42 again' "$1"; }
-# The branch on origin still at the commit it was cut from, as at the start of an issue: an ancestor of main, so
-# the rebased branch is a fast-forward of it.
-cut_from=$(git merge-base HEAD origin/main)
-git -C "$T/test/repo.git" update-ref refs/heads/42-feature "$cut_from"
-echo no >"$G/qa-42"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-ok "with review, the branch on origin at the commit it was cut from: its plain push" "$code $(printf '%s\n' "$out" | grep -c -x -F "$(conflict_line "git push origin 42-feature")") $(printf '%s' "$out" | grep -c -e force -e '^pushed ')" "1 1 0"
-# Not on origin at all: its plain push too.
-git -C "$T/test/repo.git" update-ref -d refs/heads/42-feature
+# Neither a code review nor a QA: no new head to have them for.
 echo no >"$G/review-42"
-echo yes >"$G/qa-42"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-ok "with qa, the branch not on origin: its plain push" "$code $(printf '%s\n' "$out" | grep -c -x -F "$(conflict_line "git push origin 42-feature")") $(printf '%s' "$out" | grep -c -e force -e '^pushed ')" "1 1 0"
-# Neither a code review nor a QA: nothing reads a new head, so the branch is not pushed.
-git -C "$T/test/repo.git" update-ref refs/heads/42-feature "$reviewed"
 echo no >"$G/qa-42"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-ok "with neither review nor qa: no push of the branch, team push again" "$code $(printf '%s\n' "$out" | grep -c -x -F 'NOT PUSHED: 42-feature conflicts with main (work.txt): the rebase is undone. Rebase it yourself (git rebase origin/main), resolve the conflicts, then team push 42 again') $(printf '%s' "$out" | grep -c -e 'git push' -e '^pushed ')" "1 1 0"
+ok "with neither review nor qa: the same steps, with no code review or QA" "$code $(printf '%s\n' "$out" | grep -c -x -F "$(conflict_line "")") $(printf '%s' "$out" | grep -c '^pushed ')" "1 1 0"
 ok "and still nothing reaches main" "$(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ') $(git rev-parse HEAD)" "not-pushed 0 $reviewed"
 echo yes >"$G/review-42"
 echo yes >"$G/qa-42"
-# The developer resolves it: a new head, which needs its code review and its QA again.
-git rebase -q origin/main >/dev/null 2>&1
+# The developer merges main into its branch, resolves, and pushes its branch with a plain push: a new head, which
+# needs its code review and its QA.
+git merge -q origin/main >/dev/null 2>&1
 printf 'theirs\nwork\n' >work.txt
 git add work.txt
-GIT_EDITOR=true git -c user.email=t@t -c user.name=t rebase --continue >/dev/null 2>&1
+git -c user.email=t@t -c user.name=t commit -q --no-edit
 resolved=$(git rev-parse HEAD)
-git push -q --force-with-lease origin 42-feature
+git push -q origin 42-feature; code=$?
+ok "the merge, pushed with a plain push: the branch goes forward, never rewritten" "$code $(git ls-remote origin refs/heads/42-feature | cut -f1) $(git rev-list --parents -n1 HEAD | wc -w | tr -d ' ')" "0 $resolved 3"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-ok "the resolved head, with no code review of its own: refused" "$code $(printf '%s' "$out" | grep -c 'the code review has not passed the current head') $(on_main)" "1 1 not-pushed"
+ok "the merged head, with no code review of its own: refused" "$code $(printf '%s' "$out" | grep -c 'the code review has not passed the current head') $(on_main)" "1 1 not-pushed"
 reviewed=$resolved
 review_passed
 printf 'requested\t%s\t42\t%s\t42-feature\n' "$reviewed" "$DEV" >"$R/qa/42"
@@ -2168,17 +2167,20 @@ team qa pass 42 >/dev/null
 qa_time=$(cut -f3 "$R/qa/42")
 review_time=$(cut -f2 "$R/review/42")
 # Meanwhile main moved again, with no conflict; and while the push runs, another clone pushes to main first.
-before_race=$(landed other.txt "other" )
+before_race=$(landed other.txt "other")
 touch "$G/race"
 : >"$G/hook-deletes"
 : >"$G/rest.log"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-pushed=$(git rev-parse HEAD)
+pushed=$(main_at)
 raced=$(git -C "$T/landed" rev-parse HEAD)
-ok "a clean rebase, then a push refused because main moved: rebased again and pushed" "$code $(on_main) $(printf '%s' "$out" | grep -c '^main moved: 42-feature rebased on it again, and pushed again$') $(printf '%s' "$out" | grep -c "^pushed ${pushed%"${pushed#???????}"} to main$")" "0 pushed 1 1"
-ok "on top of both commits that reached main, with no merge commit" "$(git rev-parse HEAD~1) $(git rev-parse HEAD~2) $(git rev-list --merges "$before_race~1..origin/main" | wc -l | tr -d ' ')" "$raced $before_race 0"
+ok "a clean merge, then a push refused because main moved: landed on it again and pushed" "$code $(on_main) $(printf '%s' "$out" | grep -c '^main moved: 42-feature landed on it again, and pushed again$') $(printf '%s' "$out" | grep -c "^pushed ${pushed%"${pushed#???????}"} to main$")" "0 pushed 1 1"
+ok "one commit, of one parent, on top of both commits that reached main" "$(git rev-list --parents -n1 "$pushed") $(git rev-parse "$raced~1")" "$pushed $raced $before_race"
+ok "holding the branch's work, its merge's resolution and both commits of main" "$(git show "$pushed:work.txt" | tr '\n' ' ')| $(git show "$pushed:other.txt") $(git show "$pushed:race.txt" | tail -1)" "theirs work | other race"
+ok "its message as GitHub writes a squash merge: the issue's title and number, then the branch's commits but its merge" "$(git log -1 --format=%s "$pushed") | $(git log -1 --format=%b "$pushed")" "Title 42 (#42) | work"
+ok "the worktree as it was: the branch's head, never rewritten" "$(git rev-parse HEAD) $(git rev-parse --abbrev-ref HEAD) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "$resolved 42-feature 0"
 ok "through the repository's pre-push hook, run again for the second push" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
-ok "the passes go with the rebased head, their times kept" "$(cut -f1,2 "$R/review/42") $(cut -f1,2,3 "$R/qa/42")" "$pushed	$review_time pass	$pushed	$qa_time"
+ok "the passes go with the commit pushed, their times kept" "$(cut -f1,2 "$R/review/42") $(cut -f1,2,3 "$R/qa/42")" "$pushed	$review_time pass	$pushed	$qa_time"
 ok "the issue's branch is deleted on the remote" "$(git ls-remote origin refs/heads/42-feature | wc -l | tr -d ' ') $(printf '%s' "$out" | grep -c '^deleted 42-feature on origin$')" "0 1"
 ok "through GitHub's API, not a git push: the pre-push hook does not run for it" "$(cat "$G/rest.log") | $(wc -l <"$G/hook-deletes" | tr -d ' ')" "api -X DELETE repos/test/repo/git/refs/heads/42-feature | 0"
 ok "the session keeps the commit pushed and when" "$(st "$DEV" pushed) $(st "$DEV" pushed_at | grep -c -E '^[0-9]{10}$')" "$pushed 1"
@@ -2186,7 +2188,7 @@ ok "and waits for its run" "$(st "$DEV" state) | $(st "$DEV" detail)" "working |
 ok "its stage: CI" "$(st "$DEV" stage)" "CI"
 ok "with the next step, team main-ci on the commit pushed" "$(printf '%s\n' "$out" | grep -c "^next: team main-ci $pushed --wait, in the background$")" "1"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-ok "pushed already: nothing to push" "$code | $out" "1 | NOT PUSHED: nothing to push: main already has every commit of 42-feature"
+ok "pushed already: nothing to push, before the passes, which went with the commit pushed" "$code | $out" "1 | NOT PUSHED: nothing to push: main holds already everything 42-feature changes"
 # An issue without code review or QA, whose branch was never pushed: straight to main, no branch to delete.
 echo no >"$G/review-42"
 echo no >"$G/qa-42"
@@ -2197,30 +2199,61 @@ to_dev 42 142 "Non pushare: prima entra la 43"
 : >"$G/hook-runs"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "a comment written to the developer it has not read yet: the push stops, printing it, nothing pushed" "$code | $out | $(on_main) $(wc -l <"$G/hook-runs" | tr -d ' ')" "1 | $(unread "NOT PUSHED" "team push 42" "tech lead on #42: Non pushare: prima entra la 43 (https://x/42#c142)") | not-pushed 0"
+# Cut off in the repository's pre-push hook, while the worktree is on the commit it pushes.
+touch "$G/hook-cuts"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+left=$(git rev-parse HEAD)
+ok "a team push cut off in the pre-push hook: nothing pushed, the worktree left detached on the commit it pushed" "$code $(on_main) $(git rev-parse --abbrev-ref HEAD) | $(git log -1 --format=%s HEAD) | $(git rev-parse HEAD~1)" "137 not-pushed HEAD | Title 42 (#42) | $(main_at)"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+ok "the next team push puts the worktree back on its branch first, and says so" "$(git rev-parse --abbrev-ref HEAD) $(printf '%s\n' "$out" | grep -c -x -F "the worktree was on ${left%"${left#???????}"}, the commit of a team push cut off: back on 42-feature")" "42-feature 1"
 ok "an issue with neither review nor qa, its branch not on the remote: pushed, no branch to delete" "$code $(on_main) $(printf '%s' "$out" | grep -c -e deleted -e 'could not be deleted')" "0 pushed 0"
+ok "after its push, the worktree back on its branch, nothing changed" "$(git rev-parse --abbrev-ref HEAD) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "42-feature 0"
 # Its branch on the remote, whose deletion GitHub refuses: the work is on main all the same, and one line says so.
-echo more >>small.txt
-git -c user.email=t@t -c user.name=t commit -q -am "small more"
+# Each commit after a push adds a file of its own: one the branch landed already and changes again meets, from
+# the commit the branch was cut from, the copy main has, as git merge would.
+echo more >more.txt
+git add more.txt
+git -c user.email=t@t -c user.name=t commit -q -m "small more"
 git push -q origin 42-feature
 echo "gh: Resource not accessible by integration (HTTP 403)" >"$G/fail-next"
 : >"$G/hook-deletes"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
-pushed=$(git rev-parse HEAD)
+pushed=$(main_at)
 ok "a deletion GitHub refuses: pushed all the same, the branch left on the remote" "$code $(on_main) $(git ls-remote origin refs/heads/42-feature | wc -l | tr -d ' ')" "0 pushed 1"
 ok "one line says the work is on main at the commit pushed, why, and how to delete the branch" "$(printf '%s\n' "$out" | grep -v -e '^pushed ' -e '^next: ')" "the work is on main at ${pushed%"${pushed#???????}"}, but 42-feature could not be deleted on origin (gh: Resource not accessible by integration (HTTP 403)): delete it with gh api -X DELETE repos/test/repo/git/refs/heads/42-feature"
 ok "with no failed to push from git, and no git push for the deletion" "$(printf '%s' "$out" | grep -c 'failed to push') $(wc -l <"$G/hook-deletes" | tr -d ' ')" "0 0"
 rm -f "$G/fail-next"
 git -C "$T/test/repo.git" update-ref -d refs/heads/42-feature
+# main moved, and the merge of main into the branch needs a fix of its own, made in the merge commit: what lands
+# is the head that was checked, the fix included.
+echo mine >mine.txt
+git add mine.txt
+git -c user.email=t@t -c user.name=t commit -q -m mine
+landed theirs.txt "theirs" >/dev/null
+git fetch -q origin main
+git merge -q --no-commit origin/main >/dev/null 2>&1
+echo "the fix the merge needs" >fix.txt
+git add fix.txt
+git -c user.email=t@t -c user.name=t commit -q -m "merge main, with its fix"
+git push -q origin 42-feature
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+pushed=$(main_at)
+ok "a merge commit with a fix of its own: landed with the fix" "$code $(on_main) | $(git show "$pushed:fix.txt") | $(git show "$pushed:mine.txt") $(git show "$pushed:theirs.txt")" "0 pushed | the fix the merge needs | mine theirs"
+ok "the tree pushed is the head's, which holds main already" "$(git rev-parse "$pushed^{tree}")" "$(git rev-parse 'HEAD^{tree}')"
 
-echo "== team push --tag: the head pushed is tagged, and main and the tag go in one atomic push"
+echo "== team push --tag: the commit landed is tagged, the tag pushed once main took the commit"
 # tag_on <name>: the commit the tag <name> names on origin, then here; none where there is no such tag.
 tag_on() { echo "$(git ls-remote origin "refs/tags/$1^{}" | cut -f1 | grep . || echo none) $(git rev-parse -q --verify "refs/tags/$1^{commit}" || echo none)"; }
-# A rule of the remote, the update hook of its repository: while remote-refuses is there it refuses main, and
-# lets any other ref through, a tag included.
+# Rules of the remote, the update hook of its repository: while remote-refuses is there it refuses main, while
+# remote-refuses-tags is there every tag; and always a tag whose commit is not main's there yet, as a tag pushed
+# with main, or before it, would be.
 cat >"$T/test/repo.git/hooks/update" <<'EOF'
 #!/bin/sh
 [ "$1" = refs/heads/main ] && [ -f "$G/remote-refuses" ] && { echo "remote: main is closed" >&2; exit 1; }
+case "$1" in refs/tags/*)
+	[ ! -f "$G/remote-refuses-tags" ] || { echo "remote: tags are closed" >&2; exit 1; }
+	[ "$(git rev-parse "$3^{commit}")" = "$(git rev-parse refs/heads/main)" ] || { echo "remote: main does not have the commit of $1" >&2; exit 1; }
+esac
 exit 0
 EOF
 chmod +x "$T/test/repo.git/hooks/update"
@@ -2228,46 +2261,68 @@ echo one >tagged.txt
 git add tagged.txt
 git -c user.email=t@t -c user.name=t commit -q -m tagged
 : >"$G/hook-runs"
-# The account's git signs every tag, with an SSH key: git tag would want a message, from an editor.
+# The account's git signs every commit and every tag, with an SSH key: git tag would want a message, from an
+# editor.
 ssh-keygen -q -t ed25519 -N '' -C t -f "$T/tag-key"
+git config commit.gpgSign true
 git config tag.gpgSign true
 git config gpg.format ssh
 git config user.signingKey "$T/tag-key.pub"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV GIT_EDITOR=false team push 42 --tag v1.0.0 2>&1); code=$?
+git config --unset commit.gpgSign
 git config --unset tag.gpgSign
 git config --unset gpg.format
 git config --unset user.signingKey
-pushed=$(git rev-parse HEAD)
-ok "main had not moved: main and the tag pushed, the tag on the commit pushed" "$code $(on_main) $(tag_on v1.0.0)" "0 pushed $pushed $pushed"
-ok "through the repository's pre-push hook, once, saying the tag" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(printf '%s' "$out" | grep -c "^tagged ${pushed%"${pushed#???????}"} v1.0.0 on origin$")" "1 1"
+pushed=$(main_at)
+ok "main had not moved: main pushed, then the tag, on the commit pushed" "$code $(on_main) $(tag_on v1.0.0)" "0 pushed $pushed $pushed"
+ok "through the repository's pre-push hook, once for main, saying the tag" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(printf '%s' "$out" | grep -c "^tagged ${pushed%"${pushed#???????}"} v1.0.0 on origin$")" "1 1"
 ok "an annotated tag, its message its name, signed as the account's git signs tags, with no editor" "$(git cat-file -t v1.0.0) $(git tag -l --format='%(contents:subject)' v1.0.0) $(git cat-file -p v1.0.0 | grep -c '^-----BEGIN SSH SIGNATURE-----$') $(git ls-remote origin refs/tags/v1.0.0 | cut -f1)" "tag v1.0.0 1 $(git rev-parse v1.0.0)"
+ok "the commit signed as the account's git signs commits" "$(git cat-file -p "$pushed" | grep -c 'BEGIN SSH SIGNATURE')" "1"
 # The tag exists already: never moved.
-echo two >>tagged.txt
-git -c user.email=t@t -c user.name=t commit -q -am tagged
-head=$(git rev-parse HEAD)
+echo two >two.txt
+git add two.txt
+git -c user.email=t@t -c user.name=t commit -q -m tagged
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 --tag v1.0.0 2>&1); code=$?
-ok "a tag that exists already: refused, as git tag says, the tag where it was" "$code $(printf '%s' "$out" | grep -c "^NOT PUSHED: could not tag ${head%"${head#???????}"} v1.0.0: fatal: tag 'v1.0.0' already exists$") $(on_main) $(tag_on v1.0.0)" "1 1 not-pushed $pushed $pushed"
-# The remote refuses main and would take the tag: the atomic push lands neither.
+ok "a tag that exists already: refused before anything is pushed, the tag where it was" "$code $(printf '%s\n' "$out" | grep -c -x -F 'NOT PUSHED: the tag v1.0.0 exists already') $(on_main) $(tag_on v1.0.0)" "1 1 not-pushed $pushed $pushed"
+# The remote refuses main: no tag is made.
 touch "$G/remote-refuses"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 --tag v1.0.1 2>&1); code=$?
 ok "a push the remote refuses: stopped, with git's words" "$code $(past_checks "$out") $(printf '%s' "$out" | grep -c 'remote: main is closed')" "1 1 1"
-ok "no tag on the remote, and none left here" "$(on_main) $(tag_on v1.0.1)" "not-pushed none none"
+ok "no tag, on the remote or here" "$(on_main) $(tag_on v1.0.1)" "not-pushed none none"
 rm -f "$G/remote-refuses"
 touch "$G/hook-refuses"
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 --tag v1.0.1 2>&1); code=$?
-ok "a push the pre-push hook refuses: no tag on the remote, and none left here" "$code $(past_checks "$out") $(on_main) $(tag_on v1.0.1)" "1 1 not-pushed none none"
+ok "a push the pre-push hook refuses: no tag, on the remote or here" "$code $(past_checks "$out") $(on_main) $(tag_on v1.0.1)" "1 1 not-pushed none none"
 rm -f "$G/hook-refuses"
-# main moved since the branch was cut, and moves again while the push runs: the tag follows the head rebased.
-before_tag=$(git rev-parse HEAD)
+# main takes the commit, the remote refuses the tag: the push stands, and it says how to push the tag.
+touch "$G/remote-refuses-tags"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 --tag v1.0.1 2>&1); code=$?
+pushed=$(main_at)
+ok "main took the commit, the tag's push refused: it says so with the command that pushes it, and exits 1" "$code $(on_main) $(printf '%s\n' "$out" | grep -c -x -F "pushed ${pushed%"${pushed#???????}"} to main, but its tag v1.0.1 is not pushed: git says why above; push it with git push origin refs/tags/v1.0.1") $(printf '%s' "$out" | grep -c 'remote: tags are closed')" "1 pushed 1 1"
+ok "the tag here, on the commit pushed, not on the remote; the next step all the same" "$(tag_on v1.0.1) $(printf '%s\n' "$out" | grep -c "^next: team main-ci $pushed --wait, in the background$")" "none $pushed 1"
+rm -f "$G/remote-refuses-tags"
+git push -q origin refs/tags/v1.0.1
+ok "pushed with that command, the tag lands on it" "$(tag_on v1.0.1)" "$pushed $pushed"
+# --message: the subject the repository's instructions ask for.
+echo three >three.txt
+git add three.txt
+git -c user.email=t@t -c user.name=t commit -q -m "tagged three"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 --message "Tagged three, in the repository's format" 2>&1); code=$?
+pushed=$(main_at)
+ok "--message: the subject given, in place of the issue's title and number" "$code $(on_main) | $(git log -1 --format=%s "$pushed")" "0 pushed | Tagged three, in the repository's format"
+# main moved since the last push, and moves again while the push runs: the tag goes on the commit that lands.
 moved=$(landed other.txt "moved")
+echo four >four.txt
+git add four.txt
+git -c user.email=t@t -c user.name=t commit -q -m "tagged four"
 touch "$G/race"
 : >"$G/hook-runs"
-out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 --tag v1.0.1 2>&1); code=$?
-pushed=$(git rev-parse HEAD)
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 --tag v1.0.2 2>&1); code=$?
+pushed=$(main_at)
 raced=$(git -C "$T/landed" rev-parse HEAD)
-ok "main moved twice: rebased twice, pushed with the tag" "$code $(on_main) $(printf '%s' "$out" | grep -c '^main moved: 42-feature rebased on it again, and pushed again$') $(printf '%s' "$out" | grep -c "^tagged ${pushed%"${pushed#???????}"} v1.0.1 on origin$")" "0 pushed 1 1"
-ok "the tag on the rebased commit pushed, on top of both commits that reached main" "$(tag_on v1.0.1) $(git rev-parse HEAD~1) $(git rev-parse HEAD~2) $([ "$pushed" != "$before_tag" ] && echo rebased)" "$pushed $pushed $raced $moved rebased"
-ok "two pushes through the pre-push hook, the second of the head tagged" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
+ok "main moved twice: landed twice, then the tag pushed" "$code $(on_main) $(printf '%s' "$out" | grep -c '^main moved: 42-feature landed on it again, and pushed again$') $(printf '%s' "$out" | grep -c "^tagged ${pushed%"${pushed#???????}"} v1.0.2 on origin$")" "0 pushed 1 1"
+ok "the tag on the commit pushed, on top of both commits that reached main" "$(tag_on v1.0.2) $(git rev-parse "$pushed~1") $(git rev-parse "$pushed~2")" "$pushed $pushed $raced $moved"
+ok "two pushes of main through the pre-push hook, the second of the commit tagged" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
 rm -f "$T/test/repo.git/hooks/update"
 
 echo "== team merge: the pull request of an issue with the label pr"
@@ -2320,7 +2375,7 @@ ok "decisions that cannot be read: refused" "$code | $out | $(way)" "1 | NOT MER
 rm -f "$G/comments-broken"
 touch "$G/conflicting-92"
 out=$(merge92); code=$?
-ok "a conflict: refused, catching up the way the repository's instructions say" "$code $(printf '%s' "$out" | grep -c "^NOT MERGED: #92 conflicts with main: bring main into your branch the way the repository's instructions say (a merge when they say nothing") $(way)" "1 1 not-merged"
+ok "a conflict: refused, saying to merge main into the branch and push it plainly, never rewritten" "$code $(printf '%s\n' "$out" | grep -c -x -F "NOT MERGED: #92 conflicts with main: merge origin/main into your branch (git fetch origin main, then git merge origin/main), resolve the conflicts, test, push it (git push origin 91-flow), never a rebase with a forced push, and start over: the new head needs its code review and its QA again, where the issue carries them") $(way)" "1 1 not-merged"
 ok "refused before it waits for the checks: the stage as it was" "$(st "$FLW" stage)" "in progress"
 rm -f "$G/conflicting-92"
 echo '[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"test","state":"IN_PROGRESS","bucket":"pending"},{"name":"lint","state":"FAILURE","bucket":"fail"}]' >"$G/checks-92"
@@ -4530,7 +4585,7 @@ echo '[{"id":2,"name":"pr","path":".github/workflows/pr.yml","state":"active"},{
 printf 'name: pr\non: [pull_request, workflow_dispatch]\n' >"$G/workflow-2.yml"
 ok "workflows on other events, a dynamic one and a disabled one on push: NO CI" "$(within 10 team main-ci "$P" --wait)" "NO CI main $p: no workflow runs on main"
 # A release's workflow, on the push of tags alone (and by hand), runs on no push to a branch: only on a commit
-# with a tag on the remote, as the one pushed with its tag (v1.0.1, by team push --tag), not on the one before it.
+# with a tag on the remote, as the one pushed with its tag (v1.0.2, by team push --tag), not on the one before it.
 untagged=$(git rev-parse "$P~1")
 u=${untagged%"${untagged#???????}"}
 echo '[{"id":5,"name":"release","path":".github/workflows/release.yml","state":"active"}]' >"$G/workflows"
@@ -5331,7 +5386,7 @@ ok "each command's own gh calls go to its repository: GH_REPO, or gh repo view n
 rm -f "$G/gh-repo-log" "$G/gh-repo-s.log" "$R/review/81"
 rm -rf "$T/someone/else" "$RS" "$S/$REVS" "$S/$REVR"
 
-echo "== .githooks/pre-push: the checks before every push that carries commits, in the main checkout and in every worktree"
+echo "== .githooks/pre-push: the checks before every push that brings commits, in the main checkout and in every worktree"
 # A clone with this repository's hook, enabled as CLAUDE.md says, and a worktree of it. Its checks are stubs:
 # its own tests/e2e.sh and, first on PATH, a go, a golangci-lint and a claude. Each check that runs is a line of checks.log, its name
 # then the folder it runs in and the GIT_DIR it sees; a check fails while fails-<name> is there.
@@ -5397,10 +5452,13 @@ out=$(hpush "$HK" -q origin --delete gone gone2); code=$?
 ok "nor one that deletes two" "$code $(hremote gone) $(hremote gone2) [$(hran)]" "0 none none []"
 rm -f "$H/fails-e2e"
 out=$(hpush "$HK" -q origin HEAD:gone); code=$?
+gone_at=$(git -C "$HK" rev-parse HEAD)
+# A commit the remote has not got: one gone has, sent again, would bring none.
+hcommit "$HK"
 : >"$H/checks.log"
 touch "$H/fails-e2e"
 out=$(hpush "$HK" -q origin HEAD:main :gone); code=$?
-ok "a push that deletes a branch and sends a commit runs them all: one fails, nothing goes" "$code $(hremote main) $(hremote gone) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "1 $pushed $(git -C "$HK" rev-parse HEAD) go-vet go-test golangci-lint-run e2e plugin-test. plugin-validate. "
+ok "a push that deletes a branch and sends a commit runs them all: one fails, nothing goes" "$code $(hremote main) $(hremote gone) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "1 $pushed $gone_at go-vet go-test golangci-lint-run e2e plugin-test. plugin-validate. "
 date +%s%N >>"$HK/work.txt"
 out=$(hpush "$HK" -q origin --delete gone); code=$?
 git -C "$HK" checkout -q HEAD -- work.txt
@@ -5424,6 +5482,10 @@ ok "a file git does not track does not stop it" "$code $(hremote untracked) $(hr
 # git runs the hook for a push with nothing to send too, with no ref on stdin: it is not one that only deletes.
 out=$(hpush "$HK" origin HEAD:untracked); code=$?
 ok "a push with nothing to send runs the checks all the same" "$code $(printf '%s\n' "$out" | tail -1) | $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "0 Everything up-to-date | go-vet go-test golangci-lint-run e2e plugin-test. plugin-validate. "
+# Two commits the remote has not got.
+hcommit "$HK"
+hcommit "$HK"
+held=$(git -C "$HK" rev-parse HEAD)
 out=$(hpush "$HK" -q origin HEAD~1:main); code=$?
 ok "a commit that is not HEAD: the push stops before any check, naming it" "$code $(hremote main) [$(hran)] | $(printf '%s\n' "$out" | head -1)" "1 $pushed [] | pre-push: refs/heads/main gets $(git -C "$HK" rev-parse HEAD~1), not HEAD ($held): the checks read HEAD; check out what you push, then push again"
 git -C "$HK" -c user.email=t@t -c user.name=t tag -a -m old v-old HEAD~1
@@ -5432,6 +5494,16 @@ ok "nor a tag on another commit" "$code $(git -C "$HK" ls-remote origin refs/tag
 git -C "$HK" -c user.email=t@t -c user.name=t tag -a -m new v-new
 out=$(hpush "$HK" -q origin v-new); code=$?
 ok "a tag on HEAD, annotated, goes through after the checks" "$code $(git -C "$HK" ls-remote origin 'refs/tags/v-new^{}' | cut -f1) $(hran | tr ',' '\n' | cut -d' ' -f1 | tr '\n' ' ')" "0 $held go-vet go-test golangci-lint-run e2e plugin-test. plugin-validate. "
+# A push that brings no commit: a tag on one of the remote's branches, as team push sends a release's tag once
+# the default branch took its commit. No check runs, as for a push that only deletes: even one that would fail,
+# with HEAD elsewhere and a tracked file changed.
+git -C "$HK" -c user.email=t@t -c user.name=t tag -a -m known v-known "$pushed"
+touch "$H/fails-e2e"
+date +%s%N >>"$HK/work.txt"
+out=$(hpush "$HK" -q origin v-known); code=$?
+git -C "$HK" checkout -q HEAD -- work.txt
+rm -f "$H/fails-e2e"
+ok "a tag on a commit the remote has already: no check runs, and it goes" "$code $(git -C "$HK" ls-remote origin 'refs/tags/v-known^{}' | cut -f1) [$(hran)]" "0 $pushed []"
 out=$(git -C "$HK" checkout -q --detach HEAD~1 && hpush "$HK" -q origin HEAD:refs/heads/old); code=$?
 git -C "$HK" checkout -q main
 : >"$H/checks.log"
@@ -5446,6 +5518,8 @@ ok "the checks ran in the worktree's root, with no GIT_DIR of git's (it sets one
 rm -f "$H/fails-e2e"
 out=$(hpush "$H/wt" -q origin 7-work); code=$?
 ok "and with every check passing, it goes through" "$code $(hremote 7-work)" "0 $(git -C "$H/wt" rev-parse HEAD)"
+# A commit the remote has not got: HEAD is on 7-work there, under the worktree's commit.
+hcommit "$HK"
 : >"$H/checks.log"
 touch "$H/fails-e2e"
 out=$(hpush "$HK/tests" -q origin main); code=$?

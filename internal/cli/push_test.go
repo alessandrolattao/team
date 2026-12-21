@@ -1,0 +1,109 @@
+package cli
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// What git merge-tree --write-tree --name-only -z --no-messages prints: the tree, then the files that conflict,
+// each ended by a NUL, unquoted.
+func TestParseMergeTree(t *testing.T) {
+	cases := []struct {
+		name, out, tree string
+		files           []string
+	}{
+		{"clean", "5b4bf90\x00", "5b4bf90", nil},
+		{"conflicts, a name with a space among them", "0375d6b\x00a\x00sp ace\x00", "0375d6b", []string{"a", "sp ace"}},
+		{"nothing printed", "", "", nil},
+	}
+	for _, c := range cases {
+		tree, files := parseMergeTree(c.out)
+		if tree != c.tree || !slices.Equal(files, c.files) {
+			t.Errorf("%s: got %q %q, want %q %q", c.name, tree, files, c.tree, c.files)
+		}
+	}
+}
+
+// The landing commit's message: the subject, then the branch's subjects one per line after a blank line; the
+// subject alone when the branch has none but merges.
+func TestLandingMessage(t *testing.T) {
+	if got, want := landingMessage("Title (#4)", "first\nsecond\n"), "Title (#4)\n\nfirst\nsecond\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := landingMessage("Title (#4)", ""), "Title (#4)\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// On a conflict: merge the default branch in, push the branch plainly; the code review and the QA of the new head
+// only for an issue that carries them.
+func TestMergeYourself(t *testing.T) {
+	if got, want := mergeYourself("origin", "main", "4-x", "4", false), "Merge origin/main into your branch (git merge origin/main), resolve the conflicts, test, push your branch (git push origin 4-x), then team push 4 again"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := mergeYourself("origin", "main", "4-x", "4", true); !strings.Contains(got, "(git push origin 4-x), get the code review and the QA of its new head, where the issue carries them, then team push 4 again") {
+		t.Errorf("gated: got %q", got)
+	}
+}
+
+// git merge-tree exits 1 for a conflict and for a commit it cannot read alike: only the tree printed tells them
+// apart.
+func TestMergeTree(t *testing.T) {
+	dir := t.TempDir()
+	sh := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(msg string) {
+		t.Helper()
+		sh("add", ".")
+		sh("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", msg)
+	}
+	sh("init", "-q", "-b", "main")
+	write("a", "1\n")
+	write("b", "1\n")
+	commit("base")
+	sh("checkout", "-q", "-b", "work")
+	write("a", "work\n")
+	commit("work")
+	sh("checkout", "-q", "main")
+	write("b", "main\n")
+	commit("main")
+
+	tree, clean, files, said := mergeTree(dir, "work", "main")
+	if tree == "" || !clean || files != nil || said != "" {
+		t.Fatalf("clean merge: got %q %v %q %q", tree, clean, files, said)
+	}
+	if got := sh("cat-file", "-p", tree+":a") + " " + sh("cat-file", "-p", tree+":b"); got != "work main" {
+		t.Errorf("the merged tree holds both sides: got %q", got)
+	}
+
+	write("a", "main\n")
+	commit("main again")
+	tree, clean, files, said = mergeTree(dir, "work", "main")
+	if tree == "" || clean || !slices.Equal(files, []string{"a"}) || said != "" {
+		t.Errorf("conflict: got %q %v %q %q", tree, clean, files, said)
+	}
+
+	tree, clean, files, said = mergeTree(dir, "work", "nosuch")
+	if tree != "" || clean || files != nil || !strings.Contains(said, "nosuch") {
+		t.Errorf("no such commit: got %q %v %q %q", tree, clean, files, said)
+	}
+}

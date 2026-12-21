@@ -65,7 +65,7 @@ Every push to the default branch costs a CI build and a deploy: a change that fi
 - **The label `pr`** (created the first time, as `qa`), before `ready for development`, when the repository's `CLAUDE.md` sends its issues through a pull request: with it the issue reaches the default branch by a pull request (`team merge`), without it by a push (`team push`).
 - Assigned to the user when a developer agent should build it; to whoever the repository's `.md` files name for their area (then no agent takes it).
 - **Priority and Effort**, when the repository has those fields: `team set-fields <n> <Urgent|High|Medium|Low> <High|Medium|Low>`; they only order the queue.
-- **Blocked by** another issue only when it needs the other's code, or carries its batch's release: `team block <n> <blocking>` (`--remove` undoes it). Shared files (`CLAUDE.md`, skills, configuration) never block: `team push` rebases the later issue, a conflicting pull request catches up.
+- **Blocked by** another issue only when it needs the other's code, or carries its batch's release: `team block <n> <blocking>` (`--remove` undoes it). Shared files (`CLAUDE.md`, skills, configuration) never block: `team push` lands the later issue on top, a conflicting pull request catches up.
 
 ### The technical analysis
 

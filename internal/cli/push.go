@@ -136,22 +136,55 @@ func replaceFirstLine(path, prefix, with string) {
 	_ = os.WriteFile(path, append([]byte(with), b[len(prefix):]...), 0o644) // as sed -i left it when it failed: as it was
 }
 
-// resolveConflict is how the developer goes on once team push undid a rebase of branch on base that conflicts:
-// it rebases the branch itself and resolves the conflicts. Its new head needs its code review and its QA again,
-// where the issue carries them (gated), and for those its branch is pushed first: with a plain git push when
-// the remote has no such branch or its head is an ancestor of <remote>/<base>, with no commits of its own the
-// rebase rewrites, so the rebased branch is a fast-forward of it; with --force-with-lease only when it has commits
-// of its own. With neither, it is not pushed. Then team push again.
-func resolveConflict(io run.IO, remote, base, branch, issue string, gated bool) string {
-	resolve := "Rebase it yourself (git rebase " + remote + "/" + base + "), resolve the conflicts"
-	if !gated {
-		return resolve + ", then team push " + issue + " again"
+// mergeYourself is how the developer goes on when the merge of its branch with the default branch conflicts: it
+// merges <remote>/<base> into its branch itself, resolves the conflicts, tests, and pushes its branch with a plain
+// git push: an issue's branch is never rewritten. Its new head needs its code review and its QA, where the issue
+// carries them (gated). Then team push again.
+func mergeYourself(remote, base, branch, issue string, gated bool) string {
+	steps := []string{
+		"Merge " + remote + "/" + base + " into your branch (git merge " + remote + "/" + base + ")",
+		"resolve the conflicts",
+		"test",
+		"push your branch (git push " + remote + " " + branch + ")",
 	}
-	how := "git push " + remote + " " + branch
-	if at := pushedHead(io.Cwd, remote, branch); at != "" && !proc.Run(io.Cwd, "git", "merge-base", "--is-ancestor", at, remote+"/"+base).OK() {
-		how = "git push --force-with-lease " + remote + " " + branch
+	if gated {
+		steps = append(steps, "get the code review and the QA of its new head, where the issue carries them")
 	}
-	return resolve + " and push your branch (" + how + "); the new head needs its code review and its QA again, where the issue carries them; then team push " + issue + " again"
+	return strings.Join(steps, ", ") + ", then team push " + issue + " again"
+}
+
+// parseMergeTree reads what git merge-tree --write-tree --name-only -z --no-messages printed: the tree of the
+// merge, then the files that conflict, each ended by a NUL.
+func parseMergeTree(out string) (tree string, files []string) {
+	parts := strings.Split(out, "\x00")
+	for _, p := range parts[1:] {
+		if p != "" {
+			files = append(files, p)
+		}
+	}
+	return strings.TrimSpace(parts[0]), files
+}
+
+// mergeTree merges the commits ours and theirs as git merge would, reading and writing neither the worktree nor
+// the index (git merge-tree --write-tree): the tree of the merge, and whether it is clean; when it is not, the
+// files that conflict (none for a conflict of no single file, such as some directory renames). With no tree, git
+// could not merge them at all, and said is its error output: it exits 1 for that too, printing no tree.
+func mergeTree(cwd, ours, theirs string) (tree string, clean bool, files []string, said string) {
+	res := proc.Run(cwd, "git", "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", ours, theirs)
+	tree, files = parseMergeTree(res.Stdout)
+	if tree == "" || (res.Code != 0 && res.Code != 1) {
+		return "", false, nil, strings.TrimRight(res.Stderr, "\n")
+	}
+	return tree, res.Code == 0, files, ""
+}
+
+// landingMessage is the message of the commit team push lands, as GitHub writes a squash merge: the subject, then,
+// after a blank line, the subjects of the branch's commits other than merges, oldest first, one per line (log).
+func landingMessage(subject, log string) string {
+	if log = strings.Trim(log, "\n"); log == "" {
+		return subject + "\n"
+	}
+	return subject + "\n\n" + log + "\n"
 }
 
 // push pushes the developer's issue's work to the default branch, from its worktree, once everything holds for
@@ -160,49 +193,70 @@ func resolveConflict(io run.IO, remote, base, branch, issue string, gated bool) 
 // refused: it reaches the default branch through its pull request (team merge). So is a session with comments
 // written to it that it has not read yet, before anything (stopOnUnread): it reads them in the output, and runs
 // team push again if the push still stands.
-// Then it fetches the default branch and rebases the issue's branch on it:
-//   - a rebase with no conflict keeps the passes: they go with the rebased head, and it is pushed to the default
-//     branch (HEAD:<default branch>), a fast-forward that goes through the repository's pre-push hook;
-//   - a rebase with a conflict is aborted, and it stops: the developer rebases and resolves it, which gives a new
-//     head that needs its code review and its QA again, and pushes its branch only for those, as it names the
-//     push (resolveConflict);
-//   - a push refused because the default branch moved is fetched, rebased and pushed again; any other refusal
+// It lands the branch as one commit on top of the default branch, never rewriting the branch nor touching the
+// worktree to merge: it fetches the default branch, merges the head with <remote>/<base> as git merge would
+// (git merge-tree --write-tree), and makes one commit of that tree whose parent is <remote>/<base> (git
+// commit-tree, signed where the account's git signs commits, commit.gpgSign). Nothing the branch holds is
+// dropped, its merge commits included:
+//   - a merge with no conflict is pushed to the default branch, a fast-forward that goes through the repository's
+//     pre-push hook, with the worktree checked out on the commit, detached, for that push alone (deliver): a hook
+//     that reads the checkout reads what is pushed, with the worktree's dependencies; then the branch again,
+//     pushed or not. The passes of the head go with the commit pushed;
+//   - a worktree a team push cut off left on its commit, detached, goes back to its branch first, and it says so
+//     (landingMark);
+//   - a merge with a conflict pushes nothing, and it stops: the developer merges <remote>/<base> into its branch,
+//     resolves, tests and pushes its branch with a plain git push, which gives a new head that needs its code
+//     review and its QA where the issue carries them (mergeYourself);
+//   - a default branch that holds already everything the branch changes (the merge's tree is its own) has nothing
+//     to push: said before the passes are checked, since they went with the commit pushed;
+//   - a push refused because the default branch moved is fetched, merged and pushed again; any other refusal
 //     (the pre-push hook, a rule of the remote) stops it, with git's own words;
 //   - once pushed, it deletes the issue's branch on the remote, through GitHub's API: the pre-push hook runs
 //     once (repo.DeleteBranch). When the deletion fails, one line says the work is on the default branch at
 //     the commit pushed, and how to delete the branch.
 //
+// The commit's message is the one GitHub writes for a squash merge: the subject `<issue title> (#<issue>)`, then
+// the subjects of the branch's commits other than merges, one per line, oldest first (landingMessage). No closing
+// keyword: the issue is closed once its run is green.
 // A red default branch stops nobody: it is red for many reasons, most of them someone else's.
 // The session's status keeps the commit pushed and when (pushed, pushed_at): team done tells the tech lead, the
 // developer's pane shows it, team main-ci starts its 5 minutes from it. Its stage is pushing once the passes are
 // checked, CI once pushed.
 // Then run team main-ci <sha> --wait in the background: it follows the runs of the pushed commit.
 //
-//	team push <issue> [--tag <name>]
-//	--tag <name>   after its rebase, tags the head it pushes <name> (a release's v<version>, when the
-//	               repository's instructions ask for one) and pushes the default branch and the tag in one atomic
-//	               push: both land or neither does, so the default branch never names a tag that does not exist.
-//	               The tag is annotated, its message its name, and signed where the account's git signs tags
-//	               (tag.gpgSign): no editor opens. A push that does not land takes the tag away; when the default
-//	               branch moved, the head rebased on it is tagged again. A tag that exists already stops it, as
-//	               git tag says.
+//	team push <issue> [--tag <name>] [--message <subject>]
+//	--tag <name>         tags the commit it pushes <name> (a release's v<version>, when the repository's
+//	                     instructions ask for one), and pushes the tag only once the default branch took the
+//	                     commit: a tag pushed with a push the remote refuses would start the tag's runs all the
+//	                     same. The tag is annotated, its message its name, and signed where the account's git
+//	                     signs tags (tag.gpgSign): no editor opens. A tag that exists already, here or on the
+//	                     remote, refuses the push; one that cannot be made or pushed leaves the push, says so,
+//	                     with how to push it, and exits 1.
+//	--message <subject>  the commit's subject in place of `<issue title> (#<issue>)`, when the repository's
+//	                     instructions ask a format for commit messages.
 func push(io run.IO, args []string) error {
 	const prog = "team push"
 	issue, err := need(io, prog, args, 0, "issue number")
 	if err != nil {
 		return err
 	}
-	tag := ""
-	for rest := args[1:]; len(rest) > 0; {
-		if rest[0] != "--tag" {
+	tag, subject := "", ""
+	for rest := args[1:]; len(rest) > 0; rest = rest[2:] {
+		var v string
+		switch rest[0] {
+		case "--tag":
+			if v, err = need(io, prog, rest, 1, "name of the tag"); err != nil {
+				return err
+			}
+			tag = v
+		case "--message":
+			if v, err = need(io, prog, rest, 1, "subject of the commit"); err != nil {
+				return err
+			}
+			subject = v
+		default:
 			return io.Fail(2, "unknown option '"+rest[0]+"'")
 		}
-		v, err := need(io, prog, rest, 1, "name of the tag")
-		if err != nil {
-			return err
-		}
-		tag = v
-		rest = rest[2:]
 	}
 	me := session()
 	if err := stopOnUnread(io, me, "NOT PUSHED", prog+" "+strings.Join(args, " ")); err != nil {
@@ -213,6 +267,19 @@ func push(io run.IO, args []string) error {
 		return err
 	}
 	refuse := func(why string) error { return io.Fail(1, "NOT PUSHED: "+why) }
+
+	// A team push cut off while the worktree was on the commit it pushed left it there, detached, with its mark:
+	// back on its branch first. A mark the worktree has moved away from is stale.
+	mark := landingMark(io)
+	if was, landed, ok := strings.Cut(fsx.Line(mark, 1), "\t"); ok {
+		if gitOut(io, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD" && gitOut(io, "rev-parse", "HEAD") == landed {
+			if said, ok := gitSaid(io, "checkout", "-q", was); !ok {
+				return refuse("the worktree is on " + run.Short(landed) + ", the commit of a team push cut off, and " + was + " could not be checked out again: " + said)
+			}
+			io.Println("the worktree was on " + run.Short(landed) + ", the commit of a team push cut off: back on " + was)
+		}
+		_ = os.Remove(mark) // a mark left over is stale, and read as such
+	}
 
 	remote := r.Remote()
 	base := r.BaseBranch()
@@ -243,77 +310,102 @@ func push(io run.IO, args []string) error {
 	default:
 		return refuse("could not read the labels of #" + issue + ": try again")
 	}
+
+	// fetch: the default branch as the remote has it now, and the commit it is at.
+	fetch := func() (string, error) {
+		if !git(io, "fetch", "-q", remote, base) {
+			return "", refuse("could not fetch " + base + " from " + remote + ": try again")
+		}
+		return gitOut(io, "rev-parse", remote+"/"+base), nil
+	}
+	// merged: the tree of the head merged with onto, when it is clean and changes onto; a conflict, a merge git
+	// cannot make or nothing to push stop.
+	merged := func(onto string, gated bool) (string, error) {
+		tree, clean, files, said := mergeTree(io.Cwd, head, onto)
+		switch {
+		case tree == "":
+			return "", refuse("the merge of " + branch + " with " + remote + "/" + base + " failed: " + said)
+		case !clean:
+			which := ""
+			if len(files) > 0 {
+				which = " (" + strings.Join(files, ", ") + ")"
+			}
+			return "", refuse(branch + " conflicts with " + base + which + ": nothing is pushed. " + mergeYourself(remote, base, branch, issue, gated))
+		case tree == gitOut(io, "rev-parse", onto+"^{tree}"):
+			return "", refuse("nothing to push: " + base + " holds already everything " + branch + " changes")
+		}
+		return tree, nil
+	}
+
+	onto, err := fetch()
+	if err != nil {
+		return err
+	}
+	// Pushed already, its passes gone with the commit pushed: nothing to push, before they are checked.
+	if tree, clean, _, _ := mergeTree(io.Cwd, head, onto); clean && tree == gitOut(io, "rev-parse", onto+"^{tree}") {
+		return refuse("nothing to push: " + base + " holds already everything " + branch + " changes")
+	}
 	gated, err := checkPasses(io, r, issue, head, refuse)
 	if err != nil {
 		return err
 	}
+	if tag != "" {
+		there := proc.Run(io.Cwd, "git", "ls-remote", remote, "refs/tags/"+tag).Out()
+		if there+gitOut(io, "tag", "-l", tag) != "" {
+			return refuse("the tag " + tag + " exists already")
+		}
+	}
+	if subject == "" {
+		title := titleOf(io.Cwd, issue)
+		if title == "" {
+			return refuse("could not read the title of #" + issue + ": try again")
+		}
+		subject = title + " (#" + issue + ")"
+	}
+	sign := proc.Run(io.Cwd, "git", "config", "--type=bool", "commit.gpgSign").Out() == "true"
 	state.SetStage(me, "pushing")
-
-	// carry: a rebase with no conflict keeps the passes: the code review's and the QA's of old, the head before
-	// it, go with now, the rebased one, with their time and summary.
-	carry := func(old, now string) {
-		if old == now {
-			return
-		}
-		if rec := r.Path("review", issue); field(rec, 1) == old {
-			replaceFirstLine(rec, old+"\t", now+"\t")
-		}
-		if rec := r.Path("qa", issue); field(rec, 1) == "pass" && field(rec, 2) == old {
-			replaceFirstLine(rec, "pass\t"+old+"\t", "pass\t"+now+"\t")
-		}
-	}
-	// rebase: the branch on the default branch as the remote has it now. A conflict aborts it and stops.
-	rebase := func() error {
-		if !git(io, "fetch", "-q", remote, base) {
-			return refuse("could not fetch " + base + " from " + remote + ": try again")
-		}
-		before := gitOut(io, "rev-parse", "HEAD")
-		if said, ok := gitSaid(io, "rebase", "-q", remote+"/"+base); !ok {
-			files := proc.Run(io.Cwd, "git", "diff", "--name-only", "--diff-filter=U").Out()
-			proc.Run(io.Cwd, "git", "rebase", "--abort")
-			if files == "" {
-				return refuse("the rebase of " + branch + " on " + remote + "/" + base + " failed, and it is undone: " + said)
-			}
-			return refuse(branch + " conflicts with " + base + " (" + strings.Join(strings.Split(files, "\n"), ", ") + "): the rebase is undone. " + resolveConflict(io, remote, base, branch, issue, gated))
-		}
-		after := gitOut(io, "rev-parse", "HEAD")
-		carry(before, after)
-		return nil
-	}
 
 	var pushed string
 	for {
-		if err := rebase(); err != nil {
+		tree, err := merged(onto, gated)
+		if err != nil {
 			return err
 		}
-		pushed = gitOut(io, "rev-parse", "HEAD")
-		if at := gitOut(io, "rev-parse", remote+"/"+base); pushed == at {
-			return refuse("nothing to push: " + base + " already has every commit of " + branch)
+		log := gitOut(io, "log", "--no-merges", "--reverse", "--format=%s", onto+".."+head)
+		made := []string{"commit-tree", tree, "-p", onto}
+		if sign {
+			made = append(made, "-S")
 		}
-		if tag == "" {
-			if git(io, "push", "-q", remote, "HEAD:"+base) {
-				break
-			}
-		} else {
-			if said, ok := gitSaid(io, "tag", "-m", tag, tag, "HEAD"); !ok {
-				return refuse("could not tag " + run.Short(pushed) + " " + tag + ": " + said)
-			}
-			if git(io, "push", "-q", "--atomic", remote, "HEAD:"+base, "refs/tags/"+tag) {
-				break
-			}
-			// Neither landed: the tag goes with the push it was made for.
-			if res := (proc.Cmd{Dir: io.Cwd, Stderr: io.Err}).Run("git", "tag", "-d", tag); !res.OK() {
-				return run.Exit(res.Code)
-			}
+		res := proc.Cmd{Dir: io.Cwd, Stdin: strings.NewReader(landingMessage(subject, log))}.Run("git", append(made, "-F", "-")...)
+		if !res.OK() {
+			return refuse("could not make the commit of " + branch + " on " + remote + "/" + base + ": " + strings.TrimRight(res.Stderr, "\n"))
 		}
-		// Refused: when the default branch moved, rebased on it and pushed again; for anything else git said why.
+		pushed = res.Out()
+		took, err := deliver(io, mark, remote, base, branch, pushed, refuse)
+		if err != nil {
+			return err
+		}
+		if took {
+			break
+		}
+		// Refused: when the default branch moved, merged with it again and pushed again; for anything else git
+		// said why.
 		if !git(io, "fetch", "-q", remote, base) {
 			return refuse("the push to " + base + " was refused, and " + base + " could not be fetched: try again")
 		}
-		if git(io, "merge-base", "--is-ancestor", remote+"/"+base, "HEAD") {
+		moved := gitOut(io, "rev-parse", remote+"/"+base)
+		if moved == onto {
 			return refuse("the push to " + base + " was refused: git says why above")
 		}
-		io.Println(base + " moved: " + branch + " rebased on it again, and pushed again")
+		onto = moved
+		io.Println(base + " moved: " + branch + " landed on it again, and pushed again")
+	}
+	// The passes of the head go with the commit pushed, with their time and summary.
+	if rec := r.Path("review", issue); field(rec, 1) == head {
+		replaceFirstLine(rec, head+"\t", pushed+"\t")
+	}
+	if rec := r.Path("qa", issue); field(rec, 1) == "pass" && field(rec, 2) == head {
+		replaceFirstLine(rec, "pass\t"+head+"\t", "pass\t"+pushed+"\t")
 	}
 	at := state.Now()
 	if me != "" {
@@ -326,12 +418,23 @@ func push(io run.IO, args []string) error {
 		state.Set(me, "working", "pushed "+run.Short(pushed)+" to "+base+", waits for its run")
 	}
 	io.Println("pushed " + run.Short(pushed) + " to " + base)
+	code := 0
 	if tag != "" {
-		io.Println("tagged " + run.Short(pushed) + " " + tag + " on " + remote)
+		short := run.Short(pushed)
+		switch {
+		case !git(io, "tag", "-m", tag, tag, pushed):
+			io.Errln("pushed " + short + " to " + base + ", but it is not tagged " + tag + ": git says why above; tag it with git tag -m " + tag + " " + tag + " " + pushed + ", then push the tag with git push " + remote + " refs/tags/" + tag)
+			code = 1
+		case git(io, "push", "-q", remote, "refs/tags/"+tag):
+			io.Println("tagged " + short + " " + tag + " on " + remote)
+		default:
+			io.Errln("pushed " + short + " to " + base + ", but its tag " + tag + " is not pushed: git says why above; push it with git push " + remote + " refs/tags/" + tag)
+			code = 1
+		}
 	}
 	r.DeleteBranch(remote, branch, pushed, base)
 	io.Println("next: team main-ci " + pushed + " --wait, in the background")
-	return nil
+	return run.Status(code)
 }
 
 // awaitChecks looks at a pull request's checks (look: repo.ChecksNotGreen) every 10 seconds (MERGE_CHECKS_LOOK)
@@ -502,7 +605,7 @@ func merge(io run.IO, args []string) error {
 		return err
 	}
 	if info.String("mergeable") == "CONFLICTING" {
-		return refuse("#" + pr + " conflicts with " + base + ": bring " + base + " into your branch the way the repository's instructions say (a merge when they say nothing, a rebase with a force push of your own branch only where they ask for it), push, and start over: the new head needs its code review and its QA again, where the issue carries them")
+		return refuse("#" + pr + " conflicts with " + base + ": merge " + remote + "/" + base + " into your branch (git fetch " + remote + " " + base + ", then git merge " + remote + "/" + base + "), resolve the conflicts, test, push it (git push " + remote + " " + branch + "), never a rebase with a forced push, and start over: the new head needs its code review and its QA again, where the issue carries them")
 	}
 	if tag != "" {
 		there := proc.Run(io.Cwd, "git", "ls-remote", remote, "refs/tags/"+tag).Out()
@@ -626,4 +729,34 @@ func threadsNotResolved(open []string) string {
 		}
 	}
 	return why
+}
+
+// landingMark is where team push keeps, while the worktree is on the commit it pushes, the branch to go back to and
+// that commit, `<branch>\t<commit>`: in the worktree's own git folder. A team push cut off meanwhile leaves it, and
+// the next one puts the worktree back on its branch.
+func landingMark(io run.IO) string {
+	return proc.Run(io.Cwd, "git", "rev-parse", "--path-format=absolute", "--git-path", "team-push-landing").Out()
+}
+
+// deliver pushes the commit to the default branch of the remote, through the repository's pre-push hook, with the
+// worktree checked out on it, detached, for that push: a hook that reads the checkout reads what is pushed, with
+// the worktree's dependencies. Then the branch again, pushed or not; meanwhile the mark keeps the branch, for a
+// team push cut off (landingMark). It tells whether the remote took the commit; a commit it cannot check out
+// refuses, with git's words, nothing pushed. A branch it cannot check out again is said, the mark kept: the next
+// team push puts it back.
+func deliver(io run.IO, mark, remote, base, branch, commit string, refuse func(string) error) (bool, error) {
+	if err := os.WriteFile(mark, []byte(branch+"\t"+commit+"\n"), 0o644); err != nil {
+		return false, refuse("could not write " + mark + ": " + err.Error())
+	}
+	if said, ok := gitSaid(io, "checkout", "-q", "--detach", commit); !ok {
+		_ = os.Remove(mark) // the worktree never left its branch: the mark is stale, and read as such
+		return false, refuse("could not check out " + run.Short(commit) + ", the commit to push: " + said)
+	}
+	took := git(io, "push", "-q", remote, commit+":refs/heads/"+base)
+	if said, ok := gitSaid(io, "checkout", "-q", branch); !ok {
+		io.Errln("the worktree is left on " + run.Short(commit) + ", the commit pushed: " + branch + " could not be checked out again (" + said + "); the next team push puts it back")
+		return took, nil
+	}
+	_ = os.Remove(mark) // back on its branch: the mark is stale, and read as such
+	return took, nil
 }

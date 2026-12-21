@@ -1,17 +1,25 @@
 #!/bin/sh
 # The checks of CLAUDE.md, "Before pushing", before a push. git starts this hook in the root of the checkout
-# that pushes (the main checkout or a worktree); a check that fails stops the push. A push that only deletes
-# remote refs carries no commit for the checks to read: it runs none. The checks read the checkout, so any
-# other push first has to carry what it holds: no uncommitted change to a tracked file, and HEAD as the commit
-# of every ref it sends. Enabled once per clone, for the main checkout and every worktree:
+# that pushes (the main checkout or a worktree); a check that fails stops the push. A push that brings no commit
+# the remote lacks (one that only deletes remote refs, or a tag on a commit the remote has already) gives the
+# checks nothing to read: it runs none. The checks read the checkout, so any other push first has to carry what
+# it holds: no uncommitted change to a tracked file, and HEAD as the commit of every ref it sends. Enabled once
+# per clone, for the main checkout and every worktree:
 #   git config core.hooksPath .githooks
 set -u
 # git lists on stdin each ref the push sends: <local ref> <local object> <remote ref> <remote object>, the
 # local ref "(delete)" for a ref it deletes. A push with nothing to send ("Everything up-to-date") lists none,
 # and runs the checks.
 refs=$(cat)
-# Only deletions, such as a branch deleted by hand once its work is on the default branch: nothing runs.
-if [ -n "$refs" ] && ! printf '%s\n' "$refs" | grep -qv '^(delete) '; then
+# Nothing the remote lacks: every ref it sends deleted, such as a branch deleted by hand once its work is on the
+# default branch, or naming an object the remote has already, such as a release's tag that team push sends once
+# the default branch took its commit. The remote is known by its branches here ($1, the remote's name, as git
+# hands it); an object git cannot walk counts as one it brings. Nothing runs.
+brings=$(printf '%s\n' "$refs" | while read -r lref lobj rref robj; do
+	case "$lref" in "" | "(delete)") continue ;; esac
+	git rev-list -n 1 "$lobj" --not --remotes="$1" 2>/dev/null || echo "$lobj"
+done)
+if [ -n "$refs" ] && [ -z "$brings" ]; then
 	exit 0
 fi
 changed=$(git status --porcelain --untracked-files=no)
