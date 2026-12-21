@@ -211,6 +211,9 @@ func landingMessage(subject, log string) string {
 //     to push: said before the passes are checked, since they went with the commit pushed;
 //   - a push refused because the default branch moved is fetched, merged and pushed again; any other refusal
 //     (the pre-push hook, a rule of the remote) stops it, with git's own words;
+//   - once the default branch took the commit, and its tag when there is one, the developer's branch takes that
+//     commit in with a merge (takeLanding), so a follow-up commit on it lands with no conflict on the files it
+//     landed; a merge that fails is undone and said, the landing standing;
 //   - once pushed, it deletes the issue's branch on the remote, through GitHub's API: the pre-push hook runs
 //     once (repo.DeleteBranch). When the deletion fails, one line says the work is on the default branch at
 //     the commit pushed, and how to delete the branch.
@@ -432,9 +435,35 @@ func push(io run.IO, args []string) error {
 			code = 1
 		}
 	}
+	takeLanding(io, base, branch, pushed)
 	r.DeleteBranch(remote, branch, pushed, base)
 	io.Println("next: team main-ci " + pushed + " --wait, in the background")
 	return run.Status(code)
+}
+
+// takeLanding merges the commit team push landed into the developer's branch (git merge --no-edit), once the
+// default branch took it: that commit holds everything the branch has, so the merge is clean, and the branch's
+// merge base with the default branch is then that commit, so a follow-up commit on the branch (a fix after a red
+// run, a step left for later) lands with no conflict on the files the branch landed, where its old merge base, the
+// commit it was cut from, would meet the default branch's copy of the same change. A merge that fails is undone
+// (git merge --abort, which finds nothing to undo when the merge never started) and said, with git's words and
+// the command that makes it; so is a worktree left off the branch (deliver): the landing stands either way.
+func takeLanding(io run.IO, base, branch, landed string) {
+	why := "pushed " + run.Short(landed) + " to " + base + ", but " + branch + " has not taken it in: "
+	how := "merge it with git merge --no-edit " + landed + ", so a follow-up commit lands with no conflict"
+	if gitOut(io, "rev-parse", "--abbrev-ref", "HEAD") != branch {
+		io.Errln(why + "the worktree is not on it; once back on it, " + how)
+		return
+	}
+	said, ok := gitSaid(io, "merge", "--no-edit", landed)
+	if ok {
+		return
+	}
+	proc.Run(io.Cwd, "git", "merge", "--abort")
+	if said != "" {
+		io.Errln(said)
+	}
+	io.Errln(why + "git says why above; " + how)
 }
 
 // awaitChecks looks at a pull request's checks (look: repo.ChecksNotGreen) every 10 seconds (MERGE_CHECKS_LOOK)

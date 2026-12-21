@@ -2178,7 +2178,7 @@ ok "a clean merge, then a push refused because main moved: landed on it again an
 ok "one commit, of one parent, on top of both commits that reached main" "$(git rev-list --parents -n1 "$pushed") $(git rev-parse "$raced~1")" "$pushed $raced $before_race"
 ok "holding the branch's work, its merge's resolution and both commits of main" "$(git show "$pushed:work.txt" | tr '\n' ' ')| $(git show "$pushed:other.txt") $(git show "$pushed:race.txt" | tail -1)" "theirs work | other race"
 ok "its message as GitHub writes a squash merge: the issue's title and number, then the branch's commits but its merge" "$(git log -1 --format=%s "$pushed") | $(git log -1 --format=%b "$pushed")" "Title 42 (#42) | work"
-ok "the worktree as it was: the branch's head, never rewritten" "$(git rev-parse HEAD) $(git rev-parse --abbrev-ref HEAD) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "$resolved 42-feature 0"
+ok "the branch goes forward, never rewritten: its head, with the commit pushed merged into it, the same tree, nothing else changed" "$(git rev-list --parents -n1 HEAD | cut -d' ' -f2-) $(git rev-parse --abbrev-ref HEAD) $(git rev-parse 'HEAD^{tree}') $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "$resolved $pushed 42-feature $(git rev-parse "$pushed^{tree}") 0"
 ok "through the repository's pre-push hook, run again for the second push" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
 ok "the passes go with the commit pushed, their times kept" "$(cut -f1,2 "$R/review/42") $(cut -f1,2,3 "$R/qa/42")" "$pushed	$review_time pass	$pushed	$qa_time"
 ok "the issue's branch is deleted on the remote" "$(git ls-remote origin refs/heads/42-feature | wc -l | tr -d ' ') $(printf '%s' "$out" | grep -c '^deleted 42-feature on origin$')" "0 1"
@@ -2208,9 +2208,32 @@ out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 ok "the next team push puts the worktree back on its branch first, and says so" "$(git rev-parse --abbrev-ref HEAD) $(printf '%s\n' "$out" | grep -c -x -F "the worktree was on ${left%"${left#???????}"}, the commit of a team push cut off: back on 42-feature")" "42-feature 1"
 ok "an issue with neither review nor qa, its branch not on the remote: pushed, no branch to delete" "$code $(on_main) $(printf '%s' "$out" | grep -c -e deleted -e 'could not be deleted')" "0 pushed 0"
 ok "after its push, the worktree back on its branch, nothing changed" "$(git rev-parse --abbrev-ref HEAD) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "42-feature 0"
+# A follow-up commit on a file the branch landed, a plain append (a fix after a red run): the branch took the commit
+# pushed in, so its merge base with main is that commit, and the follow-up meets no copy of what it landed.
+first=$(main_at)
+ok "once landed, the branch took the commit pushed in: its head merged with it, the same tree" "$(git rev-list --parents -n1 HEAD | cut -d' ' -f3) $(git rev-parse 'HEAD^{tree}')" "$first $(git rev-parse "$first^{tree}")"
+echo "small fix" >>small.txt
+git -c user.email=t@t -c user.name=t commit -q -am "small fix"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+pushed=$(main_at)
+ok "a follow-up commit on a file the branch landed: the second team push lands it with no conflict" "$code $(on_main) $(printf '%s' "$out" | grep -c 'conflicts with main')" "0 pushed 0"
+ok "main holds both, the follow-up on top of the first landing" "$(git show "$pushed:small.txt" | paste -sd' ' -) | $(git rev-parse "$pushed~1")" "small small fix | $first"
+# The branch's merge with the commit pushed fails, refused by a hook of the repository: undone and said, the
+# landing standing.
+printf '#!/bin/sh\necho "pre-merge-commit: refused" >&2\nexit 1\n' >"$ROOT/.git/hooks/pre-merge-commit"
+chmod +x "$ROOT/.git/hooks/pre-merge-commit"
+echo "small again" >>small.txt
+git -c user.email=t@t -c user.name=t commit -q -am "small again"
+before=$(git rev-parse HEAD)
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+rm -f "$ROOT/.git/hooks/pre-merge-commit"
+pushed=$(main_at)
+ok "a merge of the branch with the commit pushed that fails: the landing stands" "$code $(on_main) $(git show "$pushed:small.txt" | tail -1)" "0 pushed small again"
+ok "said, with git's words and the command that makes it" "$(printf '%s' "$out" | grep -c '^pre-merge-commit: refused$') $(printf '%s\n' "$out" | grep -c -x -F "pushed ${pushed%"${pushed#???????}"} to main, but 42-feature has not taken it in: git says why above; merge it with git merge --no-edit $pushed, so a follow-up commit lands with no conflict")" "1 1"
+ok "undone: the branch at its head, no merge under way, nothing changed" "$(git rev-parse HEAD) $(git rev-parse --abbrev-ref HEAD) $([ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean) $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "$before 42-feature clean 0"
+git merge -q --no-edit "$pushed"
+ok "merged with that command, the branch takes it in" "$(git rev-list --parents -n1 HEAD | cut -d' ' -f2-)" "$before $pushed"
 # Its branch on the remote, whose deletion GitHub refuses: the work is on main all the same, and one line says so.
-# Each commit after a push adds a file of its own: one the branch landed already and changes again meets, from
-# the commit the branch was cut from, the copy main has, as git merge would.
 echo more >more.txt
 git add more.txt
 git -c user.email=t@t -c user.name=t commit -q -m "small more"
