@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alessandrolattao/team/internal/fsx"
+	"github.com/alessandrolattao/team/internal/gh"
 	"github.com/alessandrolattao/team/internal/ojson"
 	"github.com/alessandrolattao/team/internal/proc"
 	"github.com/alessandrolattao/team/internal/run"
@@ -25,6 +27,172 @@ func TestOfURL(t *testing.T) {
 		if got := OfURL(url); !strings.EqualFold(got, "test/repo") {
 			t.Errorf("OfURL(%q) = %q, want test/repo whatever its case", url, got)
 		}
+	}
+}
+
+// A URL on github.com, in each form OfURL reads, names a repository there; one on another host, or naming more
+// than <owner>/<name>, does not, and its repository is asked of GitHub.
+func TestOnGitHub(t *testing.T) {
+	for url, want := range map[string]bool{
+		"git@github.com:test/repo.git":           true,
+		"git@github.com:test/repo":               true,
+		"ssh://git@github.com/test/repo.git":     true,
+		"ssh://git@github.com/test/repo":         true,
+		"https://github.com/test/repo":           true,
+		"https://github.com/test/repo.git":       true,
+		"https://github.com/test/repo.git/":      true,
+		"https://github.com/Test/Repo//":         true,
+		"git@github.com:test/my.github.io.git":   true,
+		"github-work:test/repo.git":              false,
+		"git@github-work:test/repo.git":          false,
+		"git@ghe.example.com:test/repo.git":      false,
+		"https://ghe.example.com/test/repo.git":  false,
+		"https://github.com.example.com/a/b.git": false,
+		"https://github.com/test/repo/tree/main": false,
+		"https://github.com/test":                false,
+		"ssh://git@github.com:22/test/repo.git":  false,
+		"/tmp/test/repo.git":                     false,
+		"file:///tmp/test/repo.git":              false,
+		"":                                       false,
+	} {
+		if got := OnGitHub(url); got != want {
+			t.Errorf("OnGitHub(%q) = %v, want %v", url, got, want)
+		}
+	}
+}
+
+// GitHub's spelling of a repository is kept in one file per repository, whatever the case of the name asked.
+func TestSpelled(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "/state")
+	for _, named := range []string{"test/repo", "Test/Repo", "TEST/REPO"} {
+		if got := Spelled(named); got != "/state/team/repo-names/test_repo" {
+			t.Errorf("Spelled(%q) = %q, want /state/team/repo-names/test_repo", named, got)
+		}
+	}
+}
+
+// git runs git with those arguments in dir, a committer named, and fails the test on an error.
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if res := proc.Run(dir, "git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...); !res.OK() {
+		t.Fatalf("git %v: %s", args, res.Stderr)
+	}
+}
+
+// The default branch is the one origin's HEAD names: none when the clone has no origin/HEAD, or one that names a
+// branch git does not have.
+func TestOriginHead(t *testing.T) {
+	dir := t.TempDir()
+	git(t, dir, "init", "-q", "--bare", "-b", "trunk", "origin.git")
+	git(t, dir, "clone", "-q", "origin.git", "empty")
+	if got := OriginHead(filepath.Join(dir, "empty")); got != "" {
+		t.Errorf("a clone of an empty repository: OriginHead = %q, want none", got)
+	}
+	git(t, filepath.Join(dir, "empty"), "commit", "-q", "--allow-empty", "-m", "init")
+	git(t, filepath.Join(dir, "empty"), "push", "-q", "origin", "trunk")
+	git(t, dir, "clone", "-q", "origin.git", "clone")
+	clone := filepath.Join(dir, "clone")
+	if got := OriginHead(clone); got != "trunk" {
+		t.Errorf("a clone: OriginHead = %q, want trunk", got)
+	}
+	git(t, clone, "worktree", "add", "-q", "-b", "42-feature", filepath.Join(dir, "clone.worktrees", "42-feature"))
+	if got := OriginHead(filepath.Join(dir, "clone.worktrees", "42-feature")); got != "trunk" {
+		t.Errorf("a worktree of the clone: OriginHead = %q, want trunk", got)
+	}
+	git(t, clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
+	if got := OriginHead(clone); got != "" {
+		t.Errorf("origin/HEAD naming a branch git does not have: OriginHead = %q, want none", got)
+	}
+	git(t, clone, "remote", "set-head", "origin", "-d")
+	if got := OriginHead(clone); got != "" {
+		t.Errorf("no origin/HEAD: OriginHead = %q, want none", got)
+	}
+	if got := OriginHead(dir); got != "" {
+		t.Errorf("no git repository: OriginHead = %q, want none", got)
+	}
+}
+
+// fakeGH puts a gh first on PATH that logs each call in gh.log and answers gh repo view <owner>/<name> with
+// GitHub's spelling, test/repo whatever the case asked, or fails as GitHub does with its GraphQL limit spent
+// while the file limited is in its folder.
+func fakeGH(t *testing.T) (bin string) {
+	t.Helper()
+	bin = t.TempDir()
+	script := `#!/bin/sh
+echo "$*" >>"` + bin + `/gh.log"
+[ ! -f "` + bin + `/limited" ] || { echo "GraphQL: API rate limit already exceeded for user ID 1." >&2; exit 1; }
+case "$1 $2 $(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')" in
+"repo view test/repo") echo test/repo ;;
+*) echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return bin
+}
+
+// A URL on github.com names the repository: GitHub's spelling is asked once on the machine, then read from the
+// state with no call, also by a clone whose URL is in another case and while GitHub's GraphQL limit is spent. A
+// URL on another host asks GitHub each time, and with the limit spent stops, as one on github.com never resolved
+// on the machine does.
+func TestResolve(t *testing.T) {
+	bin := fakeGH(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Cleanup(func() { gh.SetRepo("") })
+	clone := t.TempDir()
+	git(t, clone, "init", "-q", "-b", "main")
+	// calls is the number of gh calls so far, one line each in gh.log.
+	calls := func() int {
+		b, _ := os.ReadFile(filepath.Join(bin, "gh.log")) // none yet reads as no call
+		return strings.Count(string(b), "\n")
+	}
+	resolve := func(url string) (string, int, string) {
+		t.Helper()
+		git(t, clone, "remote", "remove", "origin")
+		git(t, clone, "remote", "add", "origin", url)
+		var errs strings.Builder
+		before := calls()
+		r, err := Resolve(run.IO{Cwd: clone, Out: &strings.Builder{}, Err: &errs}, "team test")
+		full := ""
+		if err == nil {
+			full = r.Full
+		}
+		return full, calls() - before, errs.String()
+	}
+	git(t, clone, "remote", "add", "origin", "/elsewhere")
+	for _, c := range []struct {
+		name, url, want string
+		calls           int
+		limited         bool
+	}{
+		{"a URL on another host asks GitHub", "git@github-work:Test/Repo.git", "test/repo", 1, false},
+		{"and asks again each time", "git@github-work:Test/Repo.git", "test/repo", 1, false},
+		{"a URL on github.com never resolved, the limit spent, stops", "git@github.com:test/repo.git", "", 1, true},
+		{"a URL on github.com asks GitHub the first time", "git@github.com:Test/Repo.git", "test/repo", 1, false},
+		{"then reads its spelling with no call", "https://github.com/test/repo", "test/repo", 0, false},
+		{"another case, with the limit spent", "ssh://git@github.com/TEST/repo.git/", "test/repo", 0, true},
+		{"a URL on another host, with the limit spent, stops", "git@github-work:test/repo.git", "", 1, true},
+		{"a repository GitHub does not know stops", "git@github.com:test/other.git", "", 1, false},
+	} {
+		if c.limited {
+			if err := os.WriteFile(filepath.Join(bin, "limited"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			_ = os.Remove(filepath.Join(bin, "limited"))
+		}
+		full, n, errs := resolve(c.url)
+		if full != c.want || n != c.calls {
+			t.Errorf("%s: resolved %q with %d calls to GitHub, want %q with %d (%s)", c.name, full, n, c.want, c.calls, errs)
+		}
+		if c.want == "" && !strings.HasSuffix(errs, "team test: the GitHub repository of "+clone+" cannot be resolved (gh repo view failed): stopped before reading or writing any state\n") {
+			t.Errorf("%s: says %q, want that it stopped", c.name, errs)
+		}
+	}
+	if got := fsx.Read(Spelled("test/other")); got != "" {
+		t.Errorf("a repository GitHub does not know keeps %q, want nothing", got)
 	}
 }
 

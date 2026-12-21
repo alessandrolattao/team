@@ -43,15 +43,20 @@ type Repo struct {
 const Origin = "origin"
 
 // Resolve is the repository of io.Cwd: the <owner>/<name> its git remote origin's URL names (OfURL), never the
-// repository gh would pick here, which in a fork's clone is the forked one; spelled as GitHub spells it (gh repo
-// view <owner>/<name>), so a URL in another case keeps the repository's key and state. With no origin, or one
-// whose URL names no <owner>/<name>, or when gh cannot resolve it (no network, no login, no such repository), it
-// says so and fails before any state is read or written: with no repository its key would be empty, and every
-// path of its state folder repos//... prog names the command in that line ("team comment"). Resolved, every gh
-// command the process runs from then on works on that repository (gh.SetRepo: GH_REPO in that command's own
-// environment), but gh repo view, which does not read GH_REPO: its calls name the repository. A --repo or a path
-// that names another repository still wins. GH_REPO stays out of this process's environment, so no other process
-// it starts inherits it: a session gets its repository through its settings (launch).
+// repository gh would pick here, which in a fork's clone is the forked one, nor the one GH_REPO names, which a
+// session can carry from another repository (launch); spelled as GitHub spells it (gh repo view <owner>/<name>),
+// so a URL in another case, or with a renamed repository's old name, keeps the repository's key and state. For a
+// URL on github.com (OnGitHub), GitHub's spelling is asked once on the machine and kept (Spelled): from then on
+// it is read with no call to GitHub, so a command resolves its repository while GitHub cannot answer (its GraphQL
+// limit spent, no network); any other URL (a GitHub Enterprise host, an SSH host alias) asks GitHub each time.
+// With no origin, or one whose URL names no <owner>/<name>, or when GitHub's spelling is not kept and gh cannot
+// resolve it (no network, no login, no such repository, the limit spent), it says so and fails before any state
+// is read or written: with no repository its key would be empty, and every path of its state folder repos//...
+// prog names the command in that line ("team comment"). Resolved, every gh command the process runs from then on
+// works on that repository (gh.SetRepo: GH_REPO in that command's own environment), but gh repo view, which does
+// not read GH_REPO: its calls name the repository. A --repo or a path that names another repository still wins.
+// GH_REPO stays out of this process's environment, so no other process it starts inherits it: a session gets its
+// repository through its settings (launch).
 func Resolve(io run.IO, prog string) (*Repo, error) {
 	url := proc.Run(io.Cwd, "git", "remote", "get-url", Origin)
 	io.ErrRaw(url.Stderr)
@@ -62,14 +67,25 @@ func Resolve(io run.IO, prog string) (*Repo, error) {
 	if !IsRepoName(named) {
 		return nil, io.Fail(1, prog+": the git remote "+Origin+" of "+io.Cwd+", "+url.Out()+", names no GitHub repository <owner>/<name>: stopped before reading or writing any state")
 	}
-	r := gh.Run(io.Cwd, "repo", "view", named, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
-	io.ErrRaw(r.Stderr)
+	onGitHub := OnGitHub(url.Out())
 	full := ""
-	if r.OK() {
-		full = r.Out()
+	if onGitHub {
+		full = fsx.Read(Spelled(named))
 	}
-	if full == "" {
-		return nil, io.Fail(1, prog+": the GitHub repository of "+io.Cwd+" cannot be resolved (gh repo view failed): stopped before reading or writing any state")
+	if !IsRepoName(full) {
+		r := gh.Run(io.Cwd, "repo", "view", named, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+		io.ErrRaw(r.Stderr)
+		full = ""
+		if r.OK() {
+			full = r.Out()
+		}
+		if !IsRepoName(full) {
+			return nil, io.Fail(1, prog+": the GitHub repository of "+io.Cwd+" cannot be resolved (gh repo view failed): stopped before reading or writing any state")
+		}
+		// Kept for the next command: the answer stands without it.
+		if f := Spelled(named); onGitHub && os.MkdirAll(filepath.Dir(f), 0o755) == nil {
+			_ = fsx.WriteAtomic(f, f+"."+strconv.Itoa(os.Getpid()), full+"\n")
+		}
 	}
 	_, short, _ := strings.Cut(full, "/")
 	rp := &Repo{IO: io, Full: full, Short: short, Key: state.Key(full)}
@@ -172,9 +188,17 @@ func (r *Repo) SetListing(l []*ojson.Object) {
 	r.listingOK = true
 }
 
-// BaseBranch is the default branch, asked once.
+// BaseBranch is the default branch: the one origin's HEAD names in git (refs/remotes/origin/HEAD, which a clone
+// sets), else the one kept, else GitHub's, asked once and kept. The hooks module reads the one kept (base), so it
+// follows git's.
 func (r *Repo) BaseBranch() string {
 	f := r.Path("base")
+	if branch := OriginHead(r.IO.Cwd); branch != "" {
+		if fsx.Read(f) != branch {
+			_ = fsx.WriteAtomic(f, f+"."+strconv.Itoa(os.Getpid()), branch+"\n") // the answer stands without it
+		}
+		return branch
+	}
 	if !fsx.NonEmpty(f) {
 		res := gh.Run(r.IO.Cwd, "repo", "view", r.Full, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
 		r.IO.ErrRaw(res.Stderr)
@@ -195,6 +219,37 @@ func OfURL(url string) string {
 	s := trailingSlashes.ReplaceAllString(url, "")
 	s = dotGit.ReplaceAllString(s, "")
 	return ownerName.ReplaceAllString(s, "$1")
+}
+
+var gitHubURL = regexp.MustCompile(`^(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)[^:/]+/[^:/]+$`)
+
+// OnGitHub tells whether a git remote's URL names a repository on github.com, in one of the forms OfURL reads:
+// git@github.com:<owner>/<name>, ssh://git@github.com/<owner>/<name> or https://github.com/<owner>/<name>, with or
+// without .git and trailing slashes. A URL on another host (GitHub Enterprise, an SSH host alias) does not.
+func OnGitHub(url string) bool {
+	s := trailingSlashes.ReplaceAllString(url, "")
+	return gitHubURL.MatchString(dotGit.ReplaceAllString(s, ""))
+}
+
+// Spelled is the file that keeps how GitHub spells the repository a URL on github.com names as <owner>/<name>
+// (Resolve): one per repository on the machine, whatever the case of the name asked, <team
+// state>/repo-names/<owner>_<name> in lower case.
+func Spelled(named string) string {
+	return filepath.Join(state.TeamState(), "repo-names", state.Key(strings.ToLower(named)))
+}
+
+// OriginHead is the branch origin's HEAD names in the git repository of dir (refs/remotes/origin/HEAD, which a
+// clone sets and git remote set-head changes), "" when git has none, or one that names a branch git does not have.
+func OriginHead(dir string) string {
+	ref := proc.Run(dir, "git", "rev-parse", "-q", "--verify", "--symbolic-full-name", "refs/remotes/"+Origin+"/HEAD")
+	if !ref.OK() {
+		return ""
+	}
+	branch, ok := strings.CutPrefix(ref.Out(), "refs/remotes/"+Origin+"/")
+	if !ok || branch == "" || branch == "HEAD" {
+		return ""
+	}
+	return branch
 }
 
 // Remote is the name of the git remote of the repository: origin (Origin).

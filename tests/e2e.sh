@@ -98,6 +98,15 @@ queue() {
 # With gh-repo-log, each call in gh-repo.log, on one line (a GraphQL query's lines joined), after the repository
 # GH_REPO names for it (none without one).
 [ ! -f "$G/gh-repo-log" ] || printf '%s %s\n' "${GH_REPO:-none}" "$(printf '%s' "$*" | tr '\n' ' ')" >>"$G/gh-repo.log"
+# With graphql-limited, GitHub's GraphQL limit is spent: every GraphQL call (gh api graphql, and the repository,
+# issue, pull request and project commands, which go through it) fails as gh does then; REST calls still go.
+if [ -f "$G/graphql-limited" ]; then
+	case "$1 ${2:-}" in
+	"api graphql" | "repo "* | "issue "* | "pr "* | "project "*)
+		echo "GraphQL: API rate limit already exceeded for user ID 1." >&2
+		exit 1 ;;
+	esac
+fi
 # gh repo view always names its repository: without one, gh would read its default repository of the clone, the
 # upstream one in a fork's clone, and GH_REPO does not change it. Such a call is not answered (unhandled).
 case "$*" in
@@ -1877,6 +1886,48 @@ ok "a QA agent, in the main checkout: the GRANTED line alone" "$code $(printf '%
 # As before: the worktree on its branch as pushed, no QA agent.
 git reset -q --hard "$pushed_head"
 rm -rf "${S:?}/$Q42"
+afresh
+
+echo "== team checkout-scheduler checkout-release: GitHub's GraphQL limit spent"
+# origin as GitHub gives it, git@github.com:test/repo.git, its SSH server a stub that runs git's command on the
+# repositories of $T; origin's HEAD as a clone of a repository with commits has it. With graphql-limited every
+# GraphQL call fails, as with the limit spent: the repository and its default branch come from git, GitHub's
+# spelling of the repository from what the first command kept.
+cat >"$T/github-ssh" <<'EOF'
+#!/bin/sh
+# github-ssh <host> <command>: git's command (git-upload-pack '<owner>/<name>.git', ...) on the repositories of
+# $TT, as GitHub's SSH server runs it.
+cd "$TT" && eval "git ${2#git-}"
+EOF
+chmod +x "$T/github-ssh"
+git -C "$ROOT" config core.sshCommand "$T/github-ssh"
+git -C "$ROOT" config ssh.variant simple
+git -C "$ROOT" remote set-url origin git@github.com:test/repo.git
+had_head=$(git -C "$ROOT" symbolic-ref -q refs/remotes/origin/HEAD)
+git -C "$ROOT" remote set-head origin main >/dev/null
+rm -rf "$T/state/team/repo-names"
+cd "$ROOT/.claude/worktrees/42-feature" || exit 1
+date +%s >"$S/$DEV/alive"
+CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-request --minutes 5 >/dev/null 2>&1; code=$?
+ok "a URL on github.com: GitHub's spelling of the repository asked once, and kept" "$code $(held) $(cat "$T/state/team/repo-names/test_repo" 2>/dev/null)" "0 held test/repo"
+touch "$G/graphql-limited"
+rm -f "$R/base"
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team checkout-scheduler checkout-release 2>&1); code=$?
+ok "with the limit spent, checkout-release gives the checkout back, on the default branch updated from origin" "$code $(held) $(git -C "$ROOT" rev-parse --abbrev-ref HEAD) | $out" "0 free main | given back: the checkout is on main"
+ok "the default branch read from git, and kept for the hooks module" "$(cat "$R/base" 2>/dev/null)" "main"
+git -C "$ROOT" remote set-url origin git@github.com:Test/Repo.git
+out=$(cd "$ROOT" && team checkout-scheduler checkout-status 2>&1); code=$?
+ok "a URL in another case, with the limit spent: the same repository, its spelling read from what was kept" "$code | $out" "0 | free, on main"
+rm -rf "$T/state/team/repo-names"
+out=$(cd "$ROOT" && team checkout-scheduler checkout-status 2>&1); code=$?
+ok "a repository whose spelling was never kept, with the limit spent: stops, saying so" "$code | $(printf '%s\n' "$out" | tail -1)" "1 | team checkout-scheduler: the GitHub repository of $ROOT cannot be resolved (gh repo view failed): stopped before reading or writing any state"
+# As before: origin's URL a path, no stub, no spelling kept, origin's HEAD as it was.
+rm -f "$G/graphql-limited"
+git -C "$ROOT" remote set-url origin "$T/test/repo.git"
+git -C "$ROOT" config --unset core.sshCommand
+git -C "$ROOT" config --unset ssh.variant
+[ -n "$had_head" ] || git -C "$ROOT" remote set-head origin -d
+rm -rf "$T/state/team/repo-names" "$T/github-ssh"
 afresh
 
 echo "== code review, QA and push: on the pushed branch, before the push to the default branch"
