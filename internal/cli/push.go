@@ -178,13 +178,21 @@ func mergeTree(cwd, ours, theirs string) (tree string, clean bool, files []strin
 	return tree, res.Code == 0, files, ""
 }
 
-// landingMessage is the message of the commit team push lands, as GitHub writes a squash merge: the subject, then,
-// after a blank line, the subjects of the branch's commits other than merges, oldest first, one per line (log).
+// landingMessage is the message of the commit team push lands: the subject, then, after a blank line, the whole
+// message (subject and body) of each of the branch's commits other than merges, oldest first, a blank line between
+// them, as git merge --squash prepares its message without its header and commit ids. log is what
+// git log --no-merges --reverse -z --format=%B printed: each message ended by a NUL.
 func landingMessage(subject, log string) string {
-	if log = strings.Trim(log, "\n"); log == "" {
+	var msgs []string
+	for m := range strings.SplitSeq(log, "\x00") {
+		if m = strings.TrimSpace(m); m != "" {
+			msgs = append(msgs, m)
+		}
+	}
+	if len(msgs) == 0 {
 		return subject + "\n"
 	}
-	return subject + "\n\n" + log + "\n"
+	return subject + "\n\n" + strings.Join(msgs, "\n\n") + "\n"
 }
 
 // push pushes the developer's issue's work to the default branch, from its worktree, once everything holds for
@@ -218,9 +226,10 @@ func landingMessage(subject, log string) string {
 //     once (repo.DeleteBranch). When the deletion fails, one line says the work is on the default branch at
 //     the commit pushed, and how to delete the branch.
 //
-// The commit's message is the one GitHub writes for a squash merge: the subject `<issue title> (#<issue>)`, then
-// the subjects of the branch's commits other than merges, one per line, oldest first (landingMessage). No closing
-// keyword: the issue is closed once its run is green.
+// The commit's message: the subject `<issue title> (#<issue>)`, or --message's, then the whole message (subject and
+// body) of each of the branch's commits other than merges, oldest first, a blank line between them, as git merge
+// --squash prepares its message without its header and commit ids (landingMessage). No closing keyword: the issue
+// is closed once its run is green.
 // A red default branch stops nobody: it is red for many reasons, most of them someone else's.
 // The session's status keeps the commit pushed and when (pushed, pushed_at): team done tells the tech lead, the
 // developer's pane shows it, team main-ci starts its 5 minutes from it. Its stage is pushing once the passes are
@@ -236,7 +245,8 @@ func landingMessage(subject, log string) string {
 //	                     remote, refuses the push; one that cannot be made or pushed leaves the push, says so,
 //	                     with how to push it, and exits 1.
 //	--message <subject>  the commit's subject in place of `<issue title> (#<issue>)`, when the repository's
-//	                     instructions ask a format for commit messages.
+//	                     instructions ask a format for commit messages. It replaces the subject only: the
+//	                     messages of the branch's commits follow it all the same.
 func push(io run.IO, args []string) error {
 	const prog = "team push"
 	issue, err := need(io, prog, args, 0, "issue number")
@@ -374,7 +384,7 @@ func push(io run.IO, args []string) error {
 		if err != nil {
 			return err
 		}
-		log := gitOut(io, "log", "--no-merges", "--reverse", "--format=%s", onto+".."+head)
+		log := gitOut(io, "log", "--no-merges", "--reverse", "-z", "--format=%B", onto+".."+head)
 		made := []string{"commit-tree", tree, "-p", onto}
 		if sign {
 			made = append(made, "-S")

@@ -2228,7 +2228,7 @@ raced=$(git -C "$T/landed" rev-parse HEAD)
 ok "a clean merge, then a push refused because main moved: landed on it again and pushed" "$code $(on_main) $(printf '%s' "$out" | grep -c '^main moved: 42-feature landed on it again, and pushed again$') $(printf '%s' "$out" | grep -c "^pushed ${pushed%"${pushed#???????}"} to main$")" "0 pushed 1 1"
 ok "one commit, of one parent, on top of both commits that reached main" "$(git rev-list --parents -n1 "$pushed") $(git rev-parse "$raced~1")" "$pushed $raced $before_race"
 ok "holding the branch's work, its merge's resolution and both commits of main" "$(git show "$pushed:work.txt" | tr '\n' ' ')| $(git show "$pushed:other.txt") $(git show "$pushed:race.txt" | tail -1)" "theirs work | other race"
-ok "its message as GitHub writes a squash merge: the issue's title and number, then the branch's commits but its merge" "$(git log -1 --format=%s "$pushed") | $(git log -1 --format=%b "$pushed")" "Title 42 (#42) | work"
+ok "its message: the issue's title and number, then the branch's commits but its merge" "$(git log -1 --format=%s "$pushed") | $(git log -1 --format=%b "$pushed")" "Title 42 (#42) | work"
 ok "the branch goes forward, never rewritten: its head, with the commit pushed merged into it, the same tree, nothing else changed" "$(git rev-list --parents -n1 HEAD | cut -d' ' -f2-) $(git rev-parse --abbrev-ref HEAD) $(git rev-parse 'HEAD^{tree}') $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "$resolved $pushed 42-feature $(git rev-parse "$pushed^{tree}") 0"
 ok "through the repository's pre-push hook, run again for the second push" "$(wc -l <"$G/hook-runs" | tr -d ' ') $(tail -1 "$G/hook-runs")" "2 $pushed"
 ok "the passes go with the commit pushed, their times kept" "$(cut -f1,2 "$R/review/42") $(cut -f1,2,3 "$R/qa/42")" "$pushed	$review_time pass	$pushed	$qa_time"
@@ -2314,6 +2314,27 @@ out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
 pushed=$(main_at)
 ok "a merge commit with a fix of its own: landed with the fix" "$code $(on_main) | $(git show "$pushed:fix.txt") | $(git show "$pushed:mine.txt") $(git show "$pushed:theirs.txt")" "0 pushed | the fix the merge needs | mine theirs"
 ok "the tree pushed is the head's, which holds main already" "$(git rev-parse "$pushed^{tree}")" "$(git rev-parse 'HEAD^{tree}')"
+# Two commits, each with a subject and a body: the commit landed keeps both whole messages, oldest first, a blank
+# line between them, as git merge --squash prepares its message.
+echo one >bodies-one.txt
+git add bodies-one.txt
+git -c user.email=t@t -c user.name=t commit -q -m "bodies one" -m "Why one: the first reason." -m "And its second paragraph."
+echo two >bodies-two.txt
+git add bodies-two.txt
+git -c user.email=t@t -c user.name=t commit -q -m "bodies two" -m "Why two: the second reason."
+before=$(main_at)
+out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 2>&1); code=$?
+pushed=$(main_at)
+msg=$(git log -1 --format=%B "$pushed")
+ok "two commits with bodies: one commit, the issue's title and number, a blank line, then both whole messages, oldest first, a blank line before each" "$code $(on_main) $(git rev-parse "$pushed~1") | $(printf '%s\n' "$msg" | sed -n 1p) [$(printf '%s\n' "$msg" | sed -n 2p)] [$(printf '%s\n' "$msg" | tail -n 10 | head -n 1)] | $(printf '%s\n' "$msg" | tail -n 9)" "0 pushed $before | Title 42 (#42) [] [] | bodies one
+
+Why one: the first reason.
+
+And its second paragraph.
+
+bodies two
+
+Why two: the second reason."
 
 echo "== team push --tag: the commit landed is tagged, the tag pushed once main took the commit"
 # tag_on <name>: the commit the tag <name> names on origin, then here; none where there is no such tag.
@@ -2377,13 +2398,26 @@ ok "the tag here, on the commit pushed, not on the remote; the next step all the
 rm -f "$G/remote-refuses-tags"
 git push -q origin refs/tags/v1.0.1
 ok "pushed with that command, the tag lands on it" "$(tag_on v1.0.1)" "$pushed $pushed"
-# --message: the subject the repository's instructions ask for.
+# --message: the subject the repository's instructions ask for, and the subject only: the whole messages of the
+# branch's commits follow it.
 echo three >three.txt
 git add three.txt
-git -c user.email=t@t -c user.name=t commit -q -m "tagged three"
+git -c user.email=t@t -c user.name=t commit -q -m "tagged three" -m "Why three: a reason of its own."
+echo three more >three-more.txt
+git add three-more.txt
+git -c user.email=t@t -c user.name=t commit -q -m "tagged three more" -m "Why three more: another reason."
 out=$(CLAUDE_CODE_SESSION_ID=$DEV team push 42 --message "Tagged three, in the repository's format" 2>&1); code=$?
 pushed=$(main_at)
+msg=$(git log -1 --format=%B "$pushed")
 ok "--message: the subject given, in place of the issue's title and number" "$code $(on_main) | $(git log -1 --format=%s "$pushed")" "0 pushed | Tagged three, in the repository's format"
+ok "--message replaces the subject only: a blank line, then both commits' whole messages, oldest first, a blank line before each" "[$(printf '%s\n' "$msg" | sed -n 2p)] [$(printf '%s\n' "$msg" | tail -n 8 | head -n 1)] | $(printf '%s\n' "$msg" | tail -n 7)" "[] [] | tagged three
+
+Why three: a reason of its own.
+
+tagged three more
+
+Why three more: another reason."
+ok "team push --help says it" "$(team push --help | sed -n 1p)" "Lands an issue's branch on the default branch as one commit, keeping its commits' messages; --message replaces the subject only"
 # main moved since the last push, and moves again while the push runs: the tag goes on the commit that lands.
 moved=$(landed other.txt "moved")
 echo four >four.txt

@@ -111,7 +111,7 @@ func Root() *cobra.Command {
 			"The main checkout's lock and queue: checkout-release gives it back, or leaves the queue", checkoutScheduler),
 		reviewCommand(),
 		command("qa needed|request|pass|fail <issue>", "QA of an issue with the label qa", qa),
-		command("push <issue> [--tag <name>] [--message <subject>]", "Lands an issue's branch on the default branch as one commit", push),
+		command("push <issue> [--tag <name>] [--message <subject>]", "Lands an issue's branch on the default branch as one commit, keeping its commits' messages; --message replaces the subject only", push),
 		command("merge <pr> [--merge|--rebase|--squash] [--tag <name>]", "Merges the pull request of an issue with the label pr", merge),
 		command("main-ci <sha>|<pr> [--wait]", "Follows the CI and deploy runs of a push or a merge", mainCI),
 	)...)

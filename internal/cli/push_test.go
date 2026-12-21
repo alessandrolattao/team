@@ -28,14 +28,20 @@ func TestParseMergeTree(t *testing.T) {
 	}
 }
 
-// The landing commit's message: the subject, then the branch's subjects one per line after a blank line; the
-// subject alone when the branch has none but merges.
+// The landing commit's message: the subject, then after a blank line the whole message of each of the branch's
+// commits, as git log -z --format=%B prints them (each ended by a NUL), a blank line between them, their trailing
+// blank lines dropped; the subject alone when the branch has none but merges.
 func TestLandingMessage(t *testing.T) {
-	if got, want := landingMessage("Title (#4)", "first\nsecond\n"), "Title (#4)\n\nfirst\nsecond\n"; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	cases := []struct{ name, log, want string }{
+		{"subjects and bodies, oldest first", "first\n\nwhy first\nmore\n\x00second only\n\x00third\n\nwhy third\n\nand then\n\x00",
+			"Title (#4)\n\nfirst\n\nwhy first\nmore\n\nsecond only\n\nthird\n\nwhy third\n\nand then\n"},
+		{"trailing blank lines", "first\n\n\n\x00", "Title (#4)\n\nfirst\n"},
+		{"none but merges", "", "Title (#4)\n"},
 	}
-	if got, want := landingMessage("Title (#4)", ""), "Title (#4)\n"; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for _, c := range cases {
+		if got := landingMessage("Title (#4)", c.log); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
